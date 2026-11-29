@@ -1,3 +1,4 @@
+use super::open_close_document::{Document, DocumentRange};
 use std::rc::Rc;
 
 use windows::{
@@ -20,12 +21,14 @@ fn not_implemented<T>() -> windows::core::Result<T> {
 #[implement(ITfContext, ITfCompartmentMgr)]
 pub(super) struct TestContext {
     disabled: bool,
+    document: Option<Rc<Document>>,
     selection_probe: Option<Rc<dyn Fn()>>,
 }
 
 pub(super) fn new(disabled: bool) -> ITfContext {
     TestContext {
         disabled,
+        document: None,
         selection_probe: None,
     }
     .into()
@@ -34,7 +37,17 @@ pub(super) fn new(disabled: bool) -> ITfContext {
 pub(super) fn new_with_selection_probe(observer: Rc<dyn Fn()>) -> ITfContext {
     TestContext {
         disabled: false,
+        document: None,
         selection_probe: Some(observer),
+    }
+    .into()
+}
+
+pub(super) fn writable_document(document: Rc<Document>) -> ITfContext {
+    TestContext {
+        disabled: false,
+        document: Some(document),
+        selection_probe: None,
     }
     .into()
 }
@@ -43,9 +56,16 @@ impl ITfContext_Impl for TestContext_Impl {
     fn RequestEditSession(
         &self,
         _: u32,
-        _: Option<&ITfEditSession>,
-        _: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+        session: Option<&ITfEditSession>,
+        flags: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
     ) -> windows::core::Result<HRESULT> {
+        use windows::Win32::UI::TextServices::{TF_ES_READWRITE, TF_S_ASYNC};
+        if let Some(doc) = &self.document {
+            if flags == TF_ES_READWRITE {
+                doc.pending.replace(session.cloned());
+                return Ok(TF_S_ASYNC);
+            }
+        }
         if let Some(observer) = &self.selection_probe {
             observer();
         }
@@ -68,6 +88,9 @@ impl ITfContext_Impl for TestContext_Impl {
     }
 
     fn SetSelection(&self, _: u32, _: u32, _: *const TF_SELECTION) -> windows::core::Result<()> {
+        if self.document.is_some() {
+            return Ok(());
+        }
         not_implemented()
     }
 
@@ -92,6 +115,9 @@ impl ITfContext_Impl for TestContext_Impl {
     }
 
     fn GetProperty(&self, _: *const GUID) -> windows::core::Result<ITfProperty> {
+        if let Some(doc) = &self.document {
+            return Ok(DocumentRange::new(doc).into());
+        }
         not_implemented()
     }
 

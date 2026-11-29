@@ -25,6 +25,7 @@ use windows::{
                 ITfLangBarItemButton_Impl, ITfLangBarItemSink, ITfLangBarItem_Impl, ITfMenu,
                 ITfSource_Impl, TfLBIClick, GUID_LBI_INPUTMODE, TF_LANGBARITEMINFO,
                 TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT, TF_LBI_STATUS_DISABLED, TF_LBI_STYLE_BTN_BUTTON,
+                TF_LBI_STYLE_SHOWNINTRAY,
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
@@ -46,12 +47,12 @@ use crate::{
 
 use anyhow::{Context as _, Result};
 
-use super::factory::TextServiceFactory_Impl;
+use super::factory::{TextServiceFactory, TextServiceFactory_Impl};
 
 const INFO: TF_LANGBARITEMINFO = TF_LANGBARITEMINFO {
     clsidService: GUID_TEXT_SERVICE,
     guidItem: GUID_LBI_INPUTMODE,
-    dwStyle: TF_LBI_STYLE_BTN_BUTTON,
+    dwStyle: TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY,
     ulSort: 0,
     szDescription: [0; 32],
 };
@@ -205,8 +206,7 @@ impl ITfLangBarItemButton_Impl for TextServiceFactory_Impl {
 
     #[macros::anyhow]
     fn GetIcon(&self) -> Result<HICON> {
-        let keyboard_disabled = IMEState::keyboard_disabled()?;
-        let input_mode = if keyboard_disabled {
+        let input_mode = if !self.open_close.is_open() {
             InputMode::Latin
         } else {
             IMEState::input_mode()?
@@ -727,6 +727,15 @@ fn read_registry_string(
     Ok(Some(value))
 }
 
+impl TextServiceFactory {
+    pub(super) fn notify_mode_icon(&self) {
+        let sink = self.lang_bar_sink.borrow().clone();
+        if let Some(sink) = sink {
+            let _ = unsafe { sink.OnUpdate(windows::Win32::UI::TextServices::TF_LBI_ICON) };
+        }
+    }
+}
+
 impl ITfSource_Impl for TextServiceFactory_Impl {
     #[macros::anyhow]
     fn AdviseSink(&self, riid: *const GUID, punk: Option<&IUnknown>) -> Result<u32> {
@@ -738,18 +747,23 @@ impl ITfSource_Impl for TextServiceFactory_Impl {
             )));
         }
 
-        if punk.is_none() {
-            return Err(anyhow::Error::new(windows_core::Error::from_hresult(
-                E_INVALIDARG,
-            )));
+        let sink = punk
+            .ok_or_else(|| windows_core::Error::from_hresult(E_INVALIDARG))?
+            .cast::<ITfLangBarItemSink>()?;
+        if self.lang_bar_sink.borrow().is_some() {
+            return Err(windows_core::Error::from_hresult(
+                windows::Win32::System::Ole::CONNECT_E_ADVISELIMIT,
+            )
+            .into());
         }
+        self.lang_bar_sink.replace(Some(sink));
 
         Ok(TEXTSERVICE_LANGBARITEMSINK_COOKIE)
     }
 
     #[macros::anyhow]
     fn UnadviseSink(&self, dw_cookie: u32) -> Result<()> {
-        if dw_cookie != TEXTSERVICE_LANGBARITEMSINK_COOKIE {
+        if dw_cookie != TEXTSERVICE_LANGBARITEMSINK_COOKIE || self.lang_bar_sink.take().is_none() {
             return Err(anyhow::Error::new(windows_core::Error::from_hresult(
                 CONNECT_E_CANNOTCONNECT,
             )));

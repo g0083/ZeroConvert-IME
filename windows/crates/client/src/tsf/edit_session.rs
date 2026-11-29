@@ -7,8 +7,9 @@ use windows::{
             ITfComposition, ITfCompositionSink, ITfContext, ITfContextComposition, ITfEditSession,
             ITfEditSession_Impl, ITfInsertAtSelection, ITfRange, ITfTextInputProcessor,
             GUID_PROP_ATTRIBUTE, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_DEFAULT_SELECTION,
-            TF_ES_ASYNC, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION,
-            TF_SELECTIONSTYLE, TF_ST_CORRECTION, TF_S_ASYNC, TF_TF_MOVESTART,
+            TF_ES_ASYNC, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC,
+            TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE, TF_ST_CORRECTION, TF_S_ASYNC,
+            TF_TF_MOVESTART,
         },
     },
 };
@@ -210,7 +211,7 @@ pub fn write_edit_session<T>(
     sync_edit_session(client_id, context, TF_ES_READWRITE, callback)
 }
 
-fn request_async_edit_session(
+fn request_edit_session_with_completion(
     client_id: u32,
     context: ITfContext,
     access: windows::Win32::UI::TextServices::TF_CONTEXT_EDIT_CONTEXT_FLAGS,
@@ -223,9 +224,8 @@ fn request_async_edit_session(
         completed: Cell::new(false),
     }
     .into();
-    let request_result =
-        unsafe { context.RequestEditSession(client_id, &session, access | TF_ES_ASYNC) }
-            .map_err(|error| error.code());
+    let request_result = unsafe { context.RequestEditSession(client_id, &session, access) }
+        .map_err(|error| error.code());
     complete_async_edit_session_request(request_result)
 }
 
@@ -235,7 +235,28 @@ pub(super) fn request_async_read_edit_session(
     callback: Rc<dyn Fn(u32) -> anyhow::Result<()>>,
     completion: Rc<dyn Fn()>,
 ) -> Result<()> {
-    request_async_edit_session(client_id, context, TF_ES_READ, callback, completion)
+    request_edit_session_with_completion(
+        client_id,
+        context,
+        TF_ES_READ | TF_ES_ASYNC,
+        callback,
+        completion,
+    )
+}
+
+// TF_ES_ASYNCDONTCARE allows an immediate write lock or a later host callback.
+pub(super) fn request_write_edit_session(
+    client_id: u32,
+    context: ITfContext,
+    callback: Rc<dyn Fn(u32) -> anyhow::Result<()>>,
+) -> Result<()> {
+    request_edit_session_with_completion(
+        client_id,
+        context,
+        TF_ES_READWRITE | TF_ES_ASYNCDONTCARE,
+        callback,
+        Rc::new(|| {}),
+    )
 }
 
 fn request_async_write_edit_session(
@@ -244,7 +265,13 @@ fn request_async_write_edit_session(
     callback: Rc<dyn Fn(u32) -> anyhow::Result<()>>,
     completion: Rc<dyn Fn()>,
 ) -> Result<()> {
-    request_async_edit_session(client_id, context, TF_ES_READWRITE, callback, completion)
+    request_edit_session_with_completion(
+        client_id,
+        context,
+        TF_ES_READWRITE | TF_ES_ASYNC,
+        callback,
+        completion,
+    )
 }
 
 impl<'a, T> ITfEditSession_Impl for EditSession_Impl<'a, T> {
@@ -266,7 +293,7 @@ impl ITfEditSession_Impl for AsyncEditSession_Impl {
     }
 }
 
-fn close_composition_callback(
+pub(super) fn close_composition_callback(
     composition: ITfComposition,
     context: ITfContext,
     discard_text: bool,

@@ -45,12 +45,19 @@ impl ITfKeyEventSink_Impl for TextServiceFactory_Impl {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Result<BOOL> {
-        self.update_shift_key_state(wparam, true);
-
+        if self.switch_target(wparam.0)?.is_some() {
+            self.clear_reconversion_test_result();
+            return Ok(true.into());
+        }
         if self.observe_disabled_key_test_context(pic)? {
             self.clear_reconversion_test_result();
             return Ok(false.into());
         }
+
+        if !self.open_close.is_open() {
+            return Ok(false.into());
+        }
+        self.update_shift_key_state(wparam, true);
 
         if translation_shortcut(wparam)
             && (self.borrow()?.translation_session.is_some()
@@ -102,8 +109,16 @@ impl ITfKeyEventSink_Impl for TextServiceFactory_Impl {
     #[macros::anyhow]
     #[tracing::instrument(skip_all)]
     fn OnKeyDown(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
-        self.update_shift_key_state(wparam, true);
         self.cleanup_observed_disabled_context()?;
+        if let Some(open) = self.switch_target(wparam.0)? {
+            self.clear_reconversion_test_result();
+            self.switch_open_close(open)?;
+            return Ok(true.into());
+        }
+        if !self.open_close.is_open() {
+            return Ok(false.into());
+        }
+        self.update_shift_key_state(wparam, true);
 
         let active = self.borrow()?.translation_session.is_some();
         if translation_shortcut(wparam) && (active || self.translation_feature_enabled()?) {
@@ -171,7 +186,7 @@ impl ITfKeyEventSink_Impl for TextServiceFactory_Impl {
         // Release the tracked modifier before fallible composition work so an
         // error cannot leave later ordinary keys looking Shift-modified.
         self.update_shift_key_state(wparam, false);
-        if self.observe_disabled_key_test_context(pic)? {
+        if self.observe_disabled_key_test_context(pic)? || !self.open_close.is_open() {
             return Ok(false.into());
         }
         if self.borrow()?.disabled_context_observed {
@@ -186,6 +201,9 @@ impl ITfKeyEventSink_Impl for TextServiceFactory_Impl {
     #[macros::anyhow]
     fn OnKeyUp(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         self.update_shift_key_state(wparam, false);
+        if !self.open_close.is_open() {
+            return Ok(false.into());
+        }
         let result = self.handle_key_up(pic, wparam, lparam)?;
         Ok(result.into())
     }
@@ -196,7 +214,10 @@ impl ITfKeyEventSink_Impl for TextServiceFactory_Impl {
             return Ok(false.into());
         };
 
-        if *rguid != GUID_PRESERVED_KEY_EISU_CAPSLOCK_ANY_MODIFIER {
+        if let Some(vk) = super::open_close::preserved_vk(rguid) {
+            return Ok(self.OnKeyDown(pic, WPARAM(vk), LPARAM(0))?);
+        }
+        if *rguid != GUID_PRESERVED_KEY_EISU_CAPSLOCK_ANY_MODIFIER || !self.open_close.is_open() {
             return Ok(false.into());
         }
 
