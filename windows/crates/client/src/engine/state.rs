@@ -237,6 +237,31 @@ impl AppConfigSnapshot {
         self
     }
 
+    #[cfg(test)]
+    pub(super) fn with_toggle_key_behavior_for_test(
+        mut self,
+        behavior: shared::ToggleKeyBehavior,
+    ) -> Self {
+        Arc::make_mut(&mut self.app_config)
+            .shortcuts
+            .toggle_key_behavior = behavior;
+        Arc::make_mut(&mut self.ordinary_config)
+            .shortcuts
+            .toggle_key_behavior = behavior;
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_initial_ime_open_for_test(mut self, open: bool) -> Self {
+        Arc::make_mut(&mut self.app_config)
+            .shortcuts
+            .initial_ime_open = open;
+        Arc::make_mut(&mut self.ordinary_config)
+            .shortcuts
+            .initial_ime_open = open;
+        self
+    }
+
     fn new(app_config: AppConfig, cache_key: AppConfigCacheKey) -> Self {
         let romaji_lookup = RomajiLookup::from_rows(&app_config.romaji_table.rows);
         let mut ordinary_config = app_config.clone();

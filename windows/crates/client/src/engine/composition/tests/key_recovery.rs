@@ -43,6 +43,26 @@ impl RestoreConfigSnapshot {
         IMEState::swap_app_config_snapshot_for_test(Some(configured)).expect("install test config");
         restore
     }
+
+    fn with_toggle_key_behavior(behavior: shared::ToggleKeyBehavior) -> Self {
+        let restore =
+            Self(IMEState::swap_app_config_snapshot_for_test(None).expect("save config snapshot"));
+        let configured = IMEState::app_config_snapshot()
+            .expect("app config snapshot")
+            .with_toggle_key_behavior_for_test(behavior);
+        IMEState::swap_app_config_snapshot_for_test(Some(configured)).expect("install test config");
+        restore
+    }
+
+    fn with_initial_ime_open(open: bool) -> Self {
+        let restore =
+            Self(IMEState::swap_app_config_snapshot_for_test(None).expect("save config snapshot"));
+        let configured = IMEState::app_config_snapshot()
+            .expect("app config snapshot")
+            .with_initial_ime_open_for_test(open);
+        IMEState::swap_app_config_snapshot_for_test(Some(configured)).expect("install test config");
+        restore
+    }
 }
 
 impl Drop for RestoreConfigSnapshot {
@@ -858,9 +878,38 @@ fn sweet_preserved_keys_register_all_and_release_only_owned_keys() -> anyhow::Re
 }
 
 #[test]
-fn hankaku_zenkaku_toggles_open_close_state() -> anyhow::Result<()> {
+fn hankaku_zenkaku_opens_first_then_delegates_to_input_mode_in_latin_mode_behavior(
+) -> anyhow::Result<()> {
     let _lock = TEST_LOCK.lock().unwrap();
     let _restore = RestoreGlobals::new();
+    let _config = RestoreConfigSnapshot::with_toggle_key_behavior(
+        shared::ToggleKeyBehavior::LatinMode,
+    );
+    let processor = TextServiceFactory::create::<ITfTextInputProcessor>()?;
+    let _fixture = TestOpenClose::attach(&processor, Some(false))?;
+    let factory = unsafe { processor.as_impl() };
+
+    for vk in [0xF3, 0xF4, 0x19] {
+        assert!(!factory.open_close.is_open());
+        assert_eq!(factory.switch_target(vk)?, Some(true));
+        factory.switch_open_close(true)?;
+        assert!(factory.open_close.is_open());
+        // Subsequent presses fall through to UserAction::ToggleInputMode (Kana <-> Latin).
+        assert_eq!(factory.switch_target(vk)?, None);
+        // NonConvert (0x1D) still closes IME explicitly.
+        assert_eq!(factory.switch_target(0x1D)?, Some(false));
+        factory.switch_open_close(false)?;
+        assert!(!factory.open_close.is_open());
+    }
+    Ok(())
+}
+
+#[test]
+fn hankaku_zenkaku_toggles_open_close_state_in_ime_off_behavior() -> anyhow::Result<()> {
+    let _lock = TEST_LOCK.lock().unwrap();
+    let _restore = RestoreGlobals::new();
+    let _config =
+        RestoreConfigSnapshot::with_toggle_key_behavior(shared::ToggleKeyBehavior::ImeOff);
     let processor = TextServiceFactory::create::<ITfTextInputProcessor>()?;
     let _fixture = TestOpenClose::attach(&processor, Some(false))?;
     let factory = unsafe { processor.as_impl() };
@@ -890,5 +939,23 @@ fn convert_key_only_opens_when_closed_so_reconversion_remains_available_when_ope
     factory.switch_open_close(true)?;
     assert!(factory.open_close.is_open());
     assert_eq!(factory.switch_target(0x1C)?, None);
+    Ok(())
+}
+
+#[test]
+fn initial_ime_open_defaults_to_false_and_follows_config() -> anyhow::Result<()> {
+    let _lock = TEST_LOCK.lock().unwrap();
+    let _restore = RestoreGlobals::new();
+    let processor = TextServiceFactory::create::<ITfTextInputProcessor>()?;
+    let factory = unsafe { processor.as_impl() };
+
+    {
+        let _config = RestoreConfigSnapshot::with_initial_ime_open(false);
+        assert!(!factory.default_initial_ime_open());
+    }
+    {
+        let _config = RestoreConfigSnapshot::with_initial_ime_open(true);
+        assert!(factory.default_initial_ime_open());
+    }
     Ok(())
 }

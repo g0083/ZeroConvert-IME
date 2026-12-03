@@ -33,6 +33,7 @@ type LearningStats = {
     history_paused: boolean;
     learning_mode: string;
 };
+type ToggleKeyBehavior = "latin_mode" | "ime_off";
 type ReconversionKey = "convert" | "shift_convert" | "space" | "win_slash" | "disabled";
 type AutoTypoCorrectionStrength = "off" | "conservative" | "standard" | "aggressive";
 type AutoCommitLiveConversionMode = "off" | "standard" | "fast";
@@ -142,6 +143,13 @@ const NUMPAD_OPTIONS = [
     { value: "always_half", label: "常に半角" },
     { value: "follow_input_mode", label: "入力モードに従う" },
 ];
+const TOGGLE_KEY_BEHAVIOR_OPTIONS: { value: ToggleKeyBehavior; label: string }[] = [
+    { value: "latin_mode", label: "英数モード切替（英単語補完を使う）" },
+    { value: "ime_off", label: "IME オフ（標準 IME 準拠・キー素通し）" },
+];
+const normalizeToggleKeyBehavior = (value: unknown): ToggleKeyBehavior =>
+    TOGGLE_KEY_BEHAVIOR_OPTIONS.some((option) => option.value === value)
+        ? value as ToggleKeyBehavior : "latin_mode";
 const RECONVERSION_KEY_OPTIONS: { value: ReconversionKey; label: string }[] = [
     { value: "convert", label: "変換" },
     { value: "shift_convert", label: "Shift + 変換" },
@@ -242,6 +250,8 @@ const normalizeWidthGroups = (value?: Record<string, unknown>): CharacterWidthGr
 export const General = ({ page }: { page: "input" | "conversion" | "keys" | "advanced" }) => {
     const [shortcutValue, setShortcutValue] = useState({
         ctrlSpaceToggle: true, altBackquoteToggle: true, eisuToggle: false,
+        toggleKeyBehavior: "latin_mode" as ToggleKeyBehavior,
+        initialImeOpen: false,
         reconversionKey: "win_slash" as ReconversionKey,
     });
     const [clipboardValue, setClipboardValue] = useState(DEFAULT_CLIPBOARD_CONFIG);
@@ -273,6 +283,8 @@ export const General = ({ page }: { page: "input" | "conversion" | "keys" | "adv
                 ctrlSpaceToggle: shortcuts.ctrl_space_toggle ?? true,
                 altBackquoteToggle: shortcuts.alt_backquote_toggle ?? true,
                 eisuToggle: shortcuts.eisu_toggle ?? false,
+                toggleKeyBehavior: normalizeToggleKeyBehavior(shortcuts.toggle_key_behavior),
+                initialImeOpen: shortcuts.initial_ime_open ?? false,
                 reconversionKey: normalizeReconversionKey(shortcuts.reconversion_key),
             });
             const clipboard = data.clipboard ?? {};
@@ -311,7 +323,7 @@ export const General = ({ page }: { page: "input" | "conversion" | "keys" | "adv
             });
         }
     };
-    const updateShortcut = async (key: string, nextValue: boolean | ReconversionKey) => {
+    const updateShortcut = async (key: string, nextValue: boolean | ToggleKeyBehavior | ReconversionKey) => {
         const data = await saveConfigWithToast((config) => {
             config.shortcuts = config.shortcuts ?? {};
             config.shortcuts[key] = nextValue;
@@ -321,6 +333,8 @@ export const General = ({ page }: { page: "input" | "conversion" | "keys" | "adv
                 ctrlSpaceToggle: data.shortcuts.ctrl_space_toggle,
                 altBackquoteToggle: data.shortcuts.alt_backquote_toggle,
                 eisuToggle: data.shortcuts.eisu_toggle,
+                toggleKeyBehavior: normalizeToggleKeyBehavior(data.shortcuts.toggle_key_behavior),
+                initialImeOpen: data.shortcuts.initial_ime_open ?? false,
                 reconversionKey: normalizeReconversionKey(data.shortcuts.reconversion_key),
             });
         }
@@ -762,6 +776,15 @@ export const General = ({ page }: { page: "input" | "conversion" | "keys" | "adv
                     </SettingsRow>
                 </SettingsSection>
                 <SettingsSection title="英数・かな切り替え">
+                    <SettingsRow label="英数切り替え時の動作" description="「英数モード切替」では初回にIMEをオンにし、2回目以降はかな・英数（英単語補完）を切り替えます（無変換キーで完全オフ）。「IME オフ」では毎回IMEのオン・オフを切り替えます。" htmlFor="toggle-key-behavior">
+                        <Select value={shortcutValue.toggleKeyBehavior} onValueChange={(value: ToggleKeyBehavior) => void updateShortcut("toggle_key_behavior", value)}>
+                            <SelectTrigger id="toggle-key-behavior" className="w-72"><SelectValue /></SelectTrigger>
+                            <SelectContent>{TOGGLE_KEY_BEHAVIOR_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
+                        </Select>
+                    </SettingsRow>
+                    <SettingsRow label="入力開始時は既定で IME をオンにする" description="オフ（既定）の場合は Windows 標準 IME と同様にオフ状態で開始します。オンにすると、アプリを開いた直後から日本語入力を始められます。" htmlFor="initial-ime-open">
+                        <Switch id="initial-ime-open" checked={shortcutValue.initialImeOpen} onCheckedChange={(value) => void updateShortcut("initial_ime_open", value)} />
+                    </SettingsRow>
                     {([
                         ["ctrl_space_toggle", "ctrlSpaceToggle", "Ctrl + Space"],
                         ["alt_backquote_toggle", "altBackquoteToggle", "Alt + `"],

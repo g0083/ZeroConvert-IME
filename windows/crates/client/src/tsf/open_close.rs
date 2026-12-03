@@ -131,7 +131,10 @@ impl OpenClose {
 }
 
 // A focused legacy host can supply its own input state before the TIP is active.
-fn initial_open(manager: &ITfThreadMgr) -> bool {
+fn initial_open(manager: &ITfThreadMgr, default_open: bool) -> bool {
+    if default_open {
+        return true;
+    }
     unsafe {
         if manager.GetFocus().and_then(|doc| doc.GetTop()).is_ok() {
             return false;
@@ -180,7 +183,7 @@ impl TextServiceFactory {
                 .cast::<ITfCompartmentMgr>()?
                 .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?
         };
-        self.subscribe_open_close(slot, tid, initial_open(manager))?;
+        self.subscribe_open_close(slot, tid, initial_open(manager, self.default_initial_ime_open()))?;
         self.open_close.register(keys, tid);
         self.notify_mode_icon();
         Ok(())
@@ -212,7 +215,15 @@ impl TextServiceFactory {
         Ok(match vk {
             0x1D | 0x1A => Some(false),
             0x16 => Some(true),
-            0xF3 | 0xF4 | 0x19 => Some(!self.open_close.is_open()),
+            0xF3 | 0xF4 | 0x19 => {
+                if !self.open_close.is_open() {
+                    Some(true)
+                } else if self.toggle_key_closes_ime()? {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
             0x1C => {
                 if self.open_close.is_open() {
                     None
@@ -238,7 +249,12 @@ impl TextServiceFactory {
             return Ok(Some(target));
         }
         if self.is_configured_open_close_toggle_key(wparam, lparam)? {
-            return Ok(Some(!self.open_close.is_open()));
+            if !self.open_close.is_open() {
+                return Ok(Some(true));
+            }
+            if self.toggle_key_closes_ime()? {
+                return Ok(Some(false));
+            }
         }
         Ok(None)
     }
