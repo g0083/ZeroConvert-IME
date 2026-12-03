@@ -857,17 +857,17 @@ private func shouldOffloadZenzaiToGpu(zenzaiEnabled: Bool, backend: String?) -> 
 }
 
 func canonicalZenzaiModelId(_ raw: String?) -> String {
-    switch raw ?? "standard_v4_2b_iq4_emb8" {
-    case "nano_v4_2b_q8", "nano_v4_2_q8", "nano_v4_1_q8", "nano_v4_q8", "standard", "standard_q4km":
-        return "nano_v4_2b_q8"
-    case "nano_v4_2b_iq4_emb8", "nano_v4_2_iq4_emb8", "nano_v4_1_iq4_emb8", "nano_v4_iq4_emb8", "nano", "nano_q4km":
-        return "nano_v4_2b_iq4_emb8"
-    case "standard_v4_2b_iq4_emb8", "standard_v4_2_iq4_emb8", "standard_v4_1_iq4_emb8", "standard_v4_iq4_emb8":
-        return "standard_v4_2b_iq4_emb8"
-    case "standard_v4_2b_q8", "standard_v4_2_q8", "standard_v4_1_q8", "standard_v4_q8", "standard_v4_2b", "standard_v4_2", "standard_v4_1":
-        return "standard_v4_2b_q8"
+    switch raw ?? "standard_v4_5_iq4_emb8" {
+    case "nano_v4_5_q8", "nano_v4_2b_q8", "nano_v4_2_q8", "nano_v4_1_q8", "nano_v4_q8", "standard", "standard_q4km":
+        return "nano_v4_5_q8"
+    case "nano_v4_5_iq4_emb8", "nano_v4_2b_iq4_emb8", "nano_v4_2_iq4_emb8", "nano_v4_1_iq4_emb8", "nano_v4_iq4_emb8", "nano", "nano_q4km":
+        return "nano_v4_5_iq4_emb8"
+    case "standard_v4_5_iq4_emb8", "standard_v4_2b_iq4_emb8", "standard_v4_2_iq4_emb8", "standard_v4_1_iq4_emb8", "standard_v4_iq4_emb8":
+        return "standard_v4_5_iq4_emb8"
+    case "standard_v4_5_q8", "standard_v4_2b_q8", "standard_v4_2_q8", "standard_v4_1_q8", "standard_v4_q8", "standard_v4_5", "standard_v4_2b", "standard_v4_2", "standard_v4_1":
+        return "standard_v4_5_q8"
     default:
-        return "standard_v4_2b_iq4_emb8"
+        return "standard_v4_5_iq4_emb8"
     }
 }
 
@@ -877,14 +877,14 @@ func converterModelURL() -> URL {
     }
     let filename: String
     switch canonicalZenzaiModelId(config["model"] as? String) {
-    case "nano_v4_2b_q8":
-        filename = "zerocon-nano-v4.2b-q8_0.gguf"
-    case "standard_v4_2b_iq4_emb8":
-        filename = "zerocon-standard-v4.2b-iq4nl-emb8.gguf"
-    case "standard_v4_2b_q8":
-        filename = "zerocon-standard-v4.2b-q8_0.gguf"
+    case "nano_v4_5_q8":
+        filename = "zerocon-nano-v4.5-q8_0.gguf"
+    case "standard_v4_5_iq4_emb8":
+        filename = "zerocon-standard-v4.5-iq4nl-emb8.gguf"
+    case "standard_v4_5_q8":
+        filename = "zerocon-standard-v4.5-q8_0.gguf"
     default:
-        filename = "zerocon-nano-v4.2b-iq4nl-emb8.gguf"
+        filename = "zerocon-nano-v4.5-iq4nl-emb8.gguf"
     }
     // 取得済みキャッシュ（%LOCALAPPDATA%\ZeroConIME\models\）を優先し、
     // 旧配布物に残ったモデルがあればそのまま使う。
@@ -1878,7 +1878,8 @@ func makeConvertRequestOptions(
             versionDependentMode: .v3(
                 .init(
                     profile: profile,
-                    leftSideContext: context.replacingOccurrences(of: " ", with: "\u{3000}")
+                    leftSideContext: context.replacingOccurrences(of: " ", with: "\u{3000}"),
+                    maxLeftSideContextLength: resolvedLeftContextLengthLimit()
                 )
             )
         ) : .off,
@@ -2841,8 +2842,16 @@ func optionsForNormalNBestSupplement(from options: ConvertRequestOptions) -> Con
     return supplementOptions
 }
 
-func optionsForZenzaiConversion(from options: ConvertRequestOptions) -> ConvertRequestOptions {
+func optionsForZenzaiConversion(
+    from options: ConvertRequestOptions,
+    readingLength: Int = 0
+) -> ConvertRequestOptions {
     var zenzaiOptions = options.disablingZenzaiRichCandidates()
+    if readingLength > 0 {
+        zenzaiOptions = zenzaiOptions.withZenzaiInferenceLimit(
+            dynamicZenzaiInferenceLimit(forReadingLength: readingLength)
+        )
+    }
     zenzaiOptions.requireJapanesePrediction = .disabled
     zenzaiOptions.requireEnglishPrediction = .disabled
     return zenzaiOptions
@@ -3403,6 +3412,9 @@ struct ZenzaiSupplementExecutionResult {
     let predictionContinuationResult: ConversionResult?
     let skippedPredictionContinuation: Bool
     let topTokenMargins: [TokenLogitMargin]
+    let alignedSpans: [DirectAlignedSpan]
+    let rerankTriggered: Bool
+    let rerankSwapped: Bool
 
     init(
         zenzai: ConversionResult,
@@ -3413,7 +3425,10 @@ struct ZenzaiSupplementExecutionResult {
         nbestNs: UInt64,
         predictionContinuationResult: ConversionResult? = nil,
         skippedPredictionContinuation: Bool = false,
-        topTokenMargins: [TokenLogitMargin] = []
+        topTokenMargins: [TokenLogitMargin] = [],
+        alignedSpans: [DirectAlignedSpan] = [],
+        rerankTriggered: Bool = false,
+        rerankSwapped: Bool = false
     ) {
         self.zenzai = zenzai
         self.supplement = supplement
@@ -3424,19 +3439,28 @@ struct ZenzaiSupplementExecutionResult {
         self.predictionContinuationResult = predictionContinuationResult
         self.skippedPredictionContinuation = skippedPredictionContinuation
         self.topTokenMargins = topTokenMargins
+        self.alignedSpans = alignedSpans
+        self.rerankTriggered = rerankTriggered
+        self.rerankSwapped = rerankSwapped
     }
 }
+
+nonisolated(unsafe) var softAnchorWindowState = SoftAnchorWindowState()
 
 func executeZenzaiWithNormalNBestSupplement(
     mainConverter: KanaKanjiConverter = converter,
     supplementConverter: KanaKanjiConverter = normalNBestSupplementConverter,
     inputData: ComposingText,
+    promptInputData: ComposingText? = nil,
+    forcedPrefixSurface: String? = nil,
     zenzaiOptions: ConvertRequestOptions,
     supplementOptions: ConvertRequestOptions,
     sessionID: String? = nil,
     cacheOnlyJapanesePrediction: Bool = false,
     prefixConstraintSurface: String? = nil,
     predictionContinuation: ZenzaiPredictionContinuationRequest? = nil,
+    rawFullContext: String? = nil,
+    featureFlags: HybridConversionFeatureFlags = HybridConversionFeatureFlags.fromEnvironment(),
     emitLogs: Bool = true,
     operation: String,
     diagnosticDetails: String
@@ -3489,7 +3513,9 @@ func executeZenzaiWithNormalNBestSupplement(
         )
     }
 
-    let prep = mainConverter.prepareDirectZenzaiGeneration(for: inputData, options: zenzaiOptions)
+    let directInputData = promptInputData ?? inputData
+    let isContinuationDirect = (forcedPrefixSurface?.isEmpty == false) && (promptInputData != nil)
+    let prep = mainConverter.prepareDirectZenzaiGeneration(for: directInputData, options: zenzaiOptions)
     if prep.eligible {
         let canParallel = prep.isGpuOffloaded || ProcessInfo.processInfo.processorCount >= 4
         let supplementPayload: (result: ConversionResult, lattice: ReusableFullInputLattice?, elapsedNs: UInt64)
@@ -3549,7 +3575,11 @@ func executeZenzaiWithNormalNBestSupplement(
                 semaphore.signal()
             }
 
-            directOutcome = mainConverter.runDirectZenzaiGenerationOnly(inputData, options: zenzaiOptions)
+            directOutcome = mainConverter.runDirectZenzaiGenerationOnly(
+                directInputData,
+                options: zenzaiOptions,
+                forcedPrefixSurface: forcedPrefixSurface
+            )
             semaphore.wait()
 
             if let parallelOutput = outputBox.value {
@@ -3568,26 +3598,43 @@ func executeZenzaiWithNormalNBestSupplement(
             supplementPayload = runSupplementSync()
             inlinePredResult = nil
             inlineSkippedPred = false
-            directOutcome = mainConverter.runDirectZenzaiGenerationOnly(inputData, options: zenzaiOptions)
+            directOutcome = mainConverter.runDirectZenzaiGenerationOnly(
+                directInputData,
+                options: zenzaiOptions,
+                forcedPrefixSurface: forcedPrefixSurface
+            )
         }
 
         logSupplementIfNeeded(supplementPayload.result, elapsedNs: supplementPayload.elapsedNs)
 
-        if let finalized = mainConverter.finalizeDirectZenzaiResult(
+        let sessionLexicon = featureFlags.enableSessionLexicon
+            ? extractSessionLexicon(
+                from: rawFullContext ?? "",
+                promptWindowChars: resolvedLeftContextLengthLimit()
+            )
+            : [:]
+        if let finalizedOutput = mainConverter.finalizeDirectZenzaiResultHybrid(
             directOutcome,
             inputData: inputData,
+            promptConvertTarget: directInputData.convertTarget,
+            forcedPrefixSurface: forcedPrefixSurface,
             options: zenzaiOptions,
             normalNBestResults: supplementPayload.result.mainResults,
-            reusableLattice: supplementPayload.lattice
+            reusableLattice: supplementPayload.lattice,
+            sessionLexicon: sessionLexicon,
+            enableHybridRerank: featureFlags.enableHybridRerank
         ) {
-            let directMargins: [TokenLogitMargin]
-            if case .text(_, let margins) = directOutcome {
-                directMargins = margins
-            } else {
-                directMargins = []
-            }
+            let previewText = finalizedOutput.conversionResult.mainResults.first?.text ?? ""
+            let calibratedMargins = featureFlags.enableConflictMarginCalibration
+                ? calibrateAutoCommitMargins(
+                    margins: finalizedOutput.effectiveTokenMargins,
+                    alignedSpans: finalizedOutput.alignedSpans,
+                    totalReadingCount: inputData.convertTarget.count,
+                    previewText: previewText
+                )
+                : finalizedOutput.effectiveTokenMargins
             return ZenzaiSupplementExecutionResult(
-                zenzai: finalized,
+                zenzai: finalizedOutput.conversionResult,
                 supplement: supplementPayload.result,
                 usedDirectModelFirst: true,
                 fellBackToAllZenzai: false,
@@ -3595,13 +3642,16 @@ func executeZenzaiWithNormalNBestSupplement(
                 nbestNs: supplementPayload.elapsedNs,
                 predictionContinuationResult: inlinePredResult,
                 skippedPredictionContinuation: inlineSkippedPred,
-                topTokenMargins: directMargins
+                topTokenMargins: calibratedMargins,
+                alignedSpans: finalizedOutput.alignedSpans,
+                rerankTriggered: finalizedOutput.rerankTriggered,
+                rerankSwapped: finalizedOutput.rerankSwapped
             )
         }
 
-        mainConverter.adoptReusableFullInputLattice(supplementPayload.lattice)
+        mainConverter.adoptReusableFullInputLattice(isContinuationDirect ? nil : supplementPayload.lattice)
         let fallbackConverted = mainConverter.requestCandidates(
-            inputData,
+            directInputData,
             options: zenzaiOptions,
             sessionID: sessionID,
             cacheOnlyJapanesePrediction: cacheOnlyJapanesePrediction
@@ -3620,9 +3670,9 @@ func executeZenzaiWithNormalNBestSupplement(
 
     let supplementPayload = runSupplementSync()
     logSupplementIfNeeded(supplementPayload.result, elapsedNs: supplementPayload.elapsedNs)
-    mainConverter.adoptReusableFullInputLattice(supplementPayload.lattice)
+    mainConverter.adoptReusableFullInputLattice(isContinuationDirect ? nil : supplementPayload.lattice)
     let zenzaiResult = mainConverter.requestCandidates(
-        inputData,
+        directInputData,
         options: zenzaiOptions,
         sessionID: sessionID,
         cacheOnlyJapanesePrediction: cacheOnlyJapanesePrediction
@@ -3841,7 +3891,7 @@ public func load_config() {
     config["profile"] = ""
     config["backend"] = "cpu"
     config["gpuLayers"] = 99
-    config["model"] = "standard_v4_2b_iq4_emb8"
+    config["model"] = "standard_v4_5_iq4_emb8"
     config["cpuRuntimeTuning"] = nil
     config["experimentalTypoCorrection"] = defaultKeyboardTypoCorrection
     config["predictiveConversion"] = defaultPredictiveConversionEnabled
@@ -3856,7 +3906,7 @@ public func load_config() {
 
         if let zenzai = settings.zenzai {
             config["gpuLayers"] = Int(resolvedGpuLayerCount(zenzai.gpu_layers))
-            config["model"] = zenzai.model ?? "standard_v4_2b_iq4_emb8"
+            config["model"] = zenzai.model ?? "standard_v4_5_iq4_emb8"
             if let enableValue = zenzai.enable {
                 config["enable"] = enableValue
             }
@@ -3988,6 +4038,7 @@ public func initialize(
     invalidateAutomaticConversionContinuationCache()
     clearLastCommittedContinuation()
     clearPostCompositionPredictionState()
+    softAnchorWindowState.reset()
     rebuildConverter()
     clearLearningCandidateCache()
 
@@ -4166,6 +4217,7 @@ public func remove_text(
     cursorPtr: UnsafeMutablePointer<CInt>
 ) -> UnsafeMutablePointer<CChar> {
     discardPinnedLearningCandidatesBeforeCompositionEdit()
+    softAnchorWindowState.reset()
     serverLog("DEBUG", "RemoveText: start")
     composingText.deleteBackwardFromCursorPosition(count: 1)
 
@@ -4182,6 +4234,7 @@ public func move_cursor(
     offset: Int32,
     cursorPtr: UnsafeMutablePointer<CInt>
 ) -> UnsafeMutablePointer<CChar> {
+    softAnchorWindowState.reset()
     serverLog("DEBUG", "MoveCursor: start offset=\(offset)")
     let cursor = composingText.moveCursorFromCursorPosition(count: Int(offset))
     serverLog("DEBUG", "MoveCursor: offset=\(offset) cursor=\(cursor)")
@@ -4218,6 +4271,7 @@ public func get_raw_input() -> UnsafeMutablePointer<CChar>? {
 
 @_silgen_name("DeleteForwardText")
 public func delete_forward_text(cursorPtr: UnsafeMutablePointer<CInt>) -> UnsafeMutablePointer<CChar> {
+    softAnchorWindowState.reset()
     serverLog(
         "DEBUG",
         "DeleteForwardText: start cursor=\(composingText.convertTargetCursorPosition) inputCount=\(composingText.input.count)"
@@ -4364,6 +4418,7 @@ public func adjust_clause_boundary(
         return _strdup(composingText.convertTarget)!
     }
 
+    softAnchorWindowState.reset()
     appliedPtr.pointee = 1
     adjustedInputCountPtr.pointee = CInt(adjustedInputCount)
     cursorOffsetPtr.pointee = CInt(cursorOffset)
@@ -4406,6 +4461,7 @@ public func pop_composing_text_snapshot(selectedCandidateId: UInt64) {
     }
     if let restored = composingTextSnapshots.popLast() {
         composingText = restored
+        softAnchorWindowState.reset()
     }
     serverLog(
         "DEBUG",
@@ -4423,6 +4479,7 @@ public func clear_text() {
     clearLearningCandidateCache()
     clearConversionContinuation()
     clearPublishedPostCompositionPredictions()
+    softAnchorWindowState.reset()
     serverLog("DEBUG", "ClearText: completed")
 }
 
@@ -4970,12 +5027,18 @@ func get_composed_text_impl(
             details: diagnosticDetails
         )
     }
-    let zenzaiOptions = useZenzai ? optionsForZenzaiConversion(from: options) : options
+    let hybridFlags = HybridConversionFeatureFlags.fromEnvironment()
+    let zenzaiOptions = useZenzai
+        ? optionsForZenzaiConversion(from: options, readingLength: requestComposingText.convertTarget.count)
+        : options
     let normalNBestConverted: ConversionResult?
     let inlinePredictionContinuationResult: ConversionResult?
     let inlineSkippedPredictionContinuation: Bool
     let directTopTokenMargins: [TokenLogitMargin]
     let converted: ConversionResult
+    var softAnchorZenzaiMainResults: [Candidate]? = nil
+    var softAnchorSupplementMainResults: [Candidate]? = nil
+    var usedDirectContinuation = false
     let requestStart = performanceNow()
     if useZenzai, requestComposingText == previewComposingText {
         let supplementOptions = optionsForNormalNBestSupplementWithPrediction(from: options)
@@ -4991,19 +5054,129 @@ func get_composed_text_impl(
                 skipWhenSufficientPredictions: isAutoOnlyPredictiveContinuation && previewHiragana.count > 8
             )
         }
+        var softAnchorResult: (
+            zenzai: ConversionResult,
+            supplement: ConversionResult,
+            zenzaiMain: [Candidate],
+            supplementMain: [Candidate],
+            margins: [TokenLogitMargin]
+        )? = nil
+        let allowSoftAnchor = hybridFlags.enableSoftAnchor
+            && suffixAfterCursor.isEmpty
+            && isCursorAtEnd
+            && !hasTrailingRoman
+            && !privateInputActive
+        if allowSoftAnchor,
+           let anchor = softAnchorWindowState.resolveAnchor(for: previewHiragana) {
+            let tailReading = String(previewHiragana.dropFirst(anchor.reading.count))
+            if !tailReading.isEmpty {
+                var tailComposingText = ComposingText()
+                tailComposingText.insertAtCursorPosition(tailReading, inputStyle: .direct)
+                let virtualContext = rawContextString + anchor.surface
+                let tailBaseOptions = getOptions(context: virtualContext, zenzaiEnabled: true)
+                let tailZenzaiOptions = optionsForZenzaiConversion(
+                    from: tailBaseOptions,
+                    readingLength: tailReading.count
+                )
+                let tailSupplementOptions = optionsForNormalNBestSupplementWithPrediction(from: tailBaseOptions)
+                let tailExecution = executeZenzaiWithNormalNBestSupplement(
+                    inputData: tailComposingText,
+                    zenzaiOptions: tailZenzaiOptions,
+                    supplementOptions: tailSupplementOptions,
+                    cacheOnlyJapanesePrediction: cacheOnlyPrediction,
+                    rawFullContext: virtualContext,
+                    featureFlags: hybridFlags,
+                    operation: "get_composed_text_soft_anchor",
+                    diagnosticDetails: diagnosticDetails
+                )
+                let tailReadingCount = tailReading.count
+                let fullSpanZenzai = tailExecution.zenzai.mainResults.filter { $0.rubyCount == tailReadingCount }
+                if tailExecution.usedDirectModelFirst, !fullSpanZenzai.isEmpty {
+                    let fullReadingCount = previewHiragana.count
+                    let combinedZenzaiMain = fullSpanZenzai.map {
+                        prependSoftAnchor(anchor, to: $0, fullReadingCount: fullReadingCount)
+                    }
+                    let combinedSupplementMain = tailExecution.supplement.mainResults
+                        .filter { $0.rubyCount == tailReadingCount }
+                        .map { prependSoftAnchor(anchor, to: $0, fullReadingCount: fullReadingCount) }
+                    let combinedMargins = combineSoftAnchorMargins(
+                        anchor: anchor,
+                        tailMargins: tailExecution.topTokenMargins
+                    )
+                    softAnchorResult = (
+                        zenzai: tailExecution.zenzai,
+                        supplement: tailExecution.supplement,
+                        zenzaiMain: combinedZenzaiMain,
+                        supplementMain: combinedSupplementMain,
+                        margins: combinedMargins
+                    )
+                }
+            }
+        }
+        if let anchored = softAnchorResult {
+            normalNBestConverted = anchored.supplement
+            inlinePredictionContinuationResult = nil
+            inlineSkippedPredictionContinuation = false
+            directTopTokenMargins = anchored.margins
+            converted = anchored.zenzai
+            softAnchorZenzaiMainResults = anchored.zenzaiMain
+            softAnchorSupplementMainResults = anchored.supplementMain
+            if let top = anchored.zenzaiMain.first {
+                softAnchorWindowState.recordObservation(
+                    reading: previewHiragana,
+                    surface: top.text,
+                    elements: top.data,
+                    calibratedMargins: anchored.margins
+                )
+            }
+        } else {
+            let execution = executeZenzaiWithNormalNBestSupplement(
+                inputData: requestComposingText,
+                zenzaiOptions: zenzaiOptions,
+                supplementOptions: supplementOptions,
+                cacheOnlyJapanesePrediction: cacheOnlyPrediction,
+                predictionContinuation: parallelPredictionContinuation,
+                rawFullContext: rawContextString,
+                featureFlags: hybridFlags,
+                operation: "get_composed_text",
+                diagnosticDetails: diagnosticDetails
+            )
+            normalNBestConverted = execution.supplement
+            inlinePredictionContinuationResult = execution.predictionContinuationResult
+            inlineSkippedPredictionContinuation = execution.skippedPredictionContinuation
+            directTopTokenMargins = execution.topTokenMargins
+            converted = execution.zenzai
+            if allowSoftAnchor,
+               execution.usedDirectModelFirst,
+               let top = execution.zenzai.mainResults.first,
+               top.rubyCount == previewHiragana.count {
+                softAnchorWindowState.recordObservation(
+                    reading: previewHiragana,
+                    surface: top.text,
+                    elements: top.data,
+                    calibratedMargins: execution.topTokenMargins
+                )
+            }
+        }
+    } else if useZenzai, let continuationRequest, hybridFlags.enableDirectContinuation {
+        let supplementOptions = optionsForNormalNBestSupplementWithPrediction(from: options)
         let execution = executeZenzaiWithNormalNBestSupplement(
-            inputData: requestComposingText,
+            inputData: previewComposingText,
+            promptInputData: requestComposingText,
+            forcedPrefixSurface: continuationRequest.continuation.surface,
             zenzaiOptions: zenzaiOptions,
             supplementOptions: supplementOptions,
             cacheOnlyJapanesePrediction: cacheOnlyPrediction,
-            predictionContinuation: parallelPredictionContinuation,
-            operation: "get_composed_text",
+            rawFullContext: rawContextString,
+            featureFlags: hybridFlags,
+            operation: "get_composed_text_continuation",
             diagnosticDetails: diagnosticDetails
         )
         normalNBestConverted = execution.supplement
-        inlinePredictionContinuationResult = execution.predictionContinuationResult
-        inlineSkippedPredictionContinuation = execution.skippedPredictionContinuation
-        directTopTokenMargins = execution.topTokenMargins
+        inlinePredictionContinuationResult = nil
+        inlineSkippedPredictionContinuation = false
+        usedDirectContinuation = execution.usedDirectModelFirst
+        directTopTokenMargins = execution.usedDirectModelFirst ? execution.topTokenMargins : []
         converted = execution.zenzai
     } else {
         inlinePredictionContinuationResult = nil
@@ -5043,11 +5216,11 @@ func get_composed_text_impl(
         details: "candidate_count=\(converted.mainResults.count);\(diagnosticDetails)"
     )
     serverLog("DEBUG", "GetComposedText: requestCandidates returned candidateCount=\(converted.mainResults.count) \(diagnosticDetails)")
-    let rawZenzaiCandidateCount = converted.mainResults.count
-    var zenzaiMainResults = converted.mainResults
+    let rawZenzaiCandidateCount = softAnchorZenzaiMainResults?.count ?? converted.mainResults.count
+    var zenzaiMainResults = softAnchorZenzaiMainResults ?? converted.mainResults
     var continuationSlicedCount = 0
     var continuationFallback = false
-    if let continuationRequest {
+    if let continuationRequest, !usedDirectContinuation {
         let sliceStart = performanceNow()
         let slicedResults = converted.mainResults.compactMap { candidate in
             sliceConversionContinuationCandidate(
@@ -5065,7 +5238,10 @@ func get_composed_text_impl(
             }
             var fallbackOptions = getOptions(context: rawContextString, zenzaiEnabled: useZenzai)
             if useZenzai {
-                fallbackOptions = optionsForZenzaiConversion(from: fallbackOptions)
+                fallbackOptions = optionsForZenzaiConversion(
+                    from: fallbackOptions,
+                    readingLength: previewHiragana.count
+                )
             }
             let fallbackStart = performanceNow()
             let fallbackConverted = converter.requestCandidates(
@@ -5104,7 +5280,7 @@ func get_composed_text_impl(
     let mergedExactResults = normalNBestConverted.map {
         mergeZenzaiMainResultsWithNormalNBest(
             zenzaiResults: zenzaiMainResults,
-            normalNBestResults: $0.mainResults,
+            normalNBestResults: softAnchorSupplementMainResults ?? $0.mainResults,
             hiragana: previewHiragana
         )
     } ?? zenzaiMainResults
@@ -5777,6 +5953,7 @@ public func shrink_text(
     offset: Int32
 ) -> UnsafeMutablePointer<CChar>  {
     discardPinnedLearningCandidatesBeforeCompositionEdit()
+    softAnchorWindowState.reset()
     serverLog("DEBUG", "ShrinkText: start offset=\(offset)")
     var afterComposingText = composingText
     let boundedOffset = min(max(Int(offset), 0), afterComposingText.input.count)
@@ -5803,6 +5980,7 @@ public func set_private_input(_ enabled: Bool) {
         config["context"] = ""
         clearLearningCandidateCache()
         clearPostCompositionPredictionState()
+        softAnchorWindowState.reset()
     }
 }
 

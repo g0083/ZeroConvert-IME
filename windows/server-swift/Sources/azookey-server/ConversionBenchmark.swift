@@ -46,7 +46,10 @@ private final class ConversionBenchmark {
         let start = DispatchTime.now().uptimeNanoseconds
         var input = ComposingText()
         input.insertAtCursorPosition(reading, inputStyle: .direct)
-        let options = optionsForZenzaiConversion(from: baseOptions(context: context))
+        let options = optionsForZenzaiConversion(
+            from: baseOptions(context: context),
+            readingLength: input.convertTarget.count
+        )
         var supplementOptions = optionsForNormalNBestSupplement(from: options)
         supplementOptions.zenzaiMode = .off
         let execution = executeZenzaiWithNormalNBestSupplement(
@@ -55,6 +58,7 @@ private final class ConversionBenchmark {
             inputData: input,
             zenzaiOptions: options,
             supplementOptions: supplementOptions,
+            rawFullContext: context,
             emitLogs: false,
             operation: "conversion_benchmark",
             diagnosticDetails: ""

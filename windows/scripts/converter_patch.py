@@ -912,25 +912,31 @@ ZENZ_CONTEXT_REPLACEMENTS = (
         '        return false\n'
         '    }\n'
         '    #endif\n\n'
-        '    func generateDirectGreedy(promptTokens: [llama_token], maxTokens: Int) -> DirectZenzaiGenerationResult {\n'
+        '    func generateDirectGreedy(\n'
+        '        promptTokens: [llama_token],\n'
+        '        forcedPrefixTokens: [llama_token] = [],\n'
+        '        maxTokens: Int\n'
+        '    ) -> DirectZenzaiGenerationResult {\n'
         '        #if Zenzai || ZenzaiCPU\n'
         '        guard let sampler = self.greedySampler,\n'
         '              !promptTokens.isEmpty,\n'
         '              maxTokens > 0 else {\n'
         '            return .needsFallback\n'
         '        }\n'
+        '        let prefillTokens = forcedPrefixTokens.isEmpty ? promptTokens : (promptTokens + forcedPrefixTokens)\n'
         '        let nCtx = Int(llama_n_ctx(self.context))\n'
         '        let nBatch = Int(llama_n_batch(self.context))\n'
-        '        guard promptTokens.count + maxTokens <= nCtx, nBatch > 0 else {\n'
+        '        let effectiveMaxTokens = min(maxTokens, nCtx - prefillTokens.count)\n'
+        '        guard prefillTokens.count < nCtx, effectiveMaxTokens > 0, nBatch > 0 else {\n'
         '            return .needsFallback\n'
         '        }\n'
         '        let memory = llama_get_memory(self.context)\n'
         '        let effectivePrevInput = self.prevInputBySeq[evalSeqId] ?? []\n'
-        '        var prefix = effectivePrevInput.commonPrefix(with: promptTokens).count\n'
+        '        var prefix = effectivePrevInput.commonPrefix(with: prefillTokens).count\n'
         '        if let otherPrevInput = self.prevInputBySeq[inputPredictionSeqId] {\n'
-        '            let otherPrefix = otherPrevInput.commonPrefix(with: promptTokens).count\n'
+        '            let otherPrefix = otherPrevInput.commonPrefix(with: prefillTokens).count\n'
         '            if otherPrefix > prefix {\n'
-        '                let copiedCount = min(otherPrefix, promptTokens.count - 1)\n'
+        '                let copiedCount = min(otherPrefix, prefillTokens.count - 1)\n'
         '                if copiedCount > 0 {\n'
         '                    llama_memory_seq_rm(memory, evalSeqId, 0, -1)\n'
         '                    llama_memory_seq_cp(memory, inputPredictionSeqId, evalSeqId, 0, llama_pos(copiedCount))\n'
@@ -938,7 +944,7 @@ ZENZ_CONTEXT_REPLACEMENTS = (
         '                }\n'
         '            }\n'
         '        }\n'
-        '        prefix = min(prefix, promptTokens.count - 1)\n'
+        '        prefix = min(prefix, prefillTokens.count - 1)\n'
         '        if prefix == 0\n'
         '            || !llama_memory_seq_rm(memory, evalSeqId, llama_pos(prefix), -1)\n'
         '            || llama_memory_seq_pos_max(memory, evalSeqId) != llama_pos(prefix - 1) {\n'
@@ -954,11 +960,11 @@ ZENZ_CONTEXT_REPLACEMENTS = (
         '        let (resolvedDecode, resolvedBatch) = Self.resolvedThreads(isGpuOffloaded: self.isGpuOffloaded)\n'
         '        let decodeThreads = Int32(resolvedDecode)\n'
         '        let batchThreads = Int32(resolvedBatch)\n'
-        '        let promptDelta = promptTokens.count - prefix\n'
+        '        let promptDelta = prefillTokens.count - prefix\n'
         '        llama_set_n_threads(self.context, decodeThreads, promptDelta <= 4 ? decodeThreads : batchThreads)\n'
         '        llama_sampler_reset(sampler)\n\n'
-        '        var cachedTokens = Array(promptTokens.prefix(prefix))\n'
-        '        var mutablePrompt = promptTokens\n'
+        '        var cachedTokens = Array(prefillTokens.prefix(prefix))\n'
+        '        var mutablePrompt = prefillTokens\n'
         '        var start = prefix\n'
         '        var prefillFailed = false\n'
         '        mutablePrompt.withUnsafeMutableBufferPointer { buf in\n'
@@ -966,8 +972,8 @@ ZENZ_CONTEXT_REPLACEMENTS = (
         '                prefillFailed = true\n'
         '                return\n'
         '            }\n'
-        '            while start < promptTokens.count {\n'
-        '                let count = min(promptTokens.count - start, nBatch)\n'
+        '            while start < prefillTokens.count {\n'
+        '                let count = min(prefillTokens.count - start, nBatch)\n'
         '                if llama_decode(self.context, llama_batch_get_one(base.advanced(by: start), Int32(count))) != 0 {\n'
         '                    prefillFailed = true\n'
         '                    return\n'
@@ -981,7 +987,7 @@ ZENZ_CONTEXT_REPLACEMENTS = (
         '            self.prevPromptBySeq[evalSeqId] = nil\n'
         '            return .decodeAborted\n'
         '        }\n'
-        '        cachedTokens.append(contentsOf: promptTokens[prefix...])\n'
+        '        cachedTokens.append(contentsOf: prefillTokens[prefix...])\n'
         '        llama_set_n_threads(self.context, decodeThreads, decodeThreads)\n\n'
         '        var outputBytes: [UInt8] = []\n'
         '        outputBytes.reserveCapacity(128)\n'
@@ -989,9 +995,13 @@ ZENZ_CONTEXT_REPLACEMENTS = (
         '        var finished = false\n'
         '        var tokenMargins: [TokenLogitMargin] = []\n'
         '        tokenMargins.reserveCapacity(32)\n'
+        '        var generatedTokens: [llama_token] = []\n'
+        '        generatedTokens.reserveCapacity(32)\n'
+        '        var rawBranches: [(tokenIndex: Int, secondToken: llama_token, marginMilli: Int32, byteOffset: Int)] = []\n'
         '        let nVocab = Int(llama_vocab_n_tokens(self.vocab))\n\n'
-        '        for _ in 0 ..< maxTokens {\n'
+        '        for _ in 0 ..< effectiveMaxTokens {\n'
         '            var token: llama_token\n'
+        '            var secondTok: llama_token = -1\n'
         '            var marginMilli: Int32? = nil\n'
         '            if nVocab > 0, let logits = llama_get_logits_ith(self.context, -1) {\n'
         '                var max1: Float = -Float.infinity\n'
@@ -1001,10 +1011,12 @@ ZENZ_CONTEXT_REPLACEMENTS = (
         '                    let value = logits[idx]\n'
         '                    if value > max1 {\n'
         '                        max2 = max1\n'
+        '                        secondTok = bestTok\n'
         '                        max1 = value\n'
         '                        bestTok = llama_token(idx)\n'
         '                    } else if value > max2 {\n'
         '                        max2 = value\n'
+        '                        secondTok = llama_token(idx)\n'
         '                    }\n'
         '                }\n'
         '                token = bestTok\n'
@@ -1020,6 +1032,23 @@ ZENZ_CONTEXT_REPLACEMENTS = (
         '            if llama_vocab_is_eog(self.vocab, token) || token == self.eosToken {\n'
         '                finished = true\n'
         '                break\n'
+        '            }\n'
+        '            if let marginMilli,\n'
+        '               marginMilli < 700,\n'
+        '               secondTok >= 0,\n'
+        '               secondTok != token,\n'
+        '               secondTok != self.eosToken,\n'
+        '               !llama_vocab_is_eog(self.vocab, secondTok) {\n'
+        '                var altBytes: [UInt8] = []\n'
+        '                Self.appendPieceBytes(vocab: self.vocab, token: secondTok, buf: &pieceBuf, into: &altBytes)\n'
+        '                if !altBytes.isEmpty && Self.findStopMarkerIndex(in: altBytes, from: 0) == nil {\n'
+        '                    rawBranches.append((\n'
+        '                        tokenIndex: generatedTokens.count,\n'
+        '                        secondToken: secondTok,\n'
+        '                        marginMilli: marginMilli,\n'
+        '                        byteOffset: outputBytes.count\n'
+        '                    ))\n'
+        '                }\n'
         '            }\n'
         '            llama_sampler_accept(sampler, token)\n'
         '            let scanStart = max(0, outputBytes.count - 4)\n'
@@ -1046,6 +1075,7 @@ ZENZ_CONTEXT_REPLACEMENTS = (
         '                self.prevPromptBySeq[evalSeqId] = nil\n'
         '                return .decodeAborted\n'
         '            }\n'
+        '            generatedTokens.append(token)\n'
         '            cachedTokens.append(token)\n'
         '        }\n\n'
         '        self.prevInputBySeq[evalSeqId] = cachedTokens\n'
@@ -1056,9 +1086,210 @@ ZENZ_CONTEXT_REPLACEMENTS = (
         '            return .needsFallback\n'
         '        }\n'
         '        let verifiedMargins = tokenMargins.last?.byteEnd == outputBytes.count ? tokenMargins : []\n'
-        '        return .text(decoded, tokenMargins: verifiedMargins)\n'
+        '        let totalGenerated = generatedTokens.count\n'
+        '        let lowMarginBranches: [DirectLowMarginBranch] = rawBranches\n'
+        '            .filter { $0.tokenIndex + 3 < totalGenerated }\n'
+        '            .sorted { $0.marginMilli < $1.marginMilli }\n'
+        '            .prefix(1)\n'
+        '            .map {\n'
+        '                DirectLowMarginBranch(\n'
+        '                    acceptedTokens: Array(generatedTokens[0 ..< $0.tokenIndex]),\n'
+        '                    secondToken: $0.secondToken,\n'
+        '                    marginMilli: $0.marginMilli,\n'
+        '                    byteOffset: $0.byteOffset\n'
+        '                )\n'
+        '            }\n'
+        '        return .text(decoded, tokenMargins: verifiedMargins, lowMarginBranches: lowMarginBranches)\n'
         '        #else\n'
         '        return .needsFallback\n'
+        '        #endif\n'
+        '    }\n\n'
+        '    func scoreCandidateLogProb(\n'
+        '        promptTokens: [llama_token],\n'
+        '        forcedPrefixTokens: [llama_token] = [],\n'
+        '        candidateTokens: [llama_token],\n'
+        '        sharedPrefixCount: Int\n'
+        '    ) -> (totalLogProb: Float, suffixMargins: [TokenLogitMargin], suffixStartByteOffset: Int)? {\n'
+        '        #if Zenzai || ZenzaiCPU\n'
+        '        guard !promptTokens.isEmpty, !candidateTokens.isEmpty else {\n'
+        '            return nil\n'
+        '        }\n'
+        '        let baseTokens = forcedPrefixTokens.isEmpty ? promptTokens : (promptTokens + forcedPrefixTokens)\n'
+        '        let fullTokens = baseTokens + candidateTokens\n'
+        '        let shared = max(0, min(sharedPrefixCount, candidateTokens.count))\n'
+        '        let evalStart = baseTokens.count + shared - 1\n'
+        '        let numRows = candidateTokens.count - shared + 1\n'
+        '        let nCtx = Int(llama_n_ctx(self.context))\n'
+        '        let nBatch = Int(llama_n_batch(self.context))\n'
+        '        let nVocab = Int(llama_vocab_n_tokens(self.vocab))\n'
+        '        guard evalStart >= 0,\n'
+        '              fullTokens.count <= nCtx,\n'
+        '              numRows > 0,\n'
+        '              numRows <= 256,\n'
+        '              nVocab > 0 else {\n'
+        '            return nil\n'
+        '        }\n'
+        '        let memory = llama_get_memory(self.context)\n'
+        '        let effectivePrevInput = self.prevInputBySeq[evalSeqId] ?? []\n'
+        '        var keepCount = min(effectivePrevInput.commonPrefix(with: fullTokens).count, evalStart)\n'
+        '        if keepCount == 0\n'
+        '            || !llama_memory_seq_rm(memory, evalSeqId, llama_pos(keepCount), -1)\n'
+        '            || llama_memory_seq_pos_max(memory, evalSeqId) != llama_pos(keepCount - 1) {\n'
+        '            if !llama_memory_seq_rm(memory, evalSeqId, 0, -1)\n'
+        '                || llama_memory_seq_pos_max(memory, evalSeqId) != -1 {\n'
+        '                llama_memory_clear(memory, true)\n'
+        '                self.prevInputBySeq = [:]\n'
+        '            } else {\n'
+        '                self.prevInputBySeq[evalSeqId] = []\n'
+        '            }\n'
+        '            keepCount = 0\n'
+        '        }\n'
+        '        let decodeCount = fullTokens.count - keepCount\n'
+        '        guard decodeCount > 0, decodeCount <= nBatch else {\n'
+        '            return nil\n'
+        '        }\n'
+        '        let (resolvedDecode, resolvedBatch) = Self.resolvedThreads(isGpuOffloaded: self.isGpuOffloaded)\n'
+        '        let decodeThreads = Int32(resolvedDecode)\n'
+        '        let batchThreads = Int32(resolvedBatch)\n'
+        '        llama_set_n_threads(self.context, decodeThreads, decodeCount <= 4 ? decodeThreads : batchThreads)\n'
+        '        var batch = llama_batch_init(Int32(decodeCount), 0, 1)\n'
+        '        defer { llama_batch_free(batch) }\n'
+        '        for i in keepCount ..< fullTokens.count {\n'
+        '            llama_batch_add(&batch, fullTokens[i], Int32(i), [evalSeqId], logits: i >= evalStart)\n'
+        '        }\n'
+        '        if llama_decode(self.context, batch) != 0 {\n'
+        '            llama_memory_clear(memory, true)\n'
+        '            self.prevInputBySeq = [:]\n'
+        '            self.prevPromptBySeq[evalSeqId] = nil\n'
+        '            return nil\n'
+        '        }\n'
+        '        self.prevInputBySeq[evalSeqId] = fullTokens\n'
+        '        self.prevPromptBySeq[evalSeqId] = promptTokens\n'
+        '        var prefixBytes: [UInt8] = []\n'
+        '        var pieceBuf = [CChar](repeating: 0, count: 64)\n'
+        '        for idx in 0 ..< shared {\n'
+        '            Self.appendPieceBytes(vocab: self.vocab, token: candidateTokens[idx], buf: &pieceBuf, into: &prefixBytes)\n'
+        '        }\n'
+        '        let suffixStartByteOffset = prefixBytes.count\n'
+        '        var runningByteEnd = suffixStartByteOffset\n'
+        '        var totalLogProb: Float = 0\n'
+        '        var suffixMargins: [TokenLogitMargin] = []\n'
+        '        suffixMargins.reserveCapacity(max(0, numRows - 1))\n'
+        '        for row in 0 ..< numRows {\n'
+        '            let batchPos = Int32((evalStart + row) - keepCount)\n'
+        '            guard let logits = llama_get_logits_ith(self.context, batchPos) else {\n'
+        '                return nil\n'
+        '            }\n'
+        '            var max1: Float = -Float.infinity\n'
+        '            var max2: Float = -Float.infinity\n'
+        '            var bestTok: llama_token = 0\n'
+        '            for idx in 0 ..< nVocab {\n'
+        '                let v = logits[idx]\n'
+        '                if v > max1 {\n'
+        '                    max2 = max1\n'
+        '                    max1 = v\n'
+        '                    bestTok = llama_token(idx)\n'
+        '                } else if v > max2 {\n'
+        '                    max2 = v\n'
+        '                }\n'
+        '            }\n'
+        '            guard max1.isFinite else {\n'
+        '                return nil\n'
+        '            }\n'
+        '            var sumExp: Float = 0\n'
+        '            for idx in 0 ..< nVocab {\n'
+        '                sumExp += expf(logits[idx] - max1)\n'
+        '            }\n'
+        '            let logSumExp = max1 + logf(max(sumExp, 1e-20))\n'
+        '            let isEosRow = row == numRows - 1\n'
+        '            let targetToken = isEosRow ? self.eosToken : candidateTokens[shared + row]\n'
+        '            let targetIdx = Int(targetToken)\n'
+        '            guard targetIdx >= 0, targetIdx < nVocab else {\n'
+        '                return nil\n'
+        '            }\n'
+        '            totalLogProb += logits[targetIdx] - logSumExp\n'
+        '            if !isEosRow {\n'
+        '                var pieceOut: [UInt8] = []\n'
+        '                Self.appendPieceBytes(vocab: self.vocab, token: targetToken, buf: &pieceBuf, into: &pieceOut)\n'
+        '                runningByteEnd += pieceOut.count\n'
+        '                let marginMilli: Int32\n'
+        '                if targetToken == bestTok && max2.isFinite {\n'
+        '                    let diff = max(Float(0), max1 - max2)\n'
+        '                    marginMilli = Int32(min(Float(60_000), (diff * 1000.0).rounded()))\n'
+        '                } else if targetToken == bestTok {\n'
+        '                    marginMilli = 60_000\n'
+        '                } else {\n'
+        '                    marginMilli = 0\n'
+        '                }\n'
+        '                suffixMargins.append(TokenLogitMargin(byteEnd: runningByteEnd, marginMilli: marginMilli))\n'
+        '            }\n'
+        '        }\n'
+        '        return (totalLogProb, suffixMargins, suffixStartByteOffset)\n'
+        '        #else\n'
+        '        return nil\n'
+        '        #endif\n'
+        '    }\n\n'
+        '    func continueDirectGreedyFrom(\n'
+        '        promptTokens: [llama_token],\n'
+        '        forcedPrefixTokens: [llama_token] = [],\n'
+        '        acceptedTokens: [llama_token],\n'
+        '        firstToken: llama_token,\n'
+        '        maxSteps: Int\n'
+        '    ) -> [llama_token]? {\n'
+        '        #if Zenzai || ZenzaiCPU\n'
+        '        let basePrefix = (forcedPrefixTokens.isEmpty ? promptTokens : (promptTokens + forcedPrefixTokens)) + acceptedTokens\n'
+        '        let nCtx = Int(llama_n_ctx(self.context))\n'
+        '        let nBatch = Int(llama_n_batch(self.context))\n'
+        '        guard !basePrefix.isEmpty, basePrefix.count + 1 + maxSteps <= nCtx, nBatch > 0 else {\n'
+        '            return nil\n'
+        '        }\n'
+        '        let memory = llama_get_memory(self.context)\n'
+        '        let effectivePrevInput = self.prevInputBySeq[evalSeqId] ?? []\n'
+        '        var keepCount = min(effectivePrevInput.commonPrefix(with: basePrefix).count, basePrefix.count)\n'
+        '        if keepCount == 0\n'
+        '            || !llama_memory_seq_rm(memory, evalSeqId, llama_pos(keepCount), -1)\n'
+        '            || llama_memory_seq_pos_max(memory, evalSeqId) != llama_pos(keepCount - 1) {\n'
+        '            if !llama_memory_seq_rm(memory, evalSeqId, 0, -1)\n'
+        '                || llama_memory_seq_pos_max(memory, evalSeqId) != -1 {\n'
+        '                llama_memory_clear(memory, true)\n'
+        '                self.prevInputBySeq = [:]\n'
+        '            } else {\n'
+        '                self.prevInputBySeq[evalSeqId] = []\n'
+        '            }\n'
+        '            keepCount = 0\n'
+        '        }\n'
+        '        if keepCount < basePrefix.count {\n'
+        '            var mutableBase = basePrefix\n'
+        '            var start = keepCount\n'
+        '            var failed = false\n'
+        '            let (resolvedDecode, resolvedBatch) = Self.resolvedThreads(isGpuOffloaded: self.isGpuOffloaded)\n'
+        '            llama_set_n_threads(self.context, Int32(resolvedDecode), (basePrefix.count - keepCount) <= 4 ? Int32(resolvedDecode) : Int32(resolvedBatch))\n'
+        '            mutableBase.withUnsafeMutableBufferPointer { buf in\n'
+        '                guard let base = buf.baseAddress else {\n'
+        '                    failed = true\n'
+        '                    return\n'
+        '                }\n'
+        '                while start < basePrefix.count {\n'
+        '                    let count = min(basePrefix.count - start, nBatch)\n'
+        '                    if llama_decode(self.context, llama_batch_get_one(base.advanced(by: start), Int32(count))) != 0 {\n'
+        '                        failed = true\n'
+        '                        return\n'
+        '                    }\n'
+        '                    start += count\n'
+        '                }\n'
+        '            }\n'
+        '            if failed {\n'
+        '                llama_memory_clear(memory, true)\n'
+        '                self.prevInputBySeq = [:]\n'
+        '                self.prevPromptBySeq[evalSeqId] = nil\n'
+        '                return nil\n'
+        '            }\n'
+        '            self.prevInputBySeq[evalSeqId] = basePrefix\n'
+        '            self.prevPromptBySeq[evalSeqId] = promptTokens\n'
+        '        }\n'
+        '        return self.continueDirectGreedy(prefixTokens: basePrefix, firstToken: firstToken, maxSteps: maxSteps)\n'
+        '        #else\n'
+        '        return nil\n'
         '        #endif\n'
         '    }\n\n'
         '    func continueDirectGreedy(prefixTokens: [llama_token], firstToken: llama_token, maxSteps: Int) -> [llama_token]? {\n'
@@ -1457,6 +1688,72 @@ ZENZ_PROMPT_BUILDER_REPLACEMENTS = (
     (
         'enum ZenzPromptBuilder {\n',
         ZENZ_DIGIT_MASKING_SWIFT + 'enum ZenzPromptBuilder {\n',
+    ),
+    (
+        '    private static func trimmedContext(_ context: String, maxLength: Int?) -> String {\n'
+        '        guard !context.isEmpty else {\n'
+        '            return ""\n'
+        '        }\n'
+        '        return String(context.suffix(maxLength ?? 40))\n'
+        '    }\n\n'
+        '    private static func trimmedModeContext(_ modeContext: String?, maxLength: Int?) -> String {\n'
+        '        guard let modeContext else {\n'
+        '            return ""\n'
+        '        }\n'
+        '        return String(modeContext.suffix(maxLength ?? 40))\n'
+        '    }',
+        '    private static func contextCharClass(_ ch: Character) -> UInt8 {\n'
+        '        guard let v = ch.unicodeScalars.first?.value else { return 0 }\n'
+        '        if (0x4E00 ... 0x9FFF).contains(v) || (0x3400 ... 0x4DBF).contains(v) || v == 0x3005 { return 1 }\n'
+        '        if (0x30A1 ... 0x30FA).contains(v) || v == 0x30FC { return 2 }\n'
+        '        if (0x3041 ... 0x3096).contains(v) { return 3 }\n'
+        '        if ch.isASCII && (ch.isLetter || ch.isNumber) { return 4 }\n'
+        '        return 0\n'
+        '    }\n\n'
+        '    private static func boundaryTrimmedContext(_ context: String, maxLength: Int?) -> String {\n'
+        '        guard !context.isEmpty else {\n'
+        '            return ""\n'
+        '        }\n'
+        '        let limit = max(1, maxLength ?? 40)\n'
+        '        let chars = Array(context)\n'
+        '        guard chars.count > limit else {\n'
+        '            return context\n'
+        '        }\n'
+        '        let cutIndex = chars.count - limit\n'
+        '        let slice = chars[cutIndex...]\n'
+        '        let minKeep = max(8, limit / 2)\n'
+        '        let maxDrop = min(12, slice.count - minKeep)\n'
+        '        if maxDrop > 0 {\n'
+        '            for offset in 0 ..< maxDrop {\n'
+        '                let ch = chars[cutIndex + offset]\n'
+        '                if ch == "。" || ch == "！" || ch == "？" || ch == "\\n" {\n'
+        '                    return String(chars[(cutIndex + offset + 1)...])\n'
+        '                }\n'
+        '            }\n'
+        '            let beforeClass = Self.contextCharClass(chars[cutIndex - 1])\n'
+        '            let firstClass = Self.contextCharClass(chars[cutIndex])\n'
+        '            if beforeClass != 0 && beforeClass == firstClass && beforeClass != 3 {\n'
+        '                let wordDrop = min(6, maxDrop)\n'
+        '                var offset = 1\n'
+        '                while offset < wordDrop && Self.contextCharClass(chars[cutIndex + offset]) == beforeClass {\n'
+        '                    offset += 1\n'
+        '                }\n'
+        '                if offset < wordDrop || Self.contextCharClass(chars[cutIndex + offset]) != beforeClass {\n'
+        '                    return String(chars[(cutIndex + offset)...])\n'
+        '                }\n'
+        '            }\n'
+        '        }\n'
+        '        return String(slice)\n'
+        '    }\n\n'
+        '    private static func trimmedContext(_ context: String, maxLength: Int?) -> String {\n'
+        '        self.boundaryTrimmedContext(context, maxLength: maxLength)\n'
+        '    }\n\n'
+        '    private static func trimmedModeContext(_ modeContext: String?, maxLength: Int?) -> String {\n'
+        '        guard let modeContext else {\n'
+        '            return ""\n'
+        '        }\n'
+        '        return self.boundaryTrimmedContext(modeContext, maxLength: maxLength)\n'
+        '    }',
     ),
     (
         '        let trimmedLeftContext = self.trimmedContext(leftSideContext, maxLength: mode.maxLeftSideContextLength)\n'
@@ -1865,8 +2162,84 @@ public final class KanaKanjiConverter {''',
     }
 }
 
+public struct DirectAlignedSpan: Sendable, Equatable {
+    public let r1: Int
+    public let r2: Int
+    public let s1: Int
+    public let s2: Int
+    public let byteStart: Int
+    public let byteEnd: Int
+    public let surface: String
+    public let ruby: String
+    public let isFromDictionary: Bool
+    public let isKanaLiteral: Bool
+    public let hasStrongDictHomophone: Bool
+
+    public init(
+        r1: Int,
+        r2: Int,
+        s1: Int,
+        s2: Int,
+        byteStart: Int,
+        byteEnd: Int,
+        surface: String,
+        ruby: String,
+        isFromDictionary: Bool,
+        isKanaLiteral: Bool,
+        hasStrongDictHomophone: Bool
+    ) {
+        self.r1 = r1
+        self.r2 = r2
+        self.s1 = s1
+        self.s2 = s2
+        self.byteStart = byteStart
+        self.byteEnd = byteEnd
+        self.surface = surface
+        self.ruby = ruby
+        self.isFromDictionary = isFromDictionary
+        self.isKanaLiteral = isKanaLiteral
+        self.hasStrongDictHomophone = hasStrongDictHomophone
+    }
+}
+
+public struct DirectZenzaiFinalizedOutput: Sendable {
+    public let conversionResult: ConversionResult
+    public let effectiveTokenMargins: [TokenLogitMargin]
+    public let alignedSpans: [DirectAlignedSpan]
+    public let rerankTriggered: Bool
+    public let rerankSwapped: Bool
+
+    public init(
+        conversionResult: ConversionResult,
+        effectiveTokenMargins: [TokenLogitMargin],
+        alignedSpans: [DirectAlignedSpan],
+        rerankTriggered: Bool,
+        rerankSwapped: Bool
+    ) {
+        self.conversionResult = conversionResult
+        self.effectiveTokenMargins = effectiveTokenMargins
+        self.alignedSpans = alignedSpans
+        self.rerankTriggered = rerankTriggered
+        self.rerankSwapped = rerankSwapped
+    }
+}
+
+public struct DirectLowMarginBranch: Sendable, Equatable {
+    public let acceptedTokens: [Int32]
+    public let secondToken: Int32
+    public let marginMilli: Int32
+    public let byteOffset: Int
+
+    public init(acceptedTokens: [Int32], secondToken: Int32, marginMilli: Int32, byteOffset: Int) {
+        self.acceptedTokens = acceptedTokens
+        self.secondToken = secondToken
+        self.marginMilli = marginMilli
+        self.byteOffset = byteOffset
+    }
+}
+
 public enum DirectZenzaiGenerationResult: Sendable {
-    case text(String, tokenMargins: [TokenLogitMargin] = [])
+    case text(String, tokenMargins: [TokenLogitMargin] = [], lowMarginBranches: [DirectLowMarginBranch] = [])
     case needsFallback
     case decodeAborted
 }
@@ -1876,6 +2249,14 @@ extension ConvertRequestOptions {
         var copy = self
         if copy.zenzaiMode.enabled {
             copy.zenzaiMode.requestRichCandidates = false
+        }
+        return copy
+    }
+
+    public func withZenzaiInferenceLimit(_ limit: Int) -> ConvertRequestOptions {
+        var copy = self
+        if copy.zenzaiMode.enabled {
+            copy.zenzaiMode.inferenceLimit = max(1, limit)
         }
         return copy
     }
@@ -2116,7 +2497,7 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
               options.zenzaiMode.enabled,
               options.zenzaiMode.personalizationMode == nil,
               !self.isClassicTypoCorrectionEnabled(options),
-              (1...128).contains(inputData.convertTarget.count),
+              (1...256).contains(inputData.convertTarget.count),
               let zenz = self.getModel(modelURL: options.zenzaiMode.weightURL),
               zenz.prefersDirectModelFirst else {
             return (false, false)
@@ -2141,7 +2522,8 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
 
     public func runDirectZenzaiGenerationOnly(
         _ inputData: ComposingText,
-        options: ConvertRequestOptions
+        options: ConvertRequestOptions,
+        forcedPrefixSurface: String? = nil
     ) -> DirectZenzaiGenerationResult {
         guard options.zenzaiMode.enabled,
               let zenz = self.zenz,
@@ -2150,6 +2532,7 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
         }
         return zenz.generateDirectCandidate(
             convertTarget: inputData.convertTarget,
+            forcedPrefixSurface: forcedPrefixSurface,
             versionDependentConfig: options.zenzaiMode.versionDependentMode
         )
     }
@@ -2161,6 +2544,26 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
         normalNBestResults: [Candidate],
         reusableLattice: ReusableFullInputLattice?
     ) -> ConversionResult? {
+        self.finalizeDirectZenzaiResultHybrid(
+            outcome,
+            inputData: inputData,
+            options: options,
+            normalNBestResults: normalNBestResults,
+            reusableLattice: reusableLattice
+        )?.conversionResult
+    }
+
+    public func finalizeDirectZenzaiResultHybrid(
+        _ outcome: DirectZenzaiGenerationResult,
+        inputData: ComposingText,
+        promptConvertTarget: String? = nil,
+        forcedPrefixSurface: String? = nil,
+        options: ConvertRequestOptions,
+        normalNBestResults: [Candidate],
+        reusableLattice: ReusableFullInputLattice?,
+        sessionLexicon: [String: Float] = [:],
+        enableHybridRerank: Bool = true
+    ) -> DirectZenzaiFinalizedOutput? {
         switch outcome {
         case .decodeAborted:
             self.updateCurrentSessionState {
@@ -2170,10 +2573,16 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
                 $0.lastUnconstrainedResult = nil
                 $0.pendingReusableLattice = nil
             }
-            return ConversionResult(mainResults: [], predictionResults: [], englishPredictionResults: [], firstClauseResults: [])
+            return DirectZenzaiFinalizedOutput(
+                conversionResult: ConversionResult(mainResults: [], predictionResults: [], englishPredictionResults: [], firstClauseResults: []),
+                effectiveTokenMargins: [],
+                alignedSpans: [],
+                rerankTriggered: false,
+                rerankSwapped: false
+            )
         case .needsFallback:
             return nil
-        case .text(let generatedText, _):
+        case .text(let generatedText, let baseTokenMargins, let lowMarginBranches):
             guard !generatedText.isEmpty,
                   self.converter.heuristicRetryValidation(generatedText) else {
                 return nil
@@ -2199,16 +2608,173 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
             }
 
             let katakanaCount = inputData.convertTarget.count
-            let exactCandidate = normalNBestResults.first { candidate in
-                candidate.text == generatedText && candidate.rubyCount == katakanaCount
-            }
-
             let leftSideContext: String
             switch options.zenzaiMode.versionDependentMode {
             case .v2(let mode):
                 leftSideContext = mode.leftSideContext ?? ""
             case .v3(let mode):
                 leftSideContext = mode.leftSideContext ?? ""
+            }
+
+            let materializedLattice = reusableLattice?.seed.makeLattice() ?? Lattice()
+            let baseNode = reusableLattice?.unconstrainedResult?.prevs.first ?? RegisteredNode.BOSNode()
+            let baseCandidate = normalNBestResults.first ?? Candidate(
+                text: generatedText,
+                value: -5,
+                composingCount: .surfaceCount(katakanaCount),
+                lastMid: MIDData.一般.mid,
+                data: []
+            )
+            let additionalNodes = reusableLattice?.unconstrainedResult?.prevs ?? []
+            let spanIndex = self.converter.buildDirectDictionarySpanIndex(
+                inputData: inputData,
+                lattice: materializedLattice,
+                baseNode: baseNode,
+                additionalNodes: additionalNodes
+            )
+            let initialDetailed = self.converter.materializeWholeResultCandidateDetailed(
+                wholeText: generatedText,
+                inputData: inputData,
+                baseCandidate: baseCandidate,
+                baseNode: baseNode,
+                spanIndex: spanIndex,
+                leftSideContext: leftSideContext
+            )
+
+            var selectedText = generatedText
+            var selectedDetailed = initialDetailed
+            var selectedMargins = baseTokenMargins
+            var rerankTriggered = false
+            var rerankSwapped = false
+
+            if enableHybridRerank,
+               let zenz = self.zenz,
+               zenz.resourceURL == options.zenzaiMode.weightURL {
+                let targetForPrompt = promptConvertTarget ?? inputData.convertTarget
+                let proposal = self.converter.proposeHybridRerankCandidates(
+                    baseText: generatedText,
+                    baseDetailed: initialDetailed,
+                    baseTokenMargins: baseTokenMargins,
+                    inputData: inputData,
+                    normalNBestResults: normalNBestResults,
+                    spanIndex: spanIndex,
+                    sessionLexicon: sessionLexicon
+                )
+                var candidateTexts = proposal.candidates
+                if katakanaCount >= 12 {
+                    for lmBranch in lowMarginBranches where candidateTexts.count < 4 {
+                        if let branched = zenz.continueDirectLowMarginBranch(
+                            convertTarget: targetForPrompt,
+                            forcedPrefixSurface: forcedPrefixSurface,
+                            branch: lmBranch,
+                            versionDependentConfig: options.zenzaiMode.versionDependentMode
+                        ),
+                           !branched.isEmpty,
+                           self.converter.heuristicRetryValidation(branched),
+                           !candidateTexts.contains(branched) {
+                            candidateTexts.append(branched)
+                        }
+                    }
+                }
+                if let branch = proposal.branchPoint,
+                   candidateTexts.count < 4,
+                   let branched = zenz.continueDirectBranch(
+                       convertTarget: targetForPrompt,
+                       forcedPrefixSurface: forcedPrefixSurface,
+                       acceptedPrefix: branch.acceptedPrefix,
+                       forcedNextSurface: branch.forcedNextSurface,
+                       versionDependentConfig: options.zenzaiMode.versionDependentMode
+                   ),
+                   !branched.isEmpty,
+                   self.converter.heuristicRetryValidation(branched),
+                   !candidateTexts.contains(branched) {
+                    candidateTexts.append(branched)
+                }
+
+                if candidateTexts.count >= 2,
+                   let scoredList = zenz.scoreDirectCandidates(
+                       convertTarget: targetForPrompt,
+                       forcedPrefixSurface: forcedPrefixSurface,
+                       candidates: candidateTexts,
+                       baseMargins: baseTokenMargins,
+                       versionDependentConfig: options.zenzaiMode.versionDependentMode
+                   ),
+                   let baseScored = scoredList[0] {
+                    rerankTriggered = true
+                    let baseQuality = self.converter.computeHybridQualityMetrics(
+                        text: generatedText,
+                        inputReading: inputData.convertTarget,
+                        detailed: initialDetailed,
+                        spanIndex: spanIndex,
+                        sessionLexicon: sessionLexicon
+                    )
+                    let baseTotal = baseScored.logProb + baseQuality.priorAdjustment
+                    let baseClean = baseQuality.dropOrInsertChars == 0
+                        && baseQuality.asciiSpaceMismatchCount == 0
+                        && !initialDetailed.diagnostics.hasLeftContextCopyHallucination
+
+                    var bestIdx = 0
+                    var bestTotal = baseTotal
+                    var bestDetailed = initialDetailed
+                    var bestMargins = baseTokenMargins
+
+                    for idx in 1 ..< candidateTexts.count {
+                        guard let scored = scoredList[idx] else {
+                            continue
+                        }
+                        let candText = candidateTexts[idx]
+                        let candDetailed = self.converter.materializeWholeResultCandidateDetailed(
+                            wholeText: candText,
+                            inputData: inputData,
+                            baseCandidate: baseCandidate,
+                            baseNode: baseNode,
+                            spanIndex: spanIndex,
+                            leftSideContext: leftSideContext
+                        )
+                        guard self.converter.isAcceptableWholeResultDiagnostics(candDetailed.diagnostics) else {
+                            continue
+                        }
+                        let candQuality = self.converter.computeHybridQualityMetrics(
+                            text: candText,
+                            inputReading: inputData.convertTarget,
+                            detailed: candDetailed,
+                            spanIndex: spanIndex,
+                            sessionLexicon: sessionLexicon
+                        )
+                        let candClean = candQuality.dropOrInsertChars == 0
+                            && candQuality.asciiSpaceMismatchCount == 0
+                            && !candDetailed.diagnostics.hasLeftContextCopyHallucination
+                        if baseClean && !candClean {
+                            continue
+                        }
+                        if baseClean && scored.logProb < baseScored.logProb - 5.5 {
+                            continue
+                        }
+                        let candTotal = scored.logProb + candQuality.priorAdjustment
+                        let requiredDelta: Float = baseClean ? 0.25 : -0.25
+                        if candTotal > bestTotal + (bestIdx == 0 ? requiredDelta : 0.0) {
+                            bestIdx = idx
+                            bestTotal = candTotal
+                            bestDetailed = candDetailed
+                            bestMargins = scored.tokenMargins
+                        }
+                    }
+
+                    if bestIdx != 0 {
+                        selectedText = candidateTexts[bestIdx]
+                        selectedDetailed = bestDetailed
+                        selectedMargins = bestMargins
+                        rerankSwapped = true
+                    }
+                }
+            }
+
+            guard self.converter.isAcceptableWholeResultDiagnostics(selectedDetailed.diagnostics) else {
+                return nil
+            }
+
+            let exactCandidate = normalNBestResults.first { candidate in
+                candidate.text == selectedText && candidate.rubyCount == katakanaCount
             }
 
             let chosenCandidate: Candidate
@@ -2228,33 +2794,12 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
                     firstClauseResults = [exactCandidate]
                 }
             } else {
-                let materializedLattice = reusableLattice?.seed.makeLattice() ?? Lattice()
-                let baseNode = reusableLattice?.unconstrainedResult?.prevs.first ?? RegisteredNode.BOSNode()
-                let baseCandidate = normalNBestResults.first ?? Candidate(
-                    text: generatedText,
-                    value: -5,
-                    composingCount: .surfaceCount(katakanaCount),
-                    lastMid: MIDData.一般.mid,
-                    data: []
-                )
-                let materialized = self.converter.materializeWholeResultCandidateWithDiagnostics(
-                    wholeText: generatedText,
-                    inputData: inputData,
-                    baseCandidate: baseCandidate,
-                    baseNode: baseNode,
-                    lattice: materializedLattice,
-                    additionalNodes: reusableLattice?.unconstrainedResult?.prevs ?? [],
-                    leftSideContext: leftSideContext
-                )
-                guard self.converter.isAcceptableWholeResultDiagnostics(materialized.diagnostics) else {
-                    return nil
-                }
-                var built = materialized.candidate
+                var built = selectedDetailed.candidate
                 built.withActions(self.getAppropriateActions(built))
                 built.parseTemplate()
                 chosenCandidate = built
 
-                let candidateData = materialized.node.getCandidateData()
+                let candidateData = selectedDetailed.node.getCandidateData()
                 if let first = candidateData.clauses.first {
                     let count = max(0, first.clause.dataEndIndex)
                     let dataSlice = count < candidateData.data.count
@@ -2276,6 +2821,15 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
                 }
             }
 
+            var mainResults: [Candidate] = [chosenCandidate]
+            if rerankSwapped && generatedText != selectedText
+                && self.converter.isAcceptableWholeResultDiagnostics(initialDetailed.diagnostics) {
+                var origBuilt = initialDetailed.candidate
+                origBuilt.withActions(self.getAppropriateActions(origBuilt))
+                origBuilt.parseTemplate()
+                mainResults.append(origBuilt)
+            }
+
             self.updateCurrentSessionState {
                 $0.previousInputData = inputData
                 $0.zenzaiCache = nil
@@ -2283,11 +2837,17 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
                 $0.lastUnconstrainedResult = nil
                 $0.pendingReusableLattice = nil
             }
-            return ConversionResult(
-                mainResults: [chosenCandidate],
-                predictionResults: [],
-                englishPredictionResults: [],
-                firstClauseResults: firstClauseResults
+            return DirectZenzaiFinalizedOutput(
+                conversionResult: ConversionResult(
+                    mainResults: mainResults,
+                    predictionResults: [],
+                    englishPredictionResults: [],
+                    firstClauseResults: firstClauseResults
+                ),
+                effectiveTokenMargins: selectedMargins,
+                alignedSpans: selectedDetailed.spans,
+                rerankTriggered: rerankTriggered,
+                rerankSwapped: rerankSwapped
             )
         }
     }
@@ -3485,6 +4045,7 @@ ZENZ_CONTEXTUAL_REPLACEMENT = '''    package func pureGreedyDecoding(pureInput: 
 
     package func generateDirectCandidate(
         convertTarget: String,
+        forcedPrefixSurface: String? = nil,
         versionDependentConfig: ConvertRequestOptions.ZenzaiVersionDependentMode
     ) -> DirectZenzaiGenerationResult {
         guard let zenzContext else {
@@ -3498,16 +4059,243 @@ ZENZ_CONTEXTUAL_REPLACEMENT = '''    package func pureGreedyDecoding(pureInput: 
             versionDependentConfig: versionDependentConfig
         )
         let promptTokens = zenzContext.encode(prompt, addBOS: true, addEOS: false)
-        let maxTokens = min(112, max(32, katakana.count * 3 + 12))
-        let generated = zenzContext.generateDirectGreedy(promptTokens: promptTokens, maxTokens: maxTokens)
+        let forcedPrefixTokens: [Int32]
+        let remainingRawDigits: [String]
+        let remainingAsciiDigits: [String]
+        if let forcedPrefixSurface, !forcedPrefixSurface.isEmpty {
+            let prefixMask = ZenzDigitMasking.mask(forcedPrefixSurface, maxRuns: inputMask.rawDigits.count)
+            forcedPrefixTokens = zenzContext.encode(prefixMask.text, addBOS: false, addEOS: false)
+            let dropCount = min(prefixMask.rawDigits.count, inputMask.rawDigits.count)
+            remainingRawDigits = Array(inputMask.rawDigits.dropFirst(dropCount))
+            remainingAsciiDigits = Array(inputMask.asciiDigits.dropFirst(dropCount))
+        } else {
+            forcedPrefixTokens = []
+            remainingRawDigits = inputMask.rawDigits
+            remainingAsciiDigits = inputMask.asciiDigits
+        }
+        let maxTokens = min(320, max(32, katakana.count * 3 + 16))
+        let generated = zenzContext.generateDirectGreedy(
+            promptTokens: promptTokens,
+            forcedPrefixTokens: forcedPrefixTokens,
+            maxTokens: maxTokens
+        )
         switch generated {
-        case .text(let raw, let tokenMargins):
-            let restored = ZenzDigitMasking.restore(raw, digits: inputMask.rawDigits, asciiDigits: inputMask.asciiDigits)
-            let safeMargins = (inputMask.rawDigits.isEmpty || restored.utf8.count == raw.utf8.count) ? tokenMargins : []
-            return restored.isEmpty ? .needsFallback : .text(restored, tokenMargins: safeMargins)
+        case .text(let raw, let tokenMargins, let lowMarginBranches):
+            let restored = ZenzDigitMasking.restore(raw, digits: remainingRawDigits, asciiDigits: remainingAsciiDigits)
+            let safeMargins = (remainingRawDigits.isEmpty || restored.utf8.count == raw.utf8.count) ? tokenMargins : []
+            return restored.isEmpty ? .needsFallback : .text(restored, tokenMargins: safeMargins, lowMarginBranches: lowMarginBranches)
         case .needsFallback, .decodeAborted:
             return generated
         }
+    }
+
+    package func scoreDirectCandidates(
+        convertTarget: String,
+        forcedPrefixSurface: String? = nil,
+        candidates: [String],
+        baseMargins: [TokenLogitMargin] = [],
+        versionDependentConfig: ConvertRequestOptions.ZenzaiVersionDependentMode
+    ) -> [(logProb: Float, tokenMargins: [TokenLogitMargin])?]? {
+        guard let zenzContext, !candidates.isEmpty else {
+            return nil
+        }
+        let katakana = convertTarget.toKatakana()
+        let inputMask = ZenzDigitMasking.mask(katakana)
+        let prompt = ZenzPromptBuilder.candidateEvaluationPrompt(
+            input: katakana,
+            userDictionaryPrompt: "",
+            versionDependentConfig: versionDependentConfig
+        )
+        let promptTokens = zenzContext.encode(prompt, addBOS: true, addEOS: false)
+        let forcedPrefixTokens: [Int32]
+        let remainingDigitCap: Int
+        if let forcedPrefixSurface, !forcedPrefixSurface.isEmpty {
+            let prefixMask = ZenzDigitMasking.mask(forcedPrefixSurface, maxRuns: inputMask.rawDigits.count)
+            forcedPrefixTokens = zenzContext.encode(prefixMask.text, addBOS: false, addEOS: false)
+            remainingDigitCap = max(0, inputMask.rawDigits.count - prefixMask.rawDigits.count)
+        } else {
+            forcedPrefixTokens = []
+            remainingDigitCap = inputMask.rawDigits.count
+        }
+        var encodedCandidates: [[Int32]] = []
+        var maskedTexts: [String] = []
+        encodedCandidates.reserveCapacity(candidates.count)
+        maskedTexts.reserveCapacity(candidates.count)
+        for text in candidates {
+            let masked = remainingDigitCap > 0
+                ? ZenzDigitMasking.mask(text, maxRuns: remainingDigitCap).text
+                : text
+            maskedTexts.append(masked)
+            encodedCandidates.append(zenzContext.encode(masked, addBOS: false, addEOS: false))
+        }
+        guard let firstTokens = encodedCandidates.first, !firstTokens.isEmpty else {
+            return nil
+        }
+        var sharedPrefixCount = firstTokens.count
+        for tokens in encodedCandidates.dropFirst() {
+            sharedPrefixCount = min(sharedPrefixCount, firstTokens.commonPrefix(with: tokens).count)
+        }
+        var results: [(logProb: Float, tokenMargins: [TokenLogitMargin])?] = []
+        results.reserveCapacity(candidates.count)
+        for (idx, tokens) in encodedCandidates.enumerated() {
+            guard !tokens.isEmpty,
+                  let scored = zenzContext.scoreCandidateLogProb(
+                      promptTokens: promptTokens,
+                      forcedPrefixTokens: forcedPrefixTokens,
+                      candidateTokens: tokens,
+                      sharedPrefixCount: sharedPrefixCount
+                  ) else {
+                results.append(nil)
+                continue
+            }
+            let combinedMargins: [TokenLogitMargin]
+            if idx == 0 && !baseMargins.isEmpty {
+                combinedMargins = baseMargins
+            } else if remainingDigitCap == 0 || maskedTexts[idx].utf8.count == candidates[idx].utf8.count {
+                let prefixMargins = baseMargins.filter { $0.byteEnd <= scored.suffixStartByteOffset }
+                let merged = prefixMargins + scored.suffixMargins
+                combinedMargins = merged.last?.byteEnd == candidates[idx].utf8.count ? merged : []
+            } else {
+                combinedMargins = []
+            }
+            results.append((scored.totalLogProb, combinedMargins))
+        }
+        return results
+    }
+
+    package func continueDirectBranch(
+        convertTarget: String,
+        forcedPrefixSurface: String? = nil,
+        acceptedPrefix: String,
+        forcedNextSurface: String,
+        versionDependentConfig: ConvertRequestOptions.ZenzaiVersionDependentMode
+    ) -> String? {
+        guard let zenzContext, !forcedNextSurface.isEmpty else {
+            return nil
+        }
+        let katakana = convertTarget.toKatakana()
+        let inputMask = ZenzDigitMasking.mask(katakana)
+        let prompt = ZenzPromptBuilder.candidateEvaluationPrompt(
+            input: katakana,
+            userDictionaryPrompt: "",
+            versionDependentConfig: versionDependentConfig
+        )
+        let promptTokens = zenzContext.encode(prompt, addBOS: true, addEOS: false)
+        var usedDigits = 0
+        let forcedPrefixTokens: [Int32]
+        if let forcedPrefixSurface, !forcedPrefixSurface.isEmpty {
+            let prefixMask = ZenzDigitMasking.mask(forcedPrefixSurface, maxRuns: inputMask.rawDigits.count)
+            usedDigits += prefixMask.rawDigits.count
+            forcedPrefixTokens = zenzContext.encode(prefixMask.text, addBOS: false, addEOS: false)
+        } else {
+            forcedPrefixTokens = []
+        }
+        let remainingCap = max(0, inputMask.rawDigits.count - usedDigits)
+        let combinedForced = acceptedPrefix + forcedNextSurface
+        let combinedMask = remainingCap > 0
+            ? ZenzDigitMasking.mask(combinedForced, maxRuns: remainingCap)
+            : ZenzDigitMasking.MaskedText(text: combinedForced, asciiDigits: [], rawDigits: [])
+        let forcedTokens = zenzContext.encode(combinedMask.text, addBOS: false, addEOS: false)
+        guard let lastForcedToken = forcedTokens.last else {
+            return nil
+        }
+        let acceptedTokens = Array(forcedTokens.dropLast())
+        let maxSteps = min(128, max(12, katakana.count * 2 + 12))
+        guard let tailTokens = zenzContext.continueDirectGreedyFrom(
+            promptTokens: promptTokens,
+            forcedPrefixTokens: forcedPrefixTokens,
+            acceptedTokens: acceptedTokens,
+            firstToken: lastForcedToken,
+            maxSteps: maxSteps
+        ) else {
+            return nil
+        }
+        var bytes: [UInt8] = []
+        for tok in acceptedTokens {
+            bytes.append(contentsOf: zenzContext.tokenToPiece(token: tok).map { UInt8(bitPattern: $0) })
+        }
+        for tok in tailTokens {
+            bytes.append(contentsOf: zenzContext.tokenToPiece(token: tok).map { UInt8(bitPattern: $0) })
+        }
+        var decoded = String(decoding: bytes, as: UTF8.self)
+        if let stopIdx = decoded.unicodeScalars.firstIndex(where: {
+            ($0.value >= 0xEE00 && $0.value <= 0xEE0F) || $0.value == 0x0A || $0.value == 0x0D
+        }) {
+            decoded = String(decoded[..<stopIdx])
+        }
+        if let endTag = decoded.range(of: "</s>")?.lowerBound {
+            decoded = String(decoded[..<endTag])
+        }
+        if let startTag = decoded.range(of: "<s>")?.lowerBound {
+            decoded = String(decoded[..<startTag])
+        }
+        let dropCount = min(usedDigits, inputMask.rawDigits.count)
+        let restoreDigits = Array(inputMask.rawDigits.dropFirst(dropCount))
+        let restoreAscii = Array(inputMask.asciiDigits.dropFirst(dropCount))
+        let restored = ZenzDigitMasking.restore(decoded, digits: restoreDigits, asciiDigits: restoreAscii)
+        return restored.isEmpty ? nil : restored
+    }
+
+    package func continueDirectLowMarginBranch(
+        convertTarget: String,
+        forcedPrefixSurface: String? = nil,
+        branch: DirectLowMarginBranch,
+        versionDependentConfig: ConvertRequestOptions.ZenzaiVersionDependentMode
+    ) -> String? {
+        guard let zenzContext else {
+            return nil
+        }
+        let katakana = convertTarget.toKatakana()
+        let inputMask = ZenzDigitMasking.mask(katakana)
+        let prompt = ZenzPromptBuilder.candidateEvaluationPrompt(
+            input: katakana,
+            userDictionaryPrompt: "",
+            versionDependentConfig: versionDependentConfig
+        )
+        let promptTokens = zenzContext.encode(prompt, addBOS: true, addEOS: false)
+        var usedDigits = 0
+        let forcedPrefixTokens: [Int32]
+        if let forcedPrefixSurface, !forcedPrefixSurface.isEmpty {
+            let prefixMask = ZenzDigitMasking.mask(forcedPrefixSurface, maxRuns: inputMask.rawDigits.count)
+            usedDigits += prefixMask.rawDigits.count
+            forcedPrefixTokens = zenzContext.encode(prefixMask.text, addBOS: false, addEOS: false)
+        } else {
+            forcedPrefixTokens = []
+        }
+        let maxSteps = min(160, max(16, katakana.count * 2 + 12))
+        guard let tailTokens = zenzContext.continueDirectGreedyFrom(
+            promptTokens: promptTokens,
+            forcedPrefixTokens: forcedPrefixTokens,
+            acceptedTokens: branch.acceptedTokens,
+            firstToken: branch.secondToken,
+            maxSteps: maxSteps
+        ) else {
+            return nil
+        }
+        var bytes: [UInt8] = []
+        for tok in branch.acceptedTokens {
+            bytes.append(contentsOf: zenzContext.tokenToPiece(token: tok).map { UInt8(bitPattern: $0) })
+        }
+        for tok in tailTokens {
+            bytes.append(contentsOf: zenzContext.tokenToPiece(token: tok).map { UInt8(bitPattern: $0) })
+        }
+        var decoded = String(decoding: bytes, as: UTF8.self)
+        if let stopIdx = decoded.unicodeScalars.firstIndex(where: {
+            ($0.value >= 0xEE00 && $0.value <= 0xEE0F) || $0.value == 0x0A || $0.value == 0x0D
+        }) {
+            decoded = String(decoded[..<stopIdx])
+        }
+        if let endTag = decoded.range(of: "</s>")?.lowerBound {
+            decoded = String(decoded[..<endTag])
+        }
+        if let startTag = decoded.range(of: "<s>")?.lowerBound {
+            decoded = String(decoded[..<startTag])
+        }
+        let dropCount = min(usedDigits, inputMask.rawDigits.count)
+        let restoreDigits = Array(inputMask.rawDigits.dropFirst(dropCount))
+        let restoreAscii = Array(inputMask.asciiDigits.dropFirst(dropCount))
+        let restored = ZenzDigitMasking.restore(decoded, digits: restoreDigits, asciiDigits: restoreAscii)
+        return restored.isEmpty ? nil : restored
     }
 
     func contextualNextWordReadings(
@@ -4235,50 +5023,75 @@ ZENZAI_REPLACEMENTS = (
         return (res.node, res.candidate)
     }
 
-    func materializeWholeResultCandidateWithDiagnostics(
-        wholeText: String,
-        inputData: ComposingText,
-        baseCandidate: Candidate,
-        baseNode: RegisteredNode,
-        lattice: Lattice,
-        additionalNodes: [RegisteredNode],
-        leftSideContext: String = ""
-    ) -> (node: RegisteredNode, candidate: Candidate, diagnostics: DirectMaterializationDiagnostics) {
-        let R = Array(inputData.convertTarget.toKatakana())
-        let S = Array(wholeText)
-        let surfaceCount = inputData.convertTarget.count
-        var rootNode = baseNode
-        while let prev = rootNode.prev {
-            rootNode = prev
-        }
-        let n = R.count
-        let m = S.count
-        if n == 0 || m == 0 || n > 128 || m > 128 {
-            let fallbackElement = DicdataElement(
-                word: wholeText,
-                ruby: String(R),
-                cid: CIDData.一般名詞.cid,
-                mid: MIDData.一般.mid,
-                value: baseCandidate.value
-            )
-            let reg = RegisteredNode(
-                data: fallbackElement,
-                registered: rootNode,
-                totalValue: baseCandidate.value,
-                range: .surface(from: 0, to: surfaceCount)
-            )
-            let fallbackDiag = DirectMaterializationDiagnostics(
-                readingCount: n,
-                unmatchedReadingChars: n,
-                pureDropReadingChars: (n > 0 && m == 0) ? n : 0,
-                pureInsertSurfaceChars: (n == 0 && m > 0) ? m : 0,
-                maxNonAsciiDropDelta: max(0, n - m),
-                maxNonAsciiInsertDelta: max(0, m - n),
-                hasLeftContextCopyHallucination: false
-            )
-            return (reg, self.processClauseCandidate(reg.getCandidateData()), fallbackDiag)
-        }
+    struct DirectReadingSpanKey: Hashable {
+        let r1: Int
+        let r2: Int
+    }
 
+    struct DirectDictionarySpanIndex {
+        let readingCount: Int
+        let surfaceCount: Int
+        let readingChars: [Character]
+        let allRecords: [(r1: Int, r2: Int, elem: DicdataElement, score: Float)]
+        let elementsBySpan: [DirectReadingSpanKey: [DicdataElement]]
+        let elementsByStart: [[(r2: Int, elem: DicdataElement)]]
+        let wordToSpans: [String: [(r1: Int, r2: Int, elem: DicdataElement)]]
+    }
+
+    struct DirectMaterializationDetailedResult {
+        let node: RegisteredNode
+        let candidate: Candidate
+        let diagnostics: DirectMaterializationDiagnostics
+        let spans: [DirectAlignedSpan]
+        let dictAlignScore: Float
+    }
+
+    struct HybridBranchPoint {
+        let acceptedPrefix: String
+        let forcedNextSurface: String
+    }
+
+    struct HybridRerankProposal {
+        let candidates: [String]
+        let branchPoint: HybridBranchPoint?
+    }
+
+    struct HybridQualityMetrics {
+        let oovChars: Int
+        let dropOrInsertChars: Int
+        let asciiSpaceMismatchCount: Int
+        let kanaFallbackSplitChars: Int
+        let sessionBonus: Float
+        let priorAdjustment: Float
+    }
+
+    private static func containsKanji(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            return (0x3400 ... 0x4DBF).contains(v)
+                || (0x4E00 ... 0x9FFF).contains(v)
+                || (0xF900 ... 0xFAFF).contains(v)
+                || (0x20000 ... 0x2FA1F).contains(v)
+        }
+    }
+
+    private static let preferHiraganaReadings: Set<String> = [
+        "クダサイ", "アリマス", "イマス", "コト", "モノ", "トキ", "タメ", "ホド",
+        "マデ", "カラ", "ヨリ", "ナド", "マタ", "ナオ", "ゼヒ", "スデニ", "マズ",
+        "ホカ", "スベテ", "オヨビ", "ナラビニ", "ミナサレ", "ミナス", "トドメ",
+        "タチ", "カタ", "ヨク", "ワカリ", "デキ", "ナク", "ナル", "スル", "イタダキ",
+        "ゴザイ", "サレ", "オイテ", "ツイテ", "オケル", "オネガイ",
+    ]
+
+    func buildDirectDictionarySpanIndex(
+        inputData: ComposingText,
+        lattice: Lattice,
+        baseNode: RegisteredNode,
+        additionalNodes: [RegisteredNode]
+    ) -> DirectDictionarySpanIndex {
+        let R = Array(inputData.convertTarget.toKatakana())
+        let surfaceCount = inputData.convertTarget.count
+        let n = R.count
         let inputToSurface = inputData.inputIndexToSurfaceIndexMap()
         func mapSurfaceRange(_ range: Lattice.LatticeRange) -> (Int, Int)? {
             let rawStart: Int
@@ -4302,6 +5115,589 @@ ZENZAI_REPLACEMENTS = (
             return (r1, r2)
         }
 
+        struct DedupKey: Hashable {
+            let r1: Int
+            let r2: Int
+            let word: String
+        }
+        var bestByDedup: [DedupKey: (elem: DicdataElement, score: Float)] = [:]
+        func addRecord(_ elem: DicdataElement, range: Lattice.LatticeRange) {
+            guard !elem.word.isEmpty, let (r1, r2) = mapSurfaceRange(range) else {
+                return
+            }
+            var score = Float(elem.value())
+            if !elem.metadata.isDisjoint(with: [.isFromUserDictionary, .isLearned]) {
+                score += 20.0
+            }
+            let key = DedupKey(r1: r1, r2: r2, word: elem.word)
+            if let existing = bestByDedup[key] {
+                if score > existing.score {
+                    bestByDedup[key] = (elem, score)
+                }
+            } else {
+                bestByDedup[key] = (elem, score)
+            }
+        }
+
+        for nodeArray in lattice {
+            for node in nodeArray {
+                if !self.dicdataStore.shouldBeRemoved(data: node.data) {
+                    addRecord(node.data, range: node.range)
+                }
+            }
+        }
+        var walk: RegisteredNode? = baseNode
+        while let cur = walk {
+            addRecord(cur.data, range: cur.range)
+            walk = cur.prev
+        }
+        for altNode in additionalNodes.prefix(8) {
+            var cur: RegisteredNode? = altNode
+            while let item = cur {
+                addRecord(item.data, range: item.range)
+                cur = item.prev
+            }
+        }
+
+        var allRecords: [(r1: Int, r2: Int, elem: DicdataElement, score: Float)] = []
+        allRecords.reserveCapacity(bestByDedup.count)
+        var elementsBySpanRaw: [DirectReadingSpanKey: [(elem: DicdataElement, score: Float)]] = [:]
+        var elementsByStart = [[(r2: Int, elem: DicdataElement)]](repeating: [], count: max(1, n + 1))
+        var wordToSpans: [String: [(r1: Int, r2: Int, elem: DicdataElement)]] = [:]
+
+        for (key, value) in bestByDedup {
+            allRecords.append((key.r1, key.r2, value.elem, value.score))
+            let spanKey = DirectReadingSpanKey(r1: key.r1, r2: key.r2)
+            elementsBySpanRaw[spanKey, default: []].append(value)
+            if key.r1 < elementsByStart.count {
+                elementsByStart[key.r1].append((key.r2, value.elem))
+            }
+            if Self.containsKanjiOrKatakana(key.word) {
+                wordToSpans[key.word, default: []].append((key.r1, key.r2, value.elem))
+            }
+        }
+
+        var elementsBySpan: [DirectReadingSpanKey: [DicdataElement]] = [:]
+        elementsBySpan.reserveCapacity(elementsBySpanRaw.count)
+        for (spanKey, items) in elementsBySpanRaw {
+            let sorted = items.sorted {
+                if $0.score != $1.score { return $0.score > $1.score }
+                return $0.elem.word < $1.elem.word
+            }
+            elementsBySpan[spanKey] = Array(sorted.prefix(6).map(\\.elem))
+        }
+        for i in 0 ..< elementsByStart.count where elementsByStart[i].count > 1 {
+            elementsByStart[i].sort {
+                let lhsScore = Float($0.elem.value()) + Float($0.r2 - i) * 1.2
+                let rhsScore = Float($1.elem.value()) + Float($1.r2 - i) * 1.2
+                if lhsScore != rhsScore { return lhsScore > rhsScore }
+                return $0.r2 > $1.r2
+            }
+            if elementsByStart[i].count > 12 {
+                elementsByStart[i] = Array(elementsByStart[i].prefix(12))
+            }
+        }
+
+        return DirectDictionarySpanIndex(
+            readingCount: n,
+            surfaceCount: surfaceCount,
+            readingChars: R,
+            allRecords: allRecords,
+            elementsBySpan: elementsBySpan,
+            elementsByStart: elementsByStart,
+            wordToSpans: wordToSpans
+        )
+    }
+
+    private func bestDictionarySurfaceForReadingRange(
+        r1: Int,
+        r2: Int,
+        spanIndex: DirectDictionarySpanIndex
+    ) -> String? {
+        guard r1 >= 0, r2 > r1, r2 <= spanIndex.readingCount else {
+            return nil
+        }
+        let spanKey = DirectReadingSpanKey(r1: r1, r2: r2)
+        if let direct = spanIndex.elementsBySpan[spanKey]?.first(where: { Self.containsKanjiOrKatakana($0.word) }) {
+            return direct.word
+        }
+        let len = r2 - r1
+        guard len <= 20 else {
+            return nil
+        }
+        let negInf: Float = -1e30
+        var dpScore = [Float](repeating: negInf, count: len + 1)
+        var dpPrev = [Int](repeating: -1, count: len + 1)
+        var dpWord = [String](repeating: "", count: len + 1)
+        dpScore[0] = 0
+        for offset in 0 ..< len {
+            guard dpScore[offset] > -1e29 else {
+                continue
+            }
+            let pos = r1 + offset
+            if pos < spanIndex.elementsByStart.count {
+                for (endPos, elem) in spanIndex.elementsByStart[pos] where endPos <= r2 {
+                    let nextOffset = endPos - r1
+                    let bonus: Float = Self.containsKanjiOrKatakana(elem.word) ? 0.5 : 0.0
+                    let cand = dpScore[offset] + Float(elem.value()) + bonus
+                    if cand > dpScore[nextOffset] {
+                        dpScore[nextOffset] = cand
+                        dpPrev[nextOffset] = offset
+                        dpWord[nextOffset] = elem.word
+                    }
+                }
+            }
+        }
+        guard dpScore[len] > -1e29 else {
+            return nil
+        }
+        var parts: [String] = []
+        var cur = len
+        while cur > 0 {
+            let prev = dpPrev[cur]
+            guard prev >= 0 else {
+                return nil
+            }
+            parts.append(dpWord[cur])
+            cur = prev
+        }
+        let joined = parts.reversed().joined()
+        return joined.isEmpty ? nil : joined
+    }
+
+    private static func spanMinMarginMilli(
+        byteStart: Int,
+        byteEnd: Int,
+        margins: [TokenLogitMargin]
+    ) -> Int32 {
+        guard !margins.isEmpty, byteEnd > byteStart else {
+            return Int32.max
+        }
+        var prevEnd = 0
+        var minVal: Int32 = Int32.max
+        for m in margins {
+            let end = m.byteEnd
+            if end > byteStart && prevEnd < byteEnd {
+                minVal = min(minVal, m.marginMilli)
+            }
+            prevEnd = end
+            if prevEnd >= byteEnd {
+                break
+            }
+        }
+        return minVal
+    }
+
+    private static func isAllKatakanaWord(_ text: String) -> Bool {
+        !text.isEmpty && text.unicodeScalars.allSatisfy {
+            (0x30A1 ... 0x30FA).contains($0.value) || $0.value == 0x30FC
+        }
+    }
+
+    private static func countAsciiFullwidthSpaceMismatches(text: String, inputReading: String) -> Int {
+        let ideographicSpace = Character(UnicodeScalar(0x3000)!)
+        guard inputReading.contains(" "), text.contains(ideographicSpace) else {
+            return 0
+        }
+        let chars = Array(text)
+        var count = 0
+        for idx in chars.indices where chars[idx] == ideographicSpace {
+            let leftAscii = idx > 0 && chars[idx - 1].isASCII
+            let rightAscii = idx + 1 < chars.count && chars[idx + 1].isASCII
+            if leftAscii || rightAscii {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    private static func normalizeAsciiFullwidthSpaces(in text: String) -> String {
+        let ideographicSpace = Character(UnicodeScalar(0x3000)!)
+        let chars = Array(text)
+        var out: [Character] = []
+        out.reserveCapacity(chars.count)
+        for idx in chars.indices {
+            if chars[idx] == ideographicSpace {
+                let leftAscii = idx > 0 && chars[idx - 1].isASCII
+                let rightAscii = idx + 1 < chars.count && chars[idx + 1].isASCII
+                out.append((leftAscii || rightAscii) ? " " : chars[idx])
+            } else {
+                out.append(chars[idx])
+            }
+        }
+        return String(out)
+    }
+
+    func proposeHybridRerankCandidates(
+        baseText: String,
+        baseDetailed: DirectMaterializationDetailedResult,
+        baseTokenMargins: [TokenLogitMargin],
+        inputData: ComposingText,
+        normalNBestResults: [Candidate],
+        spanIndex: DirectDictionarySpanIndex,
+        sessionLexicon: [String: Float]
+    ) -> HybridRerankProposal {
+        let S = Array(baseText)
+        let spans = baseDetailed.spans
+        let totalReading = spanIndex.readingCount
+        guard !S.isEmpty, !spans.isEmpty else {
+            return HybridRerankProposal(candidates: [baseText], branchPoint: nil)
+        }
+
+        var candidates: [String] = [baseText]
+        var seen: Set<String> = [baseText]
+        let maxCandidates = 4
+
+        func addCandidate(_ text: String) {
+            guard candidates.count < maxCandidates,
+                  !text.isEmpty,
+                  text != baseText,
+                  self.heuristicRetryValidation(text),
+                  seen.insert(text).inserted else {
+                return
+            }
+            candidates.append(text)
+        }
+
+        func replaceCharRange(s1: Int, s2: Int, with replacement: String) -> String {
+            guard s1 >= 0, s2 >= s1, s2 <= S.count else {
+                return baseText
+            }
+            return String(S[0 ..< s1]) + replacement + String(S[s2 ..< S.count])
+        }
+
+        var branchPoint: HybridBranchPoint? = nil
+        let hasStructuralDefect = baseDetailed.diagnostics.pureDropReadingChars > 0
+            || baseDetailed.diagnostics.pureInsertSurfaceChars > 0
+            || baseDetailed.diagnostics.hasLeftContextCopyHallucination
+        let hasAsciiSpaceMismatch = Self.countAsciiFullwidthSpaceMismatches(
+            text: baseText,
+            inputReading: inputData.convertTarget
+        ) > 0
+
+        // 0. Direct ASCII half-width space restoration (e.g. "LM　Studio" -> "LM Studio").
+        if hasAsciiSpaceMismatch {
+            addCandidate(Self.normalizeAsciiFullwidthSpaces(in: baseText))
+        }
+
+        // 1. Rescue structural defects or low-confidence non-dictionary spans only.
+        for (idx, span) in spans.enumerated() where !span.isFromDictionary && !span.isKanaLiteral {
+            let spanMargin = Self.spanMinMarginMilli(byteStart: span.byteStart, byteEnd: span.byteEnd, margins: baseTokenMargins)
+            guard hasStructuralDefect || spanMargin < 1200 else {
+                continue
+            }
+            let rLen = span.r2 - span.r1
+            if let fixed = self.bestDictionarySurfaceForReadingRange(r1: span.r1, r2: span.r2, spanIndex: spanIndex) {
+                addCandidate(replaceCharRange(s1: span.s1, s2: span.s2, with: fixed))
+            }
+            if idx > 0 {
+                let prev = spans[idx - 1]
+                if span.r2 - prev.r1 <= 12,
+                   let direct = spanIndex.elementsBySpan[DirectReadingSpanKey(r1: prev.r1, r2: span.r2)]?.first(where: { Self.containsKanjiOrKatakana($0.word) }) {
+                    addCandidate(replaceCharRange(s1: prev.s1, s2: span.s2, with: direct.word))
+                }
+            }
+            if idx + 1 < spans.count {
+                let next = spans[idx + 1]
+                if next.r2 - span.r1 <= 12,
+                   let direct = spanIndex.elementsBySpan[DirectReadingSpanKey(r1: span.r1, r2: next.r2)]?.first(where: { Self.containsKanjiOrKatakana($0.word) }) {
+                    addCandidate(replaceCharRange(s1: span.s1, s2: next.s2, with: direct.word))
+                }
+            }
+            if branchPoint == nil,
+               hasStructuralDefect,
+               rLen >= 2,
+               span.r1 < spanIndex.elementsByStart.count,
+               let firstElem = spanIndex.elementsByStart[span.r1].first(where: { Self.containsKanjiOrKatakana($0.elem.word) })?.elem {
+                branchPoint = HybridBranchPoint(
+                    acceptedPrefix: String(S[0 ..< span.s1]),
+                    forcedNextSurface: firstElem.word
+                )
+            }
+        }
+
+        // 2. Session lexicon boost candidates (document-wide consistency without extending GPT-2 prompt).
+        if !sessionLexicon.isEmpty {
+            let sortedSession = sessionLexicon.sorted { lhs, rhs in
+                if lhs.value != rhs.value { return lhs.value > rhs.value }
+                return lhs.key.count > rhs.key.count
+            }
+            let R = spanIndex.readingChars
+            var sessionAdded = 0
+            for (word, _) in sortedSession where sessionAdded < 2 && !baseText.contains(word) {
+                var matchedThisWord = false
+                if let matches = spanIndex.wordToSpans[word] {
+                    for match in matches {
+                        if let startIdx = spans.firstIndex(where: { $0.r1 == match.r1 }),
+                           let endIdx = spans.firstIndex(where: { $0.r2 == match.r2 }),
+                           startIdx <= endIdx {
+                            addCandidate(replaceCharRange(s1: spans[startIdx].s1, s2: spans[endIdx].s2, with: word))
+                            sessionAdded += 1
+                            matchedThisWord = true
+                            break
+                        }
+                    }
+                }
+                if !matchedThisWord && Self.isAllKatakanaWord(word) {
+                    let wordChars = Array(word)
+                    let wLen = wordChars.count
+                    if wLen >= 2 && wLen <= R.count {
+                        for rStart in 0 ... (R.count - wLen) {
+                            guard R[rStart ..< (rStart + wLen)].elementsEqual(wordChars) else {
+                                continue
+                            }
+                            let rEnd = rStart + wLen
+                            if let startIdx = spans.firstIndex(where: { $0.r1 == rStart }),
+                               let endIdx = spans.firstIndex(where: { $0.r2 == rEnd }),
+                               startIdx <= endIdx {
+                                addCandidate(replaceCharRange(s1: spans[startIdx].s1, s2: spans[endIdx].s2, with: word))
+                                sessionAdded += 1
+                                break
+                            }
+                            if let covering = spans.first(where: { $0.r1 <= rStart && $0.r2 >= rEnd && ($0.s2 - $0.s1) == ($0.r2 - $0.r1) }) {
+                                let sStart = covering.s1 + (rStart - covering.r1)
+                                let sEnd = covering.s1 + (rEnd - covering.r1)
+                                addCandidate(replaceCharRange(s1: sStart, s2: sEnd, with: word))
+                                sessionAdded += 1
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Rescue suspicious kana under-conversions (non-dict kana runs or low-margin >=3-char kana words).
+        var underConvAdded = 0
+        for i in 0 ..< spans.count where underConvAdded < 1 && candidates.count < maxCandidates {
+            let startSpan = spans[i]
+            var combinedRuby = ""
+            var combinedSurface = ""
+            var anyNonDict = false
+            var allNonKanji = true
+            var minMargin: Int32 = Int32.max
+            let maxSpanCount = min(spans.count, i + 4)
+            for j in i ..< maxSpanCount {
+                let cur = spans[j]
+                combinedRuby += cur.ruby
+                combinedSurface += cur.surface
+                if !cur.isFromDictionary { anyNonDict = true }
+                if Self.containsKanji(cur.surface) { allNonKanji = false }
+                let m = Self.spanMinMarginMilli(byteStart: cur.byteStart, byteEnd: cur.byteEnd, margins: baseTokenMargins)
+                minMargin = min(minMargin, m)
+                let rLen = cur.r2 - startSpan.r1
+                if rLen < 3 || rLen > 10 { continue }
+                let isMidTail = totalReading > 8 && (totalReading - cur.r2) <= 2
+                if isMidTail && !anyNonDict { continue }
+                let isSuspicious = anyNonDict || (allNonKanji && !Self.containsKanjiOrKatakana(combinedSurface) && minMargin < 1200)
+                guard isSuspicious else { continue }
+                guard !Self.preferHiraganaReadings.contains(combinedRuby) else { continue }
+                if let entries = spanIndex.elementsBySpan[DirectReadingSpanKey(r1: startSpan.r1, r2: cur.r2)],
+                   let bestEntry = entries.first(where: {
+                       Self.containsKanjiOrKatakana($0.word)
+                           && $0.word != combinedSurface
+                           && Float($0.value()) >= -10.5
+                   }) {
+                    addCandidate(replaceCharRange(s1: startSpan.s1, s2: cur.s2, with: bestEntry.word))
+                    underConvAdded += 1
+                    break
+                }
+            }
+        }
+
+        // 4. Low-margin homophone candidates (pure right-context joint-likelihood rescue).
+        struct LowMarginSpan {
+            let spanIdx: Int
+            let span: DirectAlignedSpan
+            let margin: Int32
+        }
+        var lowMarginSpans: [LowMarginSpan] = []
+        var globalMinMargin: Int32 = Int32.max
+        for (spanIdx, span) in spans.enumerated() {
+            let m = Self.spanMinMarginMilli(byteStart: span.byteStart, byteEnd: span.byteEnd, margins: baseTokenMargins)
+            globalMinMargin = min(globalMinMargin, m)
+            let rLen = span.r2 - span.r1
+            let remainingAfter = totalReading - span.r2
+            guard remainingAfter >= 4, rLen >= 1, m < 1100, span.hasStrongDictHomophone else {
+                continue
+            }
+            lowMarginSpans.append(LowMarginSpan(spanIdx: spanIdx, span: span, margin: m))
+        }
+        lowMarginSpans.sort { $0.margin < $1.margin }
+        for item in lowMarginSpans.prefix(1) where candidates.count < maxCandidates {
+            let span = item.span
+            let key = DirectReadingSpanKey(r1: span.r1, r2: span.r2)
+            var addedForSpan = 0
+            if let entries = spanIndex.elementsBySpan[key] {
+                for entry in entries where entry.word != span.surface && Self.containsKanjiOrKatakana(entry.word) {
+                    addCandidate(replaceCharRange(s1: span.s1, s2: span.s2, with: entry.word))
+                    addedForSpan += 1
+                    if addedForSpan >= 3 || candidates.count >= maxCandidates {
+                        break
+                    }
+                }
+            }
+            if addedForSpan < 3 && candidates.count < maxCandidates && item.spanIdx + 1 < spans.count {
+                let next = spans[item.spanIdx + 1]
+                let combinedSurface = span.surface + next.surface
+                if let pairEntries = spanIndex.elementsBySpan[DirectReadingSpanKey(r1: span.r1, r2: next.r2)] {
+                    for entry in pairEntries where entry.word != combinedSurface && Self.containsKanjiOrKatakana(entry.word) {
+                        addCandidate(replaceCharRange(s1: span.s1, s2: next.s2, with: entry.word))
+                        addedForSpan += 1
+                        if addedForSpan >= 3 || candidates.count >= maxCandidates {
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Parallel N-best top candidate only when structural defects or severe uncertainty exist.
+        if hasStructuralDefect || hasAsciiSpaceMismatch || globalMinMargin < 700 {
+            for cand in normalNBestResults.prefix(1) where candidates.count < maxCandidates {
+                if cand.rubyCount == totalReading && cand.text != baseText {
+                    addCandidate(cand.text)
+                }
+            }
+        }
+
+        return HybridRerankProposal(candidates: candidates, branchPoint: branchPoint)
+    }
+
+    func computeHybridQualityMetrics(
+        text: String,
+        inputReading: String,
+        detailed: DirectMaterializationDetailedResult,
+        spanIndex: DirectDictionarySpanIndex,
+        sessionLexicon: [String: Float]
+    ) -> HybridQualityMetrics {
+        var oovChars = 0
+        var sessionBonus: Float = 0
+        let spans = detailed.spans
+        for span in spans where !span.isFromDictionary && !span.isKanaLiteral {
+            oovChars += (span.r2 - span.r1) + (span.s2 - span.s1)
+        }
+        if !sessionLexicon.isEmpty {
+            var spanSurfaces: Set<String>? = nil
+            for (word, boost) in sessionLexicon {
+                if word.count >= 2 {
+                    if text.contains(word) {
+                        sessionBonus += boost
+                    }
+                } else if word.count == 1 {
+                    if spanSurfaces == nil {
+                        spanSurfaces = Set(spans.map { $0.surface })
+                    }
+                    if spanSurfaces!.contains(word) {
+                        sessionBonus += boost
+                    }
+                }
+            }
+            sessionBonus = min(sessionBonus, 5.0)
+        }
+        let dropOrInsert = detailed.diagnostics.pureDropReadingChars + detailed.diagnostics.pureInsertSurfaceChars
+        let asciiSpaceMismatches = Self.countAsciiFullwidthSpaceMismatches(text: text, inputReading: inputReading)
+        let priorAdjustment = -3.5 * Float(dropOrInsert)
+            - 2.5 * Float(asciiSpaceMismatches)
+            + sessionBonus
+        return HybridQualityMetrics(
+            oovChars: oovChars,
+            dropOrInsertChars: dropOrInsert,
+            asciiSpaceMismatchCount: asciiSpaceMismatches,
+            kanaFallbackSplitChars: 0,
+            sessionBonus: sessionBonus,
+            priorAdjustment: priorAdjustment
+        )
+    }
+
+    func materializeWholeResultCandidateWithDiagnostics(
+        wholeText: String,
+        inputData: ComposingText,
+        baseCandidate: Candidate,
+        baseNode: RegisteredNode,
+        lattice: Lattice,
+        additionalNodes: [RegisteredNode],
+        leftSideContext: String = ""
+    ) -> (node: RegisteredNode, candidate: Candidate, diagnostics: DirectMaterializationDiagnostics) {
+        let spanIndex = self.buildDirectDictionarySpanIndex(
+            inputData: inputData,
+            lattice: lattice,
+            baseNode: baseNode,
+            additionalNodes: additionalNodes
+        )
+        let detailed = self.materializeWholeResultCandidateDetailed(
+            wholeText: wholeText,
+            inputData: inputData,
+            baseCandidate: baseCandidate,
+            baseNode: baseNode,
+            spanIndex: spanIndex,
+            leftSideContext: leftSideContext
+        )
+        return (detailed.node, detailed.candidate, detailed.diagnostics)
+    }
+
+    func materializeWholeResultCandidateDetailed(
+        wholeText: String,
+        inputData: ComposingText,
+        baseCandidate: Candidate,
+        baseNode: RegisteredNode,
+        spanIndex: DirectDictionarySpanIndex,
+        leftSideContext: String = ""
+    ) -> DirectMaterializationDetailedResult {
+        let R = spanIndex.readingChars
+        let S = Array(wholeText)
+        let surfaceCount = spanIndex.surfaceCount
+        var rootNode = baseNode
+        while let prev = rootNode.prev {
+            rootNode = prev
+        }
+        let n = R.count
+        let m = S.count
+        if n == 0 || m == 0 || n > 256 || m > 256 {
+            let fallbackElement = DicdataElement(
+                word: wholeText,
+                ruby: String(R),
+                cid: CIDData.一般名詞.cid,
+                mid: MIDData.一般.mid,
+                value: baseCandidate.value
+            )
+            let reg = RegisteredNode(
+                data: fallbackElement,
+                registered: rootNode,
+                totalValue: baseCandidate.value,
+                range: .surface(from: 0, to: surfaceCount)
+            )
+            let fallbackDiag = DirectMaterializationDiagnostics(
+                readingCount: n,
+                unmatchedReadingChars: n,
+                pureDropReadingChars: (n > 0 && m == 0) ? n : 0,
+                pureInsertSurfaceChars: (n == 0 && m > 0) ? m : 0,
+                maxNonAsciiDropDelta: max(0, n - m),
+                maxNonAsciiInsertDelta: max(0, m - n),
+                hasLeftContextCopyHallucination: false
+            )
+            let fallbackSpan = DirectAlignedSpan(
+                r1: 0,
+                r2: n,
+                s1: 0,
+                s2: m,
+                byteStart: 0,
+                byteEnd: wholeText.utf8.count,
+                surface: wholeText,
+                ruby: String(R),
+                isFromDictionary: false,
+                isKanaLiteral: n > 0 && wholeText.toKatakana() == String(R),
+                hasStrongDictHomophone: false
+            )
+            return DirectMaterializationDetailedResult(
+                node: reg,
+                candidate: self.processClauseCandidate(reg.getCandidateData()),
+                diagnostics: fallbackDiag,
+                spans: [fallbackSpan],
+                dictAlignScore: Float(baseCandidate.value)
+            )
+        }
+
         var sStarts: [Character: [Int]] = [:]
         sStarts.reserveCapacity(m)
         for (idx, ch) in S.enumerated() {
@@ -4319,59 +5715,33 @@ ZENZAI_REPLACEMENTS = (
             let s1: Int
             let elem: DicdataElement
             let score: Float
+            let isFromDict: Bool
         }
 
         let stride = m + 1
         var edgesByEnd = [[MatchEdge]](repeating: [], count: (n + 1) * stride)
         var bestEdgeIndex: [MatchKey: Int] = [:]
 
-        func recordElement(_ elem: DicdataElement, range: Lattice.LatticeRange) {
-            guard !elem.word.isEmpty, let (r1, r2) = mapSurfaceRange(range) else {
-                return
-            }
-            let w = Array(elem.word)
+        for rec in spanIndex.allRecords {
+            let w = Array(rec.elem.word)
             guard let first = w.first, let starts = sStarts[first] else {
-                return
-            }
-            var score = Float(elem.value())
-            if !elem.metadata.isDisjoint(with: [.isFromUserDictionary, .isLearned]) {
-                score += 20.0
+                continue
             }
             for s1 in starts {
                 let s2 = s1 + w.count
                 guard s2 <= m, S[s1 ..< s2].elementsEqual(w) else {
                     continue
                 }
-                let bucket = r2 * stride + s2
-                let key = MatchKey(r1: r1, r2: r2, s1: s1, s2: s2)
+                let bucket = rec.r2 * stride + s2
+                let key = MatchKey(r1: rec.r1, r2: rec.r2, s1: s1, s2: s2)
                 if let existingIdx = bestEdgeIndex[key] {
-                    if score > edgesByEnd[bucket][existingIdx].score {
-                        edgesByEnd[bucket][existingIdx] = MatchEdge(r1: r1, s1: s1, elem: elem, score: score)
+                    if rec.score > edgesByEnd[bucket][existingIdx].score {
+                        edgesByEnd[bucket][existingIdx] = MatchEdge(r1: rec.r1, s1: s1, elem: rec.elem, score: rec.score, isFromDict: true)
                     }
                 } else {
                     bestEdgeIndex[key] = edgesByEnd[bucket].count
-                    edgesByEnd[bucket].append(MatchEdge(r1: r1, s1: s1, elem: elem, score: score))
+                    edgesByEnd[bucket].append(MatchEdge(r1: rec.r1, s1: s1, elem: rec.elem, score: rec.score, isFromDict: true))
                 }
-            }
-        }
-
-        for nodeArray in lattice {
-            for node in nodeArray {
-                if !self.dicdataStore.shouldBeRemoved(data: node.data) {
-                    recordElement(node.data, range: node.range)
-                }
-            }
-        }
-        var walk: RegisteredNode? = baseNode
-        while let cur = walk {
-            recordElement(cur.data, range: cur.range)
-            walk = cur.prev
-        }
-        for altNode in additionalNodes.prefix(8) {
-            var cur: RegisteredNode? = altNode
-            while let item = cur {
-                recordElement(item.data, range: item.range)
-                cur = item.prev
             }
         }
         for r in 0 ..< n {
@@ -4387,12 +5757,12 @@ ZENZAI_REPLACEMENTS = (
                 )
                 let kanaScore: Float = -12.0
                 if let existingIdx = bestEdgeIndex[key] {
-                    if kanaScore > edgesByEnd[bucket][existingIdx].score {
-                        edgesByEnd[bucket][existingIdx] = MatchEdge(r1: r, s1: s, elem: kanaElem, score: kanaScore)
+                    if !edgesByEnd[bucket][existingIdx].isFromDict && kanaScore > edgesByEnd[bucket][existingIdx].score {
+                        edgesByEnd[bucket][existingIdx] = MatchEdge(r1: r, s1: s, elem: kanaElem, score: kanaScore, isFromDict: false)
                     }
                 } else {
                     bestEdgeIndex[key] = edgesByEnd[bucket].count
-                    edgesByEnd[bucket].append(MatchEdge(r1: r, s1: s, elem: kanaElem, score: kanaScore))
+                    edgesByEnd[bucket].append(MatchEdge(r1: r, s1: s, elem: kanaElem, score: kanaScore, isFromDict: false))
                 }
             }
         }
@@ -4403,6 +5773,7 @@ ZENZAI_REPLACEMENTS = (
         var closedPrevR = [Int](repeating: -1, count: totalCells)
         var closedPrevS = [Int](repeating: -1, count: totalCells)
         var closedElem = [DicdataElement?](repeating: nil, count: totalCells)
+        var closedIsFromDict = [Bool](repeating: false, count: totalCells)
 
         var gapRScore = [Float](repeating: negInf, count: totalCells)
         var gapRStartR = [Int](repeating: -1, count: totalCells)
@@ -4495,6 +5866,7 @@ ZENZAI_REPLACEMENTS = (
                     closedPrevR[idx] = gapBothStartR[idx]
                     closedPrevS[idx] = gapBothStartS[idx]
                     closedElem[idx] = nil
+                    closedIsFromDict[idx] = false
                 }
                 for edge in edgesByEnd[idx] {
                     let prevIdx = edge.r1 * stride + edge.s1
@@ -4507,6 +5879,7 @@ ZENZAI_REPLACEMENTS = (
                         closedPrevR[idx] = edge.r1
                         closedPrevS[idx] = edge.s1
                         closedElem[idx] = edge.elem
+                        closedIsFromDict[idx] = edge.isFromDict
                     }
                 }
             }
@@ -4518,6 +5891,7 @@ ZENZAI_REPLACEMENTS = (
             var s1: Int
             var s2: Int
             var elem: DicdataElement?
+            var isFromDict: Bool
         }
         var reversedPieces: [Piece] = []
         var curR = n
@@ -4527,10 +5901,10 @@ ZENZAI_REPLACEMENTS = (
             let pr = closedPrevR[idx]
             let ps = closedPrevS[idx]
             guard pr >= 0, ps >= 0 else {
-                reversedPieces = [Piece(r1: 0, r2: n, s1: 0, s2: m, elem: nil)]
+                reversedPieces = [Piece(r1: 0, r2: n, s1: 0, s2: m, elem: nil, isFromDict: false)]
                 break
             }
-            reversedPieces.append(Piece(r1: pr, r2: curR, s1: ps, s2: curS, elem: closedElem[idx]))
+            reversedPieces.append(Piece(r1: pr, r2: curR, s1: ps, s2: curS, elem: closedElem[idx], isFromDict: closedIsFromDict[idx]))
             curR = pr
             curS = ps
         }
@@ -4544,39 +5918,111 @@ ZENZAI_REPLACEMENTS = (
                 merged.append(piece)
             }
         }
+        var charByteOffsets = [Int](repeating: 0, count: m + 1)
+        for idx in 0 ..< m {
+            charByteOffsets[idx + 1] = charByteOffsets[idx] + S[idx].utf8.count
+        }
+
         var unmatchedReadingChars = 0
         var pureDropReadingChars = 0
         var pureInsertSurfaceChars = 0
         var maxNonAsciiDropDelta = 0
         var maxNonAsciiInsertDelta = 0
         var hasLeftContextCopyHallucination = false
-        for piece in merged where piece.elem == nil {
+        var alignedSpans: [DirectAlignedSpan] = []
+        alignedSpans.reserveCapacity(merged.count)
+
+        for piece in merged {
             let rLen = piece.r2 - piece.r1
             let sLen = piece.s2 - piece.s1
             let pieceSurface = String(S[piece.s1 ..< piece.s2])
             let pieceRuby = String(R[piece.r1 ..< piece.r2])
-            if rLen > 0 && pieceSurface.toKatakana() == pieceRuby {
-                continue
+            let isKanaLiteral = rLen > 0 && pieceSurface.toKatakana() == pieceRuby
+            if piece.elem == nil && !isKanaLiteral {
+                unmatchedReadingChars += rLen
+                if sLen == 0 {
+                    pureDropReadingChars += rLen
+                }
+                if rLen == 0 {
+                    pureInsertSurfaceChars += sLen
+                }
+                let isAsciiOnlySurface = sLen > 0 && pieceSurface.allSatisfy { $0.isASCII }
+                if !isAsciiOnlySurface {
+                    maxNonAsciiDropDelta = max(maxNonAsciiDropDelta, rLen - sLen)
+                    maxNonAsciiInsertDelta = max(maxNonAsciiInsertDelta, sLen - rLen)
+                }
+                if !leftSideContext.isEmpty && rLen > 0 && sLen >= 2
+                    && Self.containsKanjiOrKatakana(pieceSurface)
+                    && !isKanaLiteral
+                    && leftSideContext.contains(pieceSurface) {
+                    hasLeftContextCopyHallucination = true
+                }
             }
-            unmatchedReadingChars += rLen
-            if sLen == 0 {
-                pureDropReadingChars += rLen
+            var hasStrongDictHomophone = false
+            if rLen >= 2,
+               let dictEntries = spanIndex.elementsBySpan[DirectReadingSpanKey(r1: piece.r1, r2: piece.r2)] {
+                let curScore: Float = piece.isFromDict ? Float(piece.elem?.value() ?? -12.0) : -12.0
+                let minAltScore = max(Float(-12.8), curScore - 6.5)
+                hasStrongDictHomophone = dictEntries.contains { entry in
+                    entry.word != pieceSurface
+                        && Self.containsKanjiOrKatakana(entry.word)
+                        && Float(entry.value()) >= minAltScore
+                }
             }
-            if rLen == 0 {
-                pureInsertSurfaceChars += sLen
-            }
-            let isAsciiOnlySurface = sLen > 0 && pieceSurface.allSatisfy { $0.isASCII }
-            if !isAsciiOnlySurface {
-                maxNonAsciiDropDelta = max(maxNonAsciiDropDelta, rLen - sLen)
-                maxNonAsciiInsertDelta = max(maxNonAsciiInsertDelta, sLen - rLen)
-            }
-            if !leftSideContext.isEmpty && rLen > 0 && sLen >= 2
-                && Self.containsKanjiOrKatakana(pieceSurface)
-                && pieceSurface.toKatakana() != pieceRuby
-                && leftSideContext.contains(pieceSurface) {
-                hasLeftContextCopyHallucination = true
+            alignedSpans.append(DirectAlignedSpan(
+                r1: piece.r1,
+                r2: piece.r2,
+                s1: piece.s1,
+                s2: piece.s2,
+                byteStart: charByteOffsets[piece.s1],
+                byteEnd: charByteOffsets[piece.s2],
+                surface: pieceSurface,
+                ruby: pieceRuby,
+                isFromDictionary: piece.isFromDict,
+                isKanaLiteral: isKanaLiteral,
+                hasStrongDictHomophone: hasStrongDictHomophone
+            ))
+        }
+        if alignedSpans.count >= 2 {
+            for idx in 0 ..< (alignedSpans.count - 1) {
+                let left = alignedSpans[idx]
+                let right = alignedSpans[idx + 1]
+                let combinedRLen = right.r2 - left.r1
+                guard (3 ... 6).contains(combinedRLen),
+                      Self.containsKanjiOrKatakana(left.surface) || Self.containsKanjiOrKatakana(right.surface) else {
+                    continue
+                }
+                let combinedSurface = left.surface + right.surface
+                if let dictEntries = spanIndex.elementsBySpan[DirectReadingSpanKey(r1: left.r1, r2: right.r2)],
+                   dictEntries.contains(where: {
+                       $0.word != combinedSurface
+                           && Self.containsKanjiOrKatakana($0.word)
+                           && Float($0.value()) >= -12.0
+                   }) {
+                    if !left.hasStrongDictHomophone {
+                        alignedSpans[idx] = DirectAlignedSpan(
+                            r1: left.r1, r2: left.r2, s1: left.s1, s2: left.s2,
+                            byteStart: left.byteStart, byteEnd: left.byteEnd,
+                            surface: left.surface, ruby: left.ruby,
+                            isFromDictionary: left.isFromDictionary,
+                            isKanaLiteral: left.isKanaLiteral,
+                            hasStrongDictHomophone: true
+                        )
+                    }
+                    if !right.hasStrongDictHomophone {
+                        alignedSpans[idx + 1] = DirectAlignedSpan(
+                            r1: right.r1, r2: right.r2, s1: right.s1, s2: right.s2,
+                            byteStart: right.byteStart, byteEnd: right.byteEnd,
+                            surface: right.surface, ruby: right.ruby,
+                            isFromDictionary: right.isFromDictionary,
+                            isKanaLiteral: right.isKanaLiteral,
+                            hasStrongDictHomophone: true
+                        )
+                    }
+                }
             }
         }
+
         var reg = rootNode
         for piece in merged {
             let elem: DicdataElement
@@ -4615,7 +6061,14 @@ ZENZAI_REPLACEMENTS = (
             maxNonAsciiInsertDelta: maxNonAsciiInsertDelta,
             hasLeftContextCopyHallucination: hasLeftContextCopyHallucination
         )
-        return (reg, self.processClauseCandidate(reg.getCandidateData()), diagnostics)
+        let finalDictScore = closedScore[n * stride + m] > -1e29 ? closedScore[n * stride + m] : Float(reg.totalValue)
+        return DirectMaterializationDetailedResult(
+            node: reg,
+            candidate: self.processClauseCandidate(reg.getCandidateData()),
+            diagnostics: diagnostics,
+            spans: alignedSpans,
+            dictAlignScore: finalDictScore
+        )
     }
 
     /// リトライの候補に対して恣意的なバリデーションを実施する

@@ -147,9 +147,14 @@ class ExactKeyboardLookupTests(unittest.TestCase):
         self.assertIn('public struct TokenLogitMargin: Sendable, Equatable, Hashable', patched)
         self.assertIn('public enum DirectZenzaiGenerationResult: Sendable', patched)
         self.assertIn('public func disablingZenzaiRichCandidates() -> ConvertRequestOptions', patched)
+        self.assertIn('public func withZenzaiInferenceLimit(_ limit: Int) -> ConvertRequestOptions', patched)
         self.assertIn('public func prepareDirectZenzaiGeneration(', patched)
         self.assertIn('public func runDirectZenzaiGenerationOnly(', patched)
         self.assertIn('public func finalizeDirectZenzaiResult(', patched)
+        self.assertIn('public func finalizeDirectZenzaiResultHybrid(', patched)
+        self.assertIn('public struct DirectAlignedSpan: Sendable, Equatable', patched)
+        self.assertIn('public struct DirectLowMarginBranch: Sendable, Equatable', patched)
+        self.assertIn('public struct DirectZenzaiFinalizedOutput: Sendable', patched)
 
     def test_rejects_a_changed_converter_api_anchor(self):
         with self.assertRaises(ValueError):
@@ -208,6 +213,8 @@ class ZenzContextTests(unittest.TestCase):
         self.assertIn('resolvedThreads(isGpuOffloaded:', patched)
         self.assertIn('var prefersDirectModelFirst: Bool', patched)
         self.assertIn('func generateDirectGreedy(', patched)
+        self.assertIn('func scoreCandidateLogProb(', patched)
+        self.assertIn('func continueDirectGreedyFrom(', patched)
         self.assertIn('llama_get_logits_ith(self.context, -1)', patched)
         self.assertIn('func continueDirectGreedy(', patched)
         self.assertIn('llama_sampler_init_greedy()', patched)
@@ -363,6 +370,20 @@ class LatticePatchTests(unittest.TestCase):
 
 
 ZENZ_PROMPT_BUILDER = r'''enum ZenzPromptBuilder {
+    private static func trimmedContext(_ context: String, maxLength: Int?) -> String {
+        guard !context.isEmpty else {
+            return ""
+        }
+        return String(context.suffix(maxLength ?? 40))
+    }
+
+    private static func trimmedModeContext(_ modeContext: String?, maxLength: Int?) -> String {
+        guard let modeContext else {
+            return ""
+        }
+        return String(modeContext.suffix(maxLength ?? 40))
+    }
+
     static func inputPredictionPrompt(
         leftSideContext: String,
         composingText: String,
@@ -441,6 +462,7 @@ class ZenzPromptBuilderTests(unittest.TestCase):
         self.assertIn('ZenzDigitMasking.mask(input).text', patched)
         self.assertIn('ZenzDigitMasking.mask(composingText.toKatakana()).text', patched)
         self.assertIn('ZenzDigitMasking.mask(leftSideContext).text', patched)
+        self.assertIn('private static func boundaryTrimmedContext(', patched)
         self.assertEqual(patched.count('enum ZenzPromptBuilder {'), 1)
 
     def test_rejects_broken_anchor_or_double_patching(self):
@@ -548,6 +570,9 @@ class DicdataStoreAndContextualGeneratorTests(unittest.TestCase):
         self.assertIn('package var prefersDirectModelFirst: Bool', patched_zenz)
         self.assertIn('package var isGpuOffloaded: Bool', patched_zenz)
         self.assertIn('package func generateDirectCandidate(', patched_zenz)
+        self.assertIn('package func scoreDirectCandidates(', patched_zenz)
+        self.assertIn('package func continueDirectBranch(', patched_zenz)
+        self.assertIn('package func continueDirectLowMarginBranch(', patched_zenz)
 
 
 class ConversionPerformancePatchTests(unittest.TestCase):
@@ -616,6 +641,10 @@ class ConversionPerformancePatchTests(unittest.TestCase):
                 'struct DirectMaterializationDiagnostics {',
                 'func isAcceptableWholeResultDiagnostics(',
                 'func materializeWholeResultCandidateWithDiagnostics(',
+                'func materializeWholeResultCandidateDetailed(',
+                'func buildDirectDictionarySpanIndex(',
+                'func proposeHybridRerankCandidates(',
+                'func computeHybridQualityMetrics(',
                 'func materializeWholeResultCandidate(',
                 'func heuristicRetryValidation(',
             ],

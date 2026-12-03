@@ -4110,7 +4110,7 @@ private func testCandidate(
     let modelURL = packageRoot
         .deletingLastPathComponent()
         .deletingLastPathComponent()
-        .appending(path: "artifacts/models/zerocon/zerocon-nano-v4.2b-iq4nl-emb8.gguf")
+        .appending(path: "artifacts/models/zerocon/zerocon-nano-v4.5-iq4nl-emb8.gguf")
     try #require(FileManager.default.fileExists(atPath: modelURL.path(percentEncoded: false)))
 
     let dictionaryURL = packageRoot.appending(path: "azooKey_dictionary_storage/Dictionary")
@@ -4158,7 +4158,7 @@ private func testCandidate(
         .deletingLastPathComponent()
     let envModel = ProcessInfo.processInfo.environment["ZEROCON_TYPO_EVALUATION_MODEL"]
         .flatMap { $0.isEmpty ? nil : URL(filePath: $0) }
-    let defaultModel = repoRoot.appending(path: "artifacts/models/zerocon/zerocon-nano-v4.2b-iq4nl-emb8.gguf")
+    let defaultModel = repoRoot.appending(path: "artifacts/models/zerocon/zerocon-nano-v4.5-iq4nl-emb8.gguf")
     let modelURL = [envModel, defaultModel].compactMap { $0 }.first {
         FileManager.default.fileExists(atPath: $0.path(percentEncoded: false))
     }
@@ -4597,7 +4597,7 @@ private func largeDictionaryFixture() -> [UserDictionaryEntry] {
 @MainActor @Test func zenzaiRanksDictionarySuffixWhenPrefixReviewExhaustsInference() throws {
     let package = packageRootURL()
     let model = package.deletingLastPathComponent().deletingLastPathComponent()
-        .appending(path: "artifacts/models/zerocon/zerocon-nano-v4.2b-iq4nl-emb8.gguf")
+        .appending(path: "artifacts/models/zerocon/zerocon-nano-v4.5-iq4nl-emb8.gguf")
     try #require(FileManager.default.fileExists(atPath: model.path))
     let dictionary = package.appending(path: "azooKey_dictionary_storage/Dictionary")
     let emoji = package.appending(path: "azooKey_emoji_dictionary_storage/EmojiDictionary/emoji_all_E15.1.txt")
@@ -4640,7 +4640,7 @@ private func largeDictionaryFixture() -> [UserDictionaryEntry] {
 @MainActor @Test func modelFirstAndPreparedUserDictionaryRegressionsWithRealNanoV41() throws {
     let packageRoot = packageRootURL()
     let model = packageRoot.deletingLastPathComponent().deletingLastPathComponent()
-        .appending(path: "artifacts/models/zerocon/zerocon-nano-v4.2b-iq4nl-emb8.gguf")
+        .appending(path: "artifacts/models/zerocon/zerocon-nano-v4.5-iq4nl-emb8.gguf")
     try #require(FileManager.default.fileExists(atPath: model.path))
     let emoji = packageRoot.appending(path: "azooKey_emoji_dictionary_storage/EmojiDictionary/emoji_all_E15.1.txt")
     try withDictionaryLearningState { directory, _ in
@@ -4690,7 +4690,7 @@ private func largeDictionaryFixture() -> [UserDictionaryEntry] {
 @MainActor @Test func parallelModelFirstExecutionProtectsUserDictAndLearningAndFixesPercentHalfwidth() throws {
     let package = packageRootURL()
     let model = package.deletingLastPathComponent().deletingLastPathComponent()
-        .appending(path: "artifacts/models/zerocon/zerocon-nano-v4.2b-q8_0.gguf")
+        .appending(path: "artifacts/models/zerocon/zerocon-nano-v4.5-q8_0.gguf")
     try #require(FileManager.default.fileExists(atPath: model.path))
     let dictionary = package.appending(path: "azooKey_dictionary_storage/Dictionary")
     let emoji = package.appending(path: "azooKey_emoji_dictionary_storage/EmojiDictionary/emoji_all_E15.1.txt")
@@ -4884,7 +4884,7 @@ private func largeDictionaryFixture() -> [UserDictionaryEntry] {
         "decode_threads": 4,
         "batch_threads": 6,
         "direct_model_first": false,
-        "model_id": "nano_v4_2b_iq4_emb8",
+        "model_id": "nano_v4_5_iq4_emb8",
         "tuning_version": 2
     }
     """.utf8)
@@ -4892,14 +4892,14 @@ private func largeDictionaryFixture() -> [UserDictionaryEntry] {
     #expect(fullDecoded.decode_threads == 4)
     #expect(fullDecoded.batch_threads == 6)
     #expect(!fullDecoded.direct_model_first)
-    #expect(fullDecoded.model_id == "nano_v4_2b_iq4_emb8")
+    #expect(fullDecoded.model_id == "nano_v4_5_iq4_emb8")
     #expect(fullDecoded.tuning_version == 2)
 
     let omittedBatchJSON = Data("""
     {
         "decode_threads": 2,
         "direct_model_first": true,
-        "model_id": "standard_v4_2b"
+        "model_id": "standard_v4_5"
     }
     """.utf8)
     let omittedBatchDecoded = try JSONDecoder().decode(CpuRuntimeTuningSettings.self, from: omittedBatchJSON)
@@ -4907,10 +4907,13 @@ private func largeDictionaryFixture() -> [UserDictionaryEntry] {
     #expect(omittedBatchDecoded.batch_threads == nil)
     #expect(omittedBatchDecoded.direct_model_first)
     #expect(omittedBatchDecoded.tuning_version == nil)
-    #expect(canonicalZenzaiModelId(omittedBatchDecoded.model_id) == "standard_v4_2b_q8")
-    #expect(canonicalZenzaiModelId("standard_v4_2") == "standard_v4_2b_q8")
-    #expect(canonicalZenzaiModelId(nil) == "standard_v4_2b_iq4_emb8")
-    #expect(canonicalZenzaiModelId("nano_v4_2b_iq4_emb8") == "nano_v4_2b_iq4_emb8")
+    #expect(canonicalZenzaiModelId(omittedBatchDecoded.model_id) == "standard_v4_5_q8")
+    #expect(canonicalZenzaiModelId("standard_v4_2b") == "standard_v4_5_q8")
+    #expect(canonicalZenzaiModelId("standard_v4_2") == "standard_v4_5_q8")
+    #expect(canonicalZenzaiModelId(nil) == "standard_v4_5_iq4_emb8")
+    #expect(canonicalZenzaiModelId("standard_v4_2b_iq4_emb8") == "standard_v4_5_iq4_emb8")
+    #expect(canonicalZenzaiModelId("nano_v4_5_iq4_emb8") == "nano_v4_5_iq4_emb8")
+    #expect(canonicalZenzaiModelId("nano_v4_2b_iq4_emb8") == "nano_v4_5_iq4_emb8")
 
     #if os(Windows)
     let savedConfig = config
@@ -4921,12 +4924,12 @@ private func largeDictionaryFixture() -> [UserDictionaryEntry] {
     }
 
     config["backend"] = "cpu"
-    config["model"] = "standard_v4_2b_q8"
+    config["model"] = "standard_v4_5_q8"
     config["cpuRuntimeTuning"] = CpuRuntimeTuningSettings(
         decode_threads: 4,
         batch_threads: 6,
         direct_model_first: true,
-        model_id: "standard_v4_2b",
+        model_id: "standard_v4_5",
         tuning_version: expectedWindowsCpuTuningVersion
     )
     configureEngineRuntime(zenzaiEnabled: true)
@@ -4938,7 +4941,7 @@ private func largeDictionaryFixture() -> [UserDictionaryEntry] {
         decode_threads: 4,
         batch_threads: 6,
         direct_model_first: true,
-        model_id: "standard_v4_2b",
+        model_id: "standard_v4_5",
         tuning_version: nil
     )
     configureEngineRuntime(zenzaiEnabled: true)
@@ -4948,7 +4951,7 @@ private func largeDictionaryFixture() -> [UserDictionaryEntry] {
         decode_threads: 4,
         batch_threads: 6,
         direct_model_first: true,
-        model_id: "standard_v4_2b",
+        model_id: "standard_v4_5",
         tuning_version: 1
     )
     configureEngineRuntime(zenzaiEnabled: true)
@@ -4958,7 +4961,7 @@ private func largeDictionaryFixture() -> [UserDictionaryEntry] {
         decode_threads: 4,
         batch_threads: 6,
         direct_model_first: true,
-        model_id: "standard_v4_2b",
+        model_id: "standard_v4_5",
         tuning_version: expectedWindowsCpuTuningVersion
     )
     config["backend"] = "vulkan"
@@ -4966,11 +4969,11 @@ private func largeDictionaryFixture() -> [UserDictionaryEntry] {
     #expect(lastAppliedWindowsCpuRuntimeTuning == nil)
 
     config["backend"] = "cpu"
-    config["model"] = "nano_v4_2b_iq4_emb8"
+    config["model"] = "nano_v4_5_iq4_emb8"
     configureEngineRuntime(zenzaiEnabled: true)
     #expect(lastAppliedWindowsCpuRuntimeTuning == nil)
 
-    config["model"] = "standard_v4_2b_q8"
+    config["model"] = "standard_v4_5_q8"
     configureEngineRuntime(zenzaiEnabled: false)
     #expect(lastAppliedWindowsCpuRuntimeTuning == nil)
     #endif
@@ -4979,7 +4982,7 @@ private func largeDictionaryFixture() -> [UserDictionaryEntry] {
 @MainActor @Test func parallelModelFirstPiggybacksAndSkipsLongPredictionContinuation() throws {
     let package = packageRootURL()
     let model = package.deletingLastPathComponent().deletingLastPathComponent()
-        .appending(path: "artifacts/models/zerocon/zerocon-nano-v4.2b-q8_0.gguf")
+        .appending(path: "artifacts/models/zerocon/zerocon-nano-v4.5-q8_0.gguf")
     try #require(FileManager.default.fileExists(atPath: model.path))
     let dictionary = package.appending(path: "azooKey_dictionary_storage/Dictionary")
     let emoji = package.appending(path: "azooKey_emoji_dictionary_storage/EmojiDictionary/emoji_all_E15.1.txt")

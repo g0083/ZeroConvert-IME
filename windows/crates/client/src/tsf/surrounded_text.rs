@@ -20,8 +20,24 @@ use crate::{
 
 use super::{edit_session::read_edit_session, factory::TextServiceFactory};
 
+/// Fetch enough preceding UTF-16 code units before the active composition preview
+/// to supply both Zenzai's expanded left-context window (default 60 chars, up to 100+)
+/// and long-distance session-lexicon extraction while remaining bounded on the stack.
+const SURROUNDING_CONTEXT_MAX_UTF16: i32 = 160;
+const SURROUNDING_CONTEXT_JEV_MAX_UTF16: i32 = 30;
+const SURROUNDING_TEXT_BUFFER_LEN: usize = 256;
+
 fn preview_end_shift(preview: &str) -> anyhow::Result<i32> {
     Ok(-utf16_code_unit_len(preview)?)
+}
+
+fn preceding_start_shift(preview_end_shift: i32, for_jev: bool) -> i32 {
+    let context_limit = if for_jev {
+        SURROUNDING_CONTEXT_JEV_MAX_UTF16
+    } else {
+        SURROUNDING_CONTEXT_MAX_UTF16
+    };
+    preview_end_shift.saturating_sub(context_limit)
 }
 
 impl TextServiceFactory {
@@ -201,7 +217,7 @@ impl TextServiceFactory {
                         preceding_range.Collapse(cookie, TF_ANCHOR_START)?;
                         preceding_range.ShiftStart(
                             cookie,
-                            -30,
+                            preceding_start_shift(preview_end_shift, for_jev),
                             &mut preceding_range_shifted,
                             &halt_cond,
                         )?;
@@ -225,7 +241,7 @@ impl TextServiceFactory {
                             return Ok((String::new(), false));
                         }
 
-                        let mut pchtext = [0u16; 64];
+                        let mut pchtext = [0u16; SURROUNDING_TEXT_BUFFER_LEN];
                         let mut pcch = 0;
                         preceding_range.GetText(
                             cookie,
@@ -323,12 +339,30 @@ impl TextServiceFactory {
 
 #[cfg(test)]
 mod tests {
-    use super::preview_end_shift;
+    use super::{
+        preceding_start_shift, preview_end_shift, SURROUNDING_CONTEXT_JEV_MAX_UTF16,
+        SURROUNDING_CONTEXT_MAX_UTF16, SURROUNDING_TEXT_BUFFER_LEN,
+    };
 
     #[test]
     fn utf16_tsf_boundary_surrounded_text_excludes_preview_by_code_units() {
         assert_eq!(preview_end_shift("😀かな").unwrap(), -4);
         assert_eq!(preview_end_shift("か😀な").unwrap(), -4);
         assert_eq!(preview_end_shift("かな𠮷").unwrap(), -4);
+    }
+
+    #[test]
+    fn preceding_start_shift_preserves_full_context_window_behind_long_preview() {
+        let preview_shift = preview_end_shift("長いライブ変換の未確定テキストです").unwrap();
+        assert_eq!(preview_shift, -17);
+        assert_eq!(
+            preceding_start_shift(preview_shift, false),
+            preview_shift - SURROUNDING_CONTEXT_MAX_UTF16
+        );
+        assert_eq!(
+            preceding_start_shift(preview_shift, true),
+            preview_shift - SURROUNDING_CONTEXT_JEV_MAX_UTF16
+        );
+        assert!(SURROUNDING_TEXT_BUFFER_LEN >= SURROUNDING_CONTEXT_MAX_UTF16 as usize);
     }
 }
