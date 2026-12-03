@@ -41,15 +41,22 @@ for (const deviceScaleFactor of [1, 1.5]) {
                     await page.setViewportSize({ width: size.width, height: size.height });
                 }
                 const layout = await page.evaluate(() => {
+                    const main = document.querySelector('main');
+                    const mainRect = main.getBoundingClientRect();
                     const reading = document.querySelector('#reading');
                     const pill = reading.querySelector('.ai-assist-pill');
+                    const pillRect = pill?.getBoundingClientRect();
                     const tab = reading.querySelector('.ai-assist-tab');
                     return {
                         text: reading.textContent,
                         pill: pill?.textContent,
                         tab: tab?.textContent,
+                        mainTop: mainRect.top,
+                        mainBottom: mainRect.bottom,
+                        viewportHeight: window.innerHeight,
                         visibleRight: reading.getBoundingClientRect().left + reading.clientWidth,
-                        pillRight: pill?.getBoundingClientRect().right,
+                        pillTop: pillRect?.top,
+                        pillRight: pillRect?.right,
                         overflow: reading.scrollWidth - reading.clientWidth,
                         injectedElements: reading.querySelectorAll('候補, よみ').length,
                         requestId: window.sizes.at(-1).requestId,
@@ -57,10 +64,14 @@ for (const deviceScaleFactor of [1, 1.5]) {
                 });
                 assert.equal(layout.requestId, index + 1);
                 assert.equal(layout.injectedElements, 0);
+                assert.ok(layout.mainTop >= -0.5, `main top is clipped: ${JSON.stringify(layout)}`);
+                assert.ok(layout.mainBottom <= layout.viewportHeight + 0.5, `main bottom is clipped: ${JSON.stringify(layout)}`);
                 if (reading.includes('\t') || reading.startsWith('{')) {
                     const applied = reading.startsWith('{') && JSON.parse(reading).assist.status === 'applied';
                     assert.equal(layout.tab, applied ? 'Esc' : 'Tab');
                     if (applied) assert.ok(layout.pill.includes('補正済み'));
+                    assert.ok(layout.pillTop >= -0.5,
+                        `assist top is clipped for ${JSON.stringify(reading)}: ${JSON.stringify(layout)}`);
                     assert.ok(layout.pillRight <= layout.visibleRight + 0.5,
                         `assist is clipped for ${JSON.stringify(reading)}: ${JSON.stringify(layout)}`);
                     assert.ok(layout.overflow <= 1, `reading is ellipsized: ${JSON.stringify(layout)}`);
@@ -94,13 +105,16 @@ test('structured correction wraps within narrow screens and keeps its action in 
             }
             const layout = await page.evaluate(() => {
                 const main = document.querySelector('main').getBoundingClientRect();
+                const pill = document.querySelector('.ai-assist-pill').getBoundingClientRect();
                 const action = document.querySelector('.assist-action').getBoundingClientRect();
-                return { main: { left: main.left, right: main.right, bottom: main.bottom },
+                return { main: { left: main.left, top: main.top, right: main.right, bottom: main.bottom },
+                    pill: { top: pill.top, bottom: pill.bottom },
                     action: { left: action.left, right: action.right, bottom: action.bottom },
                     viewport: { width: innerWidth, height: innerHeight },
                     text: document.querySelector('.ai-assist-pill').textContent,
                     highlighted: document.querySelector('mark')?.textContent };
             });
+            assert.ok(layout.main.top >= -0.5 && layout.pill.top >= -0.5, JSON.stringify(layout));
             assert.ok(layout.action.right <= layout.main.right && layout.action.bottom <= layout.main.bottom, JSON.stringify(layout));
             assert.ok(layout.main.right <= layout.viewport.width && layout.main.bottom <= layout.viewport.height, JSON.stringify(layout));
             assert.ok(layout.text.includes('Esc') && layout.text.includes('補正済み'));
