@@ -82,6 +82,7 @@ impl TextServiceFactory {
             self.set_private_input_for_field(false)?;
             self.stop_translation_mode();
             self.hide_selection_count();
+            self.cancel_pending_append(true);
             self.cancel_typo_assist();
             self.cancel_jev_conversion();
         }
