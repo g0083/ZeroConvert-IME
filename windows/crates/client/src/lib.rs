@@ -1,3 +1,24 @@
+// COM class-object lookup adapted from sweet-ime crates/tsf/src/lib.rs.
+// Copyright (c) 2026 Sweet IME contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 mod engine;
 mod extension;
 mod globals;
@@ -12,11 +33,11 @@ use std::ffi::c_void;
 
 use globals::{DllModule, GUID_TEXT_SERVICE};
 use register::{CLSIDMgr, CategoryMgr, ProfileMgr};
-use tsf::factory::TextServiceFactory;
+use tsf::factory::ClassFactory;
 use windows::{
-    core::{IUnknown, Interface as _, GUID, HRESULT},
+    core::{Interface as _, GUID, HRESULT},
     Win32::{
-        Foundation::{CLASS_E_CLASSNOTAVAILABLE, E_UNEXPECTED, HMODULE, S_FALSE},
+        Foundation::{CLASS_E_CLASSNOTAVAILABLE, E_POINTER, E_UNEXPECTED, HMODULE, S_FALSE},
         System::{
             Com::IClassFactory, LibraryLoader::DisableThreadLibraryCalls, Ole::SELFREG_E_CLASS,
             SystemServices::DLL_PROCESS_ATTACH,
@@ -53,39 +74,21 @@ pub unsafe extern "system" fn DllGetClassObject(
     riid: *const GUID,
     ppv: *mut *mut c_void,
 ) -> HRESULT {
-    // Return a class factory to obtain the tsf TextService
-    // This function will be called only once when applications request the TextService
-    // So, You have to reopen the application to apply the changes in the TextService
-    // https://zenn.dev/link/comments/d918e46723da80
     tracing::debug!("DllGetClassObject");
-
-    let result: anyhow::Result<()> = (|| {
-        DllModule::initialize()?;
-        let rclsid = unsafe { *rclsid };
-        let riid = unsafe { *riid };
-        let ppv = unsafe { &mut *ppv };
-
-        if rclsid != GUID_TEXT_SERVICE {
-            return Err(anyhow::anyhow!(CLASS_E_CLASSNOTAVAILABLE));
-        }
-
-        if riid != IClassFactory::IID {
-            return Err(anyhow::anyhow!(E_UNEXPECTED));
-        }
-
-        *ppv = match riid {
-            IUnknown::IID => std::mem::transmute::<IUnknown, *mut c_void>(IUnknown::from(
-                TextServiceFactory::default(),
-            )),
-            IClassFactory::IID => std::mem::transmute::<IClassFactory, *mut c_void>(
-                IClassFactory::from(TextServiceFactory::default()),
-            ),
-            _ => return Err(anyhow::anyhow!(E_UNEXPECTED)),
-        };
-        Ok(())
-    })();
-
-    check_err!(result)
+    if ppv.is_null() {
+        return E_POINTER;
+    }
+    *ppv = std::ptr::null_mut();
+    if rclsid.is_null() || riid.is_null() {
+        return E_POINTER;
+    }
+    if *rclsid != GUID_TEXT_SERVICE {
+        return CLASS_E_CLASSNOTAVAILABLE;
+    }
+    if DllModule::initialize().is_err() {
+        return E_UNEXPECTED;
+    }
+    IClassFactory::from(ClassFactory).query(riid, ppv)
 }
 
 #[no_mangle]

@@ -387,6 +387,7 @@ struct DeferredUserAction {
 
 #[derive(Clone, Debug, PartialEq)]
 enum DeferredInputEvent {
+    CloseIme,
     User {
         input: DeferredUserAction,
         fallback: Vec<DeferredClientAction>,
@@ -6404,6 +6405,9 @@ impl TextServiceFactory {
     }
 
     pub(crate) fn standard_reconversion_is_enabled(&self) -> bool {
+        if !self.open_close.is_open() {
+            return false;
+        }
         let Ok(config_snapshot) = IMEState::app_config_snapshot() else {
             return false;
         };
@@ -6946,6 +6950,23 @@ impl TextServiceFactory {
             }))
     }
 
+    pub(crate) fn cancel_deferred_ime_close(&self) -> Result<()> {
+        self.borrow()?
+            .borrow_mut_composition()?
+            .deferred_inputs
+            .retain(|event| !matches!(event, DeferredInputEvent::CloseIme));
+        Ok(())
+    }
+
+    pub(crate) fn queue_ime_close_after_input(&self) -> Result<()> {
+        self.cancel_deferred_ime_close()?;
+        self.borrow()?
+            .borrow_mut_composition()?
+            .deferred_inputs
+            .push_back(DeferredInputEvent::CloseIme);
+        self.flush_deferred_user_actions()
+    }
+
     fn flush_deferred_user_actions(&self) -> Result<()> {
         self.cleanup_observed_disabled_context()?;
         if let Some(ipc_service) = IMEState::ipc_service()? {
@@ -6980,6 +7001,22 @@ impl TextServiceFactory {
             };
 
             match event {
+                DeferredInputEvent::CloseIme => {
+                    // Input already accepted while recovery was pending must be
+                    // committed too. Keep the close at the end of that queue.
+                    let service = self.borrow()?;
+                    let mut current = service.borrow_mut_composition()?;
+                    current.deferred_inputs.pop_front();
+                    if !current.deferred_inputs.is_empty() {
+                        current
+                            .deferred_inputs
+                            .push_back(DeferredInputEvent::CloseIme);
+                        continue;
+                    }
+                    drop(current);
+                    drop(service);
+                    self.commit_and_close_ime()?;
+                }
                 DeferredInputEvent::Actions(actions) => {
                     let text_service = self.borrow()?;
                     let mut composition = text_service.borrow_mut_composition()?;
@@ -7063,6 +7100,9 @@ impl TextServiceFactory {
                 false
             };
             if replay_ready && !replay_failed && !self.has_deferred_input()? {
+                if !self.open_close.is_open() {
+                    return Ok(false);
+                }
                 // The sink could not probe selection before the queued work was
                 // drained. Dispatch reconversion for this same physical key now.
                 match self.handle_reconversion_key(context, wparam) {
@@ -7358,7 +7398,10 @@ impl TextServiceFactory {
         self.cancel_composition_for_disabled_context();
     }
 
-    fn handle_external_composition_terminated(&self, terminated: Option<&ITfComposition>) {
+    pub(crate) fn handle_external_composition_terminated(
+        &self,
+        terminated: Option<&ITfComposition>,
+    ) {
         self.cancel_typo_assist();
         self.cancel_jev_conversion();
         let is_current = self
@@ -7569,7 +7612,7 @@ impl TextServiceFactory {
         true
     }
 
-    fn is_current_mode_switch_request(
+    pub(crate) fn is_current_mode_switch_request(
         &self,
         generation: u64,
         context: &ITfContext,

@@ -1,9 +1,6 @@
 use crate::tsf::factory::TextServiceFactory;
 
-use windows::{
-    core::Interface,
-    Win32::UI::TextServices::{ITfLangBarItemButton, ITfLangBarItemMgr},
-};
+use windows::Win32::UI::TextServices::{TF_LBI_ICON, TF_LBI_STATUS, TF_LBI_TOOLTIP};
 
 use anyhow::Result;
 
@@ -16,20 +13,10 @@ pub enum InputMode {
 
 impl TextServiceFactory {
     pub fn update_lang_bar(&self) -> Result<()> {
-        // change the icon of the language bar item
-        let text_service = self.borrow()?;
-        let thread_mgr = text_service.thread_mgr()?;
-
-        unsafe {
-            thread_mgr
-                .cast::<ITfLangBarItemMgr>()?
-                .RemoveItem(&text_service.this::<ITfLangBarItemButton>()?)?;
-
-            thread_mgr
-                .cast::<ITfLangBarItemMgr>()?
-                .AddItem(&text_service.this::<ITfLangBarItemButton>()?)?;
-        };
-
+        let sink = self.lang_bar_sink.borrow().clone();
+        if let Some(sink) = sink {
+            let _ = unsafe { sink.OnUpdate(TF_LBI_ICON | TF_LBI_STATUS | TF_LBI_TOOLTIP) };
+        }
         Ok(())
     }
 }

@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::{
     engine::{composition::CapsLockKeyboardLayout, state::IMEState},
     globals::{DllModule, GUID_DISPLAY_ATTRIBUTE, GUID_PRESERVED_KEY_EISU_CAPSLOCK_ANY_MODIFIER},
@@ -8,16 +6,14 @@ use crate::{
 
 use super::factory::{TextServiceFactory, TextServiceFactory_Impl};
 use windows::{
-    core::Interface as _,
+    core::{ComObjectInterface, Interface as _},
     Win32::{
-        Foundation::BOOL,
         System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
         UI::TextServices::{
             CLSID_TF_CategoryMgr, ITfCategoryMgr, ITfFunctionProvider, ITfKeyEventSink,
             ITfKeystrokeMgr, ITfLangBarItemButton, ITfLangBarItemMgr, ITfSource, ITfSourceSingle,
             ITfTextInputProcessor, ITfTextInputProcessorEx_Impl, ITfTextInputProcessor_Impl,
-            ITfThreadFocusSink, ITfThreadMgr, ITfThreadMgrEventSink, TF_MOD_IGNORE_ALL_MODIFIER,
-            TF_MOD_SHIFT, TF_PRESERVEDKEY,
+            ITfThreadFocusSink, ITfThreadMgr, ITfThreadMgrEventSink, TF_MOD_SHIFT, TF_PRESERVEDKEY,
         },
     },
 };
@@ -34,109 +30,22 @@ impl ITfTextInputProcessor_Impl for TextServiceFactory_Impl {
         trace::initialize_logger();
         tracing::debug!("Activated with tid: {tid}");
 
-        // add reference to the dll instance to prevent it from being unloaded
-        let mut dll_instance = DllModule::get()?;
-        dll_instance.add_ref();
-
-        let mut text_service = self.borrow_mut()?;
-
-        text_service.tid = tid;
         let thread_mgr = ptim.context("Thread manager is null")?;
-        text_service.thread_mgr = Some(thread_mgr.clone());
-
-        // initialize key event sink
-        tracing::debug!("AdviseKeyEventSink");
-
-        let keystroke_mgr = thread_mgr.cast::<ITfKeystrokeMgr>()?;
-        unsafe {
-            keystroke_mgr.AdviseKeyEventSink(
-                tid,
-                &text_service.this::<ITfKeyEventSink>()?,
-                BOOL::from(true),
-            )?;
-        };
-        preserve_eisu_keys(&keystroke_mgr, tid);
-
-        // Windows routes its standard Win+/ reconversion shortcut through a
-        // function provider rather than the raw key event sink.
-        unsafe {
-            thread_mgr.cast::<ITfSourceSingle>()?.AdviseSingleSink(
-                tid,
-                &ITfFunctionProvider::IID,
-                &text_service.this::<ITfFunctionProvider>()?,
-            )?;
+        let tip = ComObjectInterface::<ITfTextInputProcessor>::as_interface_ref(self).to_owned();
+        {
+            let mut state = self.borrow_mut()?;
+            anyhow::ensure!(state.thread_mgr.is_none(), "TIP is already active");
+            DllModule::get()?.add_ref();
+            state.this = Some(tip.clone());
+            state.thread_mgr = Some(thread_mgr.clone());
+            state.tid = tid;
         }
-
-        // initialize thread manager event sink
-        tracing::debug!("AdviseThreadMgrEventSink");
-        unsafe {
-            let cookie = thread_mgr.cast::<ITfSource>()?.AdviseSink(
-                &ITfThreadMgrEventSink::IID,
-                &text_service.this::<ITfThreadMgrEventSink>()?,
-            )?;
-            text_service
-                .sink_cookies
-                .insert(ITfThreadMgrEventSink::IID, cookie);
-        };
-
-        tracing::debug!("AdviseThreadFocusSink");
-        unsafe {
-            let cookie = thread_mgr.cast::<ITfSource>()?.AdviseSink(
-                &ITfThreadFocusSink::IID,
-                &text_service.this::<ITfThreadFocusSink>()?,
-            )?;
-            text_service
-                .sink_cookies
-                .insert(ITfThreadFocusSink::IID, cookie);
-        };
-
-        // initialize text layout sink
-        tracing::debug!("AdviseTextLayoutSink");
-        let doc_mgr = unsafe { thread_mgr.GetFocus().ok() };
-        if let Some(doc_mgr) = doc_mgr.as_ref() {
-            text_service.advise_text_layout_sink(doc_mgr.clone())?;
+        if let Err(error) = self.activate_sinks(thread_mgr, tid, &tip) {
+            self.Deactivate()?;
+            return Err(error);
         }
-
-        // initialize display attribute
-        tracing::debug!("Initialize display attribute");
-        let atom_map = unsafe {
-            let mut map = HashMap::new();
-            let category_mgr: ITfCategoryMgr =
-                CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
-
-            let atom = category_mgr.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE)?;
-            map.insert(GUID_DISPLAY_ATTRIBUTE, atom);
-            map
-        };
-
-        text_service.display_attribute_atom = atom_map;
-
-        // initialize langbar
-        tracing::debug!("Initialize langbar");
-        unsafe {
-            thread_mgr
-                .cast::<ITfLangBarItemMgr>()?
-                .AddItem(&text_service.this::<ITfLangBarItemButton>()?)?;
-        };
-
-        // Prepare the message window that adopts candidates clicked in the
-        // candidate UI. Failure is contained: clicks stay unavailable but the
-        // IME keeps working.
-        match super::engine_message_window::ensure_engine_message_window(
-            text_service.this::<ITfTextInputProcessor>()?,
-        ) {
-            Ok(_) => tracing::debug!("Engine message window ready"),
-            Err(error) => {
-                tracing::warn!(?error, "Failed to prepare the engine message window")
-            }
-        };
-
-        drop(text_service);
-        self.set_keyboard_disabled_for_document_mgr(doc_mgr.as_ref())?;
         IMEState::prewarm_ipc_service_in_background();
-
         tracing::debug!("Activate success");
-
         Ok(())
     }
 
@@ -144,78 +53,135 @@ impl ITfTextInputProcessor_Impl for TextServiceFactory_Impl {
     #[tracing::instrument]
     fn Deactivate(&self) -> Result<()> {
         tracing::debug!("Deactivated");
+        let Some(manager) = self.borrow()?.thread_mgr.clone() else {
+            return Ok(());
+        };
         self.clear_tracked_modifier_key_state();
-
-        // remove reference to the dll instance
-        let mut dll_instance = DllModule::get()?;
-        dll_instance.release();
-
-        // End composition before borrowing TextService for sink teardown. The event helper
-        // needs a mutable borrow to invalidate pending mode switches and clear local state.
         self.end_composition_for_tsf_event();
 
-        {
-            let text_service = self.borrow()?;
-            let thread_mgr = text_service.thread_mgr()?;
+        // Release the state borrow before calling managers that can call back into the TIP.
+        let (tid, key_sink, eisu_key, function_sink, lang_bar, item, cookies) = {
+            let mut state = self.borrow_mut()?;
+            (
+                state.tid,
+                std::mem::take(&mut state.key_sink_advised),
+                state.eisu_key.take(),
+                std::mem::take(&mut state.function_sink_advised),
+                std::mem::take(&mut state.lang_bar_added),
+                state.this::<ITfLangBarItemButton>()?,
+                [ITfThreadMgrEventSink::IID, ITfThreadFocusSink::IID]
+                    .map(|iid| state.sink_cookies.remove(&iid)),
+            )
+        };
+        unsafe {
+            if let Ok(keys) = manager.cast::<ITfKeystrokeMgr>() {
+                self.open_close.disconnect(&keys);
+                if let Some(key) = eisu_key {
+                    let _ =
+                        keys.UnpreserveKey(&GUID_PRESERVED_KEY_EISU_CAPSLOCK_ANY_MODIFIER, &key);
+                }
+                if key_sink {
+                    let _ = keys.UnadviseKeyEventSink(tid);
+                }
+            }
+            if function_sink {
+                if let Ok(source) = manager.cast::<ITfSourceSingle>() {
+                    let _ = source.UnadviseSingleSink(tid, &ITfFunctionProvider::IID);
+                }
+            }
+            if lang_bar {
+                if let Ok(bar) = manager.cast::<ITfLangBarItemMgr>() {
+                    let _ = bar.RemoveItem(&item);
+                }
+            }
+            if let Ok(source) = manager.cast::<ITfSource>() {
+                for cookie in cookies.into_iter().flatten() {
+                    let _ = source.UnadviseSink(cookie);
+                }
+            }
+        }
+        self.lang_bar_sink.take();
+        let mut state = self.borrow_mut()?;
+        let _ = state.unadvise_text_layout_sink();
+        state.display_attribute_atom.clear();
+        state.context = None;
+        state.thread_mgr = None;
+        state.this = None;
+        state.tid = 0;
+        drop(state);
+        super::engine_message_window::dispose_engine_message_window();
+        DllModule::get()?.release();
+        tracing::debug!("Deactivate success");
+        Ok(())
+    }
+}
 
-            // remove key event sink
-            tracing::debug!("UnadviseKeyEventSink");
-            let keystroke_mgr = thread_mgr.cast::<ITfKeystrokeMgr>()?;
-            unpreserve_eisu_keys(&keystroke_mgr);
-            unsafe {
-                keystroke_mgr.UnadviseKeyEventSink(text_service.tid)?;
-            };
+impl TextServiceFactory_Impl {
+    fn activate_sinks(
+        &self,
+        manager: &ITfThreadMgr,
+        tid: u32,
+        tip: &ITfTextInputProcessor,
+    ) -> Result<()> {
+        let keys = manager.cast::<ITfKeystrokeMgr>()?;
+        let source = manager.cast::<ITfSource>()?;
+        unsafe {
+            let advised = keys
+                .AdviseKeyEventSink(tid, &tip.cast::<ITfKeyEventSink>()?, true)
+                .is_ok();
+            self.borrow_mut()?.key_sink_advised = advised;
+            let cookie =
+                source.AdviseSink(&ITfThreadFocusSink::IID, &tip.cast::<ITfThreadFocusSink>()?)?;
+            self.borrow_mut()?
+                .sink_cookies
+                .insert(ITfThreadFocusSink::IID, cookie);
+            let categories: ITfCategoryMgr =
+                CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
+            let atom = categories.RegisterGUID(&GUID_DISPLAY_ATTRIBUTE)?;
+            self.borrow_mut()?
+                .display_attribute_atom
+                .insert(GUID_DISPLAY_ATTRIBUTE, atom);
+        }
+        self.connect_open_close(manager, tid, &keys)?;
+        let eisu_key = preserve_eisu_keys(&keys, tid);
+        self.borrow_mut()?.eisu_key = eisu_key;
 
-            unsafe {
-                thread_mgr
-                    .cast::<ITfSourceSingle>()?
-                    .UnadviseSingleSink(text_service.tid, &ITfFunctionProvider::IID)?;
+        // Reconversion, document notifications and the language bar are optional host services.
+        unsafe {
+            let registered = manager
+                .cast::<ITfSourceSingle>()
+                .and_then(|single| {
+                    single.AdviseSingleSink(
+                        tid,
+                        &ITfFunctionProvider::IID,
+                        &tip.cast::<ITfFunctionProvider>()?,
+                    )
+                })
+                .is_ok();
+            self.borrow_mut()?.function_sink_advised = registered;
+
+            if let Ok(cookie) = source.AdviseSink(
+                &ITfThreadMgrEventSink::IID,
+                &tip.cast::<ITfThreadMgrEventSink>()?,
+            ) {
+                self.borrow_mut()?
+                    .sink_cookies
+                    .insert(ITfThreadMgrEventSink::IID, cookie);
             }
 
-            tracing::debug!("Remove langbar");
-            unsafe {
-                thread_mgr
-                    .cast::<ITfLangBarItemMgr>()?
-                    .RemoveItem(&text_service.this::<ITfLangBarItemButton>()?)
-            }?;
+            let added = manager
+                .cast::<ITfLangBarItemMgr>()
+                .and_then(|bar| bar.AddItem(&tip.cast::<ITfLangBarItemButton>()?))
+                .is_ok();
+            self.borrow_mut()?.lang_bar_added = added;
         }
 
-        let mut text_service = self.borrow_mut()?;
-        let thread_mgr = text_service.thread_mgr()?;
-
-        // remove thread manager event sink
-        tracing::debug!("UnadviseThreadMgrEventSink");
-        unsafe {
-            if let Some(cookie) = text_service
-                .sink_cookies
-                .remove(&ITfThreadMgrEventSink::IID)
-            {
-                thread_mgr.cast::<ITfSource>()?.UnadviseSink(cookie)?;
-            }
-        };
-
-        tracing::debug!("UnadviseThreadFocusSink");
-        unsafe {
-            if let Some(cookie) = text_service.sink_cookies.remove(&ITfThreadFocusSink::IID) {
-                thread_mgr.cast::<ITfSource>()?.UnadviseSink(cookie)?;
-            }
-        };
-
-        // remove text layout sink
-        tracing::debug!("UnadviseTextLayoutSink");
-        text_service.unadvise_text_layout_sink()?;
-
-        // clear display attribute
-        text_service.display_attribute_atom.clear();
-
-        text_service.tid = 0;
-        text_service.thread_mgr = None;
-        drop(text_service);
-
-        super::engine_message_window::dispose_engine_message_window();
-
-        tracing::debug!("Deactivate success");
-
+        let doc_mgr = unsafe { manager.GetFocus().ok() };
+        if let Some(doc_mgr) = &doc_mgr {
+            let _ = self.borrow_mut()?.advise_text_layout_sink(doc_mgr.clone());
+        }
+        let _ = super::engine_message_window::ensure_engine_message_window(tip.clone());
+        self.set_keyboard_disabled_for_document_mgr(doc_mgr.as_ref())?;
         Ok(())
     }
 }
@@ -232,18 +198,7 @@ fn eisu_capslock_preserved_key_for_layout(
     }
 }
 
-fn all_eisu_capslock_preserved_keys_to_unpreserve() -> [TF_PRESERVEDKEY; 3] {
-    [
-        eisu_capslock_preserved_key_for_layout(CapsLockKeyboardLayout::Japanese),
-        eisu_capslock_preserved_key_for_layout(CapsLockKeyboardLayout::English),
-        TF_PRESERVEDKEY {
-            uVKey: 0x14,
-            uModifiers: TF_MOD_IGNORE_ALL_MODIFIER,
-        },
-    ]
-}
-
-fn preserve_eisu_keys(keystroke_mgr: &ITfKeystrokeMgr, tid: u32) {
+fn preserve_eisu_keys(keystroke_mgr: &ITfKeystrokeMgr, tid: u32) -> Option<TF_PRESERVEDKEY> {
     let description = "azooKey input mode toggle"
         .encode_utf16()
         .collect::<Vec<_>>();
@@ -264,22 +219,9 @@ fn preserve_eisu_keys(keystroke_mgr: &ITfKeystrokeMgr, tid: u32) {
             ?keyboard_layout,
             "Failed to preserve CapsLock eisu shortcut"
         );
+        return None;
     }
-}
-
-fn unpreserve_eisu_keys(keystroke_mgr: &ITfKeystrokeMgr) {
-    for preserved_key in all_eisu_capslock_preserved_keys_to_unpreserve() {
-        let result = unsafe {
-            keystroke_mgr.UnpreserveKey(
-                &GUID_PRESERVED_KEY_EISU_CAPSLOCK_ANY_MODIFIER,
-                &preserved_key,
-            )
-        };
-
-        if let Err(error) = result {
-            tracing::debug!(?error, "Failed to unpreserve CapsLock eisu shortcut");
-        }
-    }
+    Some(preserved_key)
 }
 
 impl ITfTextInputProcessorEx_Impl for TextServiceFactory_Impl {

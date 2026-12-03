@@ -41,14 +41,9 @@ impl ITfFunctionProvider_Impl for TextServiceFactory_Impl {
             return Err(windows_error(E_NOINTERFACE));
         }
 
-        let text_service = self.borrow().map_err(|error| {
-            tracing::warn!(?error, "Failed to borrow text service for GetFunction");
-            windows_error(E_FAIL)
-        })?;
-        let function = text_service.this::<ITfFnReconversion>().map_err(|error| {
-            tracing::warn!(?error, "Failed to expose ITfFnReconversion");
-            windows_error(E_NOINTERFACE)
-        })?;
+        let function =
+            windows::core::ComObjectInterface::<ITfFnReconversion>::as_interface_ref(self)
+                .to_owned();
         // GetFunction's out parameter is typed as IUnknown**, but COM requires
         // the returned pointer to be the interface requested by riid. Upcast
         // without QueryInterface so the ITfFnReconversion vtable is preserved.
@@ -119,13 +114,15 @@ impl ITfFnReconversion_Impl for TextServiceFactory_Impl {
 
 #[cfg(test)]
 mod tests {
-    use super::super::factory::TextServiceFactory;
+    use super::super::factory::ClassFactory;
     use super::*;
+    use windows::Win32::System::Com::IClassFactory;
     use windows::Win32::UI::TextServices::ITfFunctionProvider;
 
     #[test]
     fn get_function_returns_the_requested_interface_pointer() -> anyhow::Result<()> {
-        let provider = TextServiceFactory::create::<ITfFunctionProvider>()?;
+        let factory: IClassFactory = ClassFactory.into();
+        let provider: ITfFunctionProvider = unsafe { factory.CreateInstance(None)? };
         let returned =
             unsafe { provider.GetFunction(&GUID::from_u128(0), &ITfFnReconversion::IID)? };
         let expected = provider.cast::<ITfFnReconversion>()?;

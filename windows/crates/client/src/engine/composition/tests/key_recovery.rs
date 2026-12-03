@@ -23,6 +23,9 @@ use windows::{
     },
 };
 
+#[path = "open_close_document.rs"]
+mod open_close_document;
+
 #[path = "key_recovery_context.rs"]
 mod test_context;
 
@@ -127,7 +130,7 @@ fn queued_actions(factory: &TextServiceFactory) -> Vec<Vec<ClientAction>> {
             DeferredInputEvent::Actions(actions) => {
                 Some(actions.iter().map(|entry| entry.action.clone()).collect())
             }
-            DeferredInputEvent::User { .. } => None,
+            DeferredInputEvent::User { .. } | DeferredInputEvent::CloseIme => None,
         })
         .collect()
 }
@@ -186,6 +189,74 @@ fn fake_replay(
     })
 }
 
+// An unfocused document provides a real, isolated TSF compartment. It does
+// not change the desktop thread manager or the installed input method.
+struct TestApartment;
+impl Drop for TestApartment {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::System::Com::CoUninitialize() }
+    }
+}
+struct TestOpenClose {
+    slot: windows::Win32::UI::TextServices::ITfCompartment,
+    tid: u32,
+    processor: ITfTextInputProcessor,
+    _document: windows::Win32::UI::TextServices::ITfDocumentMgr,
+    _manager: windows::Win32::UI::TextServices::ITfThreadMgr,
+    _apartment: TestApartment,
+}
+
+impl TestOpenClose {
+    fn attach(processor: &ITfTextInputProcessor, initial: Option<bool>) -> anyhow::Result<Self> {
+        use windows::{
+            core::VARIANT,
+            Win32::{
+                System::Com::{
+                    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER,
+                    COINIT_APARTMENTTHREADED,
+                },
+                UI::TextServices::{
+                    CLSID_TF_ThreadMgr, ITfClientId, ITfCompartmentMgr, ITfThreadMgr,
+                    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+                },
+            },
+        };
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            let apartment = TestApartment;
+            let tm: ITfThreadMgr =
+                CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)?;
+            let tid = tm
+                .cast::<ITfClientId>()?
+                .GetClientId(&crate::globals::GUID_TEXT_SERVICE)?;
+            let doc = tm.CreateDocumentMgr()?;
+            let slot = doc
+                .cast::<ITfCompartmentMgr>()?
+                .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?;
+            if let Some(open) = initial {
+                slot.SetValue(tid, &VARIANT::from(i32::from(open)))?;
+            }
+            processor
+                .as_impl()
+                .subscribe_open_close(slot.clone(), tid, initial.unwrap_or(false))?;
+            Ok(Self {
+                slot,
+                tid,
+                processor: processor.clone(),
+                _document: doc,
+                _manager: tm,
+                _apartment: apartment,
+            })
+        }
+    }
+}
+
+impl Drop for TestOpenClose {
+    fn drop(&mut self) {
+        unsafe { self.processor.as_impl() }.open_close.unsubscribe();
+    }
+}
+
 #[test]
 fn pending_recovery_callbacks_replay_keys_once_and_preserve_shift_chords() {
     let _lock = TEST_LOCK.lock().unwrap();
@@ -196,6 +267,7 @@ fn pending_recovery_callbacks_replay_keys_once_and_preserve_shift_chords() {
         let processor =
             TextServiceFactory::create::<ITfTextInputProcessor>().expect("text service");
         let factory = processor.as_impl();
+        let _keyboard = TestOpenClose::attach(&processor, Some(true)).expect("active TIP compartment");
         seed_composition(factory, CompositionState::None, false);
         let sink: ITfKeyEventSink = processor.cast().expect("key event sink");
 
@@ -551,4 +623,236 @@ fn pending_recovery_callbacks_replay_keys_once_and_preserve_shift_chords() {
             ]
         );
     }
+}
+
+use windows::Win32::UI::TextServices::{
+    ITfLangBarItemSink, ITfLangBarItemSink_Impl, ITfSource, TF_LBI_ICON,
+};
+
+#[windows::core::implement(ITfLangBarItemSink)]
+struct IconObserver(Rc<Cell<u32>>);
+impl ITfLangBarItemSink_Impl for IconObserver_Impl {
+    fn OnUpdate(&self, flags: u32) -> windows::core::Result<()> {
+        if flags & TF_LBI_ICON != 0 {
+            self.0.set(self.0.get() + 1);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn sweet_open_close_routes_share_the_live_compartment() -> anyhow::Result<()> {
+    use windows::core::{GUID, VARIANT};
+    let _lock = TEST_LOCK.lock().unwrap();
+    let _restore = RestoreGlobals::new();
+    let ctx = test_context::new(false);
+    let processor = TextServiceFactory::create::<ITfTextInputProcessor>()?;
+    let fixture = TestOpenClose::attach(&processor, Some(false))?;
+    let factory = unsafe { processor.as_impl() };
+    let keys: ITfKeyEventSink = processor.cast()?;
+    let read =
+        || -> anyhow::Result<i32> { Ok(i32::try_from(&unsafe { fixture.slot.GetValue()? })?) };
+    assert_eq!(read()?, 0); // Activation preserves an explicitly closed slot.
+    let preserved =
+        |vk: usize| GUID::from_u128(0x5444154b_be39_42b0_bda3_30e6d4bc8700 | vk as u128);
+    unsafe {
+        for (on, off) in [(0x1C, 0x1D), (0x16, 0x1A)] {
+            assert!(!keys.OnTestKeyDown(&ctx, WPARAM(0x41), LPARAM(0))?.as_bool());
+            assert!(!keys.OnKeyDown(&ctx, WPARAM(0x41), LPARAM(0))?.as_bool());
+            assert!(!keys.OnTestKeyUp(&ctx, WPARAM(on), LPARAM(0))?.as_bool());
+            assert!(!keys.OnKeyUp(&ctx, WPARAM(on), LPARAM(0))?.as_bool());
+            assert!(keys.OnTestKeyDown(&ctx, WPARAM(off), LPARAM(0))?.as_bool());
+            assert!(keys.OnKeyDown(&ctx, WPARAM(off), LPARAM(0))?.as_bool());
+            assert_eq!(read()?, 0);
+            IMEState::set_input_mode(InputMode::Latin)?;
+            factory.borrow()?.borrow_mut_composition()?.temporary_latin = true;
+            assert!(keys.OnTestKeyDown(&ctx, WPARAM(on), LPARAM(0))?.as_bool());
+            assert_eq!(read()?, 0);
+            assert!(keys.OnPreservedKey(&ctx, &preserved(on))?.as_bool());
+            assert_eq!(read()?, 1);
+            assert_eq!(IMEState::input_mode()?, InputMode::Kana);
+            assert!(!factory.borrow()?.borrow_composition()?.temporary_latin);
+            assert!(keys.OnKeyDown(&ctx, WPARAM(off), LPARAM(0))?.as_bool());
+            assert_eq!(read()?, 0);
+            assert!(keys.OnKeyDown(&ctx, WPARAM(on), LPARAM(0))?.as_bool());
+            assert_eq!(read()?, 1);
+            assert!(keys.OnPreservedKey(&ctx, &preserved(off))?.as_bool());
+            assert_eq!(read()?, 0);
+        }
+        let notifications = Rc::new(Cell::new(0));
+        let observer: ITfLangBarItemSink = IconObserver(notifications.clone()).into();
+        let source: ITfSource = processor.cast()?;
+        let cookie = source.AdviseSink(&ITfLangBarItemSink::IID, &observer)?;
+        fixture.slot.SetValue(fixture.tid, &VARIANT::from(1_i32))?;
+        assert_eq!(notifications.get(), 1);
+        assert!(factory.open_close.is_open());
+        fixture.slot.SetValue(fixture.tid, &VARIANT::from(0_i32))?;
+        assert!(!factory.open_close.is_open());
+        assert_eq!(notifications.get(), 2);
+        factory.open_close.unsubscribe();
+        fixture.slot.SetValue(fixture.tid, &VARIANT::from(1_i32))?;
+        assert_eq!(notifications.get(), 2);
+        source.UnadviseSink(cookie)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn host_switches_with_no_editable_context_use_the_thread_compartment() -> anyhow::Result<()> {
+    let _lock = TEST_LOCK.lock().unwrap();
+    let _restore = RestoreGlobals::new();
+    let processor = TextServiceFactory::create::<ITfTextInputProcessor>()?;
+    let fixture = TestOpenClose::attach(&processor, Some(false))?;
+    let keys: ITfKeyEventSink = processor.cast()?;
+    let disabled = test_context::new(true);
+    for context in [None, Some(&disabled)] {
+        unsafe {
+            assert!(keys
+                .OnTestKeyDown(context, WPARAM(0x1C), LPARAM(0))?
+                .as_bool());
+            assert_eq!(i32::try_from(&fixture.slot.GetValue()?)?, 0);
+            assert!(keys.OnKeyDown(context, WPARAM(0x1C), LPARAM(0))?.as_bool());
+            assert_eq!(i32::try_from(&fixture.slot.GetValue()?)?, 1);
+            assert!(!keys
+                .OnTestKeyDown(context, WPARAM(0x41), LPARAM(0))?
+                .as_bool());
+            let off = windows::core::GUID::from_u128(0x5444154b_be39_42b0_bda3_30e6d4bc871d);
+            assert!(keys.OnPreservedKey(context, &off)?.as_bool());
+            assert_eq!(i32::try_from(&fixture.slot.GetValue()?)?, 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn compartment_without_notifications_still_supports_host_switches() -> anyhow::Result<()> {
+    use windows::core::{implement, VARIANT};
+    use windows::Win32::UI::TextServices::{ITfCompartment, ITfCompartment_Impl};
+
+    #[implement(ITfCompartment)]
+    struct WritableSlot(Cell<i32>);
+    impl ITfCompartment_Impl for WritableSlot_Impl {
+        fn GetValue(&self) -> windows::core::Result<VARIANT> {
+            Ok(VARIANT::from(self.0.get()))
+        }
+
+        fn SetValue(&self, _: u32, value: *const VARIANT) -> windows::core::Result<()> {
+            self.0.set(i32::try_from(unsafe { &*value })?);
+            Ok(())
+        }
+    }
+
+    let _lock = TEST_LOCK.lock().unwrap();
+    let _restore = RestoreGlobals::new();
+    let processor = TextServiceFactory::create::<ITfTextInputProcessor>()?;
+    let factory = unsafe { processor.as_impl() };
+    let notifications = Rc::new(Cell::new(0));
+    let observer: ITfLangBarItemSink = IconObserver(notifications.clone()).into();
+    let source: ITfSource = processor.cast()?;
+    let cookie = unsafe { source.AdviseSink(&ITfLangBarItemSink::IID, &observer)? };
+    let slot: ITfCompartment = WritableSlot(Cell::new(0)).into();
+    factory.subscribe_open_close(slot.clone(), 1, false)?;
+    let keys: ITfKeyEventSink = processor.cast()?;
+    unsafe {
+        assert!(keys.OnKeyDown(None, WPARAM(0x16), LPARAM(0))?.as_bool());
+        assert_eq!(i32::try_from(&slot.GetValue()?)?, 1);
+        assert_eq!(notifications.get(), 1);
+        slot.SetValue(1, &VARIANT::from(0_i32))?;
+        assert!(!factory.open_close.is_open());
+        source.UnadviseSink(cookie)?;
+    }
+    factory.open_close.unsubscribe();
+    Ok(())
+}
+
+#[test]
+fn sweet_convert_prefers_composition_and_off_remains_available() -> anyhow::Result<()> {
+    let processor = TextServiceFactory::create::<ITfTextInputProcessor>()?;
+    let fixture = TestOpenClose::attach(&processor, None)?;
+    let factory = unsafe { processor.as_impl() };
+    assert_eq!(i32::try_from(&unsafe { fixture.slot.GetValue()? })?, 0);
+    assert_eq!(factory.switch_target(0x1C)?, Some(true));
+    for state in [CompositionState::Composing, CompositionState::Previewing] {
+        factory.borrow()?.borrow_mut_composition()?.state = state;
+        assert_eq!(factory.switch_target(0x1C)?, None);
+        assert_eq!(factory.switch_target(0x1D)?, Some(false));
+        assert_eq!(factory.switch_target(0x1A)?, Some(false));
+        assert_eq!(factory.switch_target(0x16)?, Some(true));
+    }
+    Ok(())
+}
+
+#[test]
+fn sweet_off_commits_visible_text_before_closing_with_a_deferred_lock() -> anyhow::Result<()> {
+    use open_close_document::{Document, DocumentRange};
+    let _lock = TEST_LOCK.lock().unwrap();
+    let _restore = RestoreGlobals::new();
+    let processor = TextServiceFactory::create::<ITfTextInputProcessor>()?;
+    let fixture = TestOpenClose::attach(&processor, Some(true))?;
+    let factory = unsafe { processor.as_impl() };
+    let keys: ITfKeyEventSink = processor.cast()?;
+    let document = Rc::new(Document {
+        slot: Some(fixture.slot.clone()),
+        ..Default::default()
+    });
+    let ctx = test_context::writable_document(document.clone());
+    let displayed: Vec<u16> = "変換中の文字列".encode_utf16().collect();
+    *document.text.borrow_mut() = displayed.clone();
+    for replace_with_on in [true, false] {
+        {
+            let mut service = factory.borrow_mut()?;
+            service.context = Some(ctx.clone());
+            let mut c = service.borrow_mut_composition()?;
+            c.tip_composition = Some(DocumentRange::new(&document).into());
+            c.state = CompositionState::Previewing;
+        }
+        unsafe {
+            assert!(keys.OnTestKeyDown(&ctx, WPARAM(0x1D), LPARAM(0))?.as_bool());
+            assert!(document.pending.borrow().is_none());
+            assert!(keys.OnKeyDown(&ctx, WPARAM(0x1D), LPARAM(0))?.as_bool());
+            assert!(factory.open_close.is_open());
+            assert!(document.open_at_commit.get().is_none());
+            let write = document.pending.take().expect("pending TSF write lock");
+            if replace_with_on {
+                assert!(keys.OnKeyDown(&ctx, WPARAM(0x16), LPARAM(0))?.as_bool());
+            }
+            write.DoEditSession(1)?;
+        }
+        assert_eq!(
+            document.open_at_commit.get(),
+            if replace_with_on { None } else { Some(true) }
+        );
+        assert_eq!(*document.text.borrow(), displayed);
+        assert_eq!(factory.open_close.is_open(), replace_with_on);
+    }
+    assert!(factory
+        .borrow()?
+        .borrow_composition()?
+        .tip_composition
+        .is_none());
+    Ok(())
+}
+
+#[test]
+fn sweet_preserved_keys_register_all_and_release_only_owned_keys() -> anyhow::Result<()> {
+    use open_close_document::{KeyManager, Registrations};
+    let calls = Rc::new(Registrations::default());
+    let keys = KeyManager(calls.clone()).into();
+    let processor = TextServiceFactory::create::<ITfTextInputProcessor>()?;
+    let factory = unsafe { processor.as_impl() };
+    factory.open_close.register(&keys, 1);
+    let added = calls.added.borrow();
+    assert_eq!(
+        added.iter().map(|(_, k)| k.uVKey).collect::<Vec<_>>(),
+        [0x1D, 0x1A, 0x1C, 0x16]
+    );
+    assert!(added.iter().all(|(_, k)| k.uModifiers == 0));
+    factory.open_close.disconnect(&keys);
+    let owned: Vec<_> = added
+        .iter()
+        .filter(|(_, k)| k.uVKey != 0x1A)
+        .copied()
+        .collect();
+    assert_eq!(*calls.removed.borrow(), owned);
+    Ok(())
 }
