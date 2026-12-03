@@ -45,36 +45,36 @@ object ModelManager {
     )
 
     private const val RELEASE_DOWNLOAD_BASE =
-        "https://github.com/g0083/ZeroConvert-IME/releases/download/models-v4.2b/"
+        "https://github.com/g0083/ZeroConvert-IME/releases/download/models-v4.5/"
 
     val BUILT_IN_MODELS = listOf(
         BuiltInModelSpec(
             fileName = ConversionModelSelection.IQ4,
-            displayName = "ZeroCon Model Nano v4.2b IQ4_emb8 (15.6 MiB)",
-            expectedSize = 16338176L,
-            sha256 = "ec8d8021a6a424da2103a2c89522e0af532c5d2b1477186c7e53a5726559a154",
+            displayName = "ZeroCon Model Nano v4.5 IQ4_emb8 (15.6 MiB)",
+            expectedSize = 16338080L,
+            sha256 = "b52ea227106340c6b6d2ec432462de09958e926a903c3235c1ed218b5f987271",
             downloadUrl = RELEASE_DOWNLOAD_BASE + ConversionModelSelection.IQ4,
             mandatory = true
         ),
         BuiltInModelSpec(
             fileName = ConversionModelSelection.Q8,
-            displayName = "ZeroCon Model Nano v4.2b Q8 (24.6 MiB)",
+            displayName = "ZeroCon Model Nano v4.5 Q8 (24.6 MiB)",
             expectedSize = 25774944L,
-            sha256 = "10060a25f24fa8b07b20e0e0b8752595639f6e1b5f3a3112ecc3c59b878c2244",
+            sha256 = "78317b7b75a7e992adaf49906f6341e641693bdea51a4545075b41a5cfcde53c",
             downloadUrl = RELEASE_DOWNLOAD_BASE + ConversionModelSelection.Q8
         ),
         BuiltInModelSpec(
             fileName = ConversionModelSelection.STANDARD_IQ4,
-            displayName = "ZeroCon Model Standard v4.2b IQ4_emb8 (53.9 MiB)",
-            expectedSize = 56503200L,
-            sha256 = "a3a113a8c32d28b1e9dc6d9470e9bc1b2aa490b7ff5431629ba8b97cf3099696",
+            displayName = "ZeroCon Model Standard v4.5 IQ4_emb8 (53.9 MiB)",
+            expectedSize = 56503104L,
+            sha256 = "9b7157115ca78007026ff305df9b1ede528c76fa32de364282b3398568453e18",
             downloadUrl = RELEASE_DOWNLOAD_BASE + ConversionModelSelection.STANDARD_IQ4
         ),
         BuiltInModelSpec(
             fileName = ConversionModelSelection.STANDARD_Q8,
-            displayName = "ZeroCon Model Standard v4.2b Q8 (94.4 MiB)",
+            displayName = "ZeroCon Model Standard v4.5 Q8 (94.4 MiB)",
             expectedSize = 98970080L,
-            sha256 = "6db45bd1b46802a61fc8cbb9df8a00d35de50d709bbb36dc5ed73de63f8c7c55",
+            sha256 = "738d1843124008fce2d9fcc0a10abc9f40f1e44c6115a9129f6e84376e25ba76",
             downloadUrl = RELEASE_DOWNLOAD_BASE + ConversionModelSelection.STANDARD_Q8
         )
     )
@@ -169,7 +169,7 @@ object ModelManager {
             val downloaded = file.isFile && file.length() == spec.expectedSize
 
             val isSel = if (selectedPath == null) {
-                // Default to Nano v4.2b IQ4_emb8 if no selection yet
+                // Default to Nano v4.5 IQ4_emb8 if no selection yet
                 spec.fileName == DEFAULT_MODEL_SPEC.fileName
             } else {
                 selectedPath == file.absolutePath
