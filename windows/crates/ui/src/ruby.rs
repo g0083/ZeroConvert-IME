@@ -66,8 +66,8 @@ pub fn create_ruby_webview<'a>(web_context: &'a mut WebContext) -> Result<WebVie
                         width: fit-content;
                         min-width: 44px;
                         max-width: 100%;
-                        min-height: 30px;
-                        padding: 4px 12px;
+                        min-height: 34px;
+                        padding: 6px 12px;
                         border: 1px solid #E4E4E4;
                         border-radius: 15px;
                         background-color: #FFFFFF;
@@ -288,15 +288,20 @@ pub fn create_ruby_webview<'a>(web_context: &'a mut WebContext) -> Result<WebVie
                         color: var(--ime-muted);
                     }
                     #measurement {
-                        position: absolute;
+                        position: fixed;
                         left: 0;
                         top: 0;
-                        display: inline-block;
+                        display: block;
                         width: max-content;
                         overflow: visible;
+                        font-family: "Yu Gothic UI", "Meiryo", sans-serif;
+                        font-size: 16px;
+                        line-height: 1.35;
+                        text-align: left;
                         white-space: normal;
                         visibility: hidden;
                         pointer-events: none;
+                        box-sizing: border-box;
                     }
                     main::after {
                         content: "";
@@ -379,7 +384,12 @@ __CORRECTION_DIFF_SCRIPT__
                     let currentRequestId = 0;
                     let measureFrame = null;
                     let resizeObserver = null;
-                    const maxOverlayWidth = Math.max(160, Math.min(480, screen.availWidth - 16));
+                    function computeMaxOverlayWidth() {
+                        const avail = Number.isFinite(screen.availWidth) && screen.availWidth > 0
+                            ? screen.availWidth
+                            : 1280;
+                        return Math.max(160, Math.min(720, avail - 16));
+                    }
 
                     function cssPixels(style, property) {
                         const value = Number.parseFloat(style.getPropertyValue(property));
@@ -416,26 +426,60 @@ __CORRECTION_DIFF_SCRIPT__
                         const isTranslation = main.classList.contains('translation-mode');
                         const mainStyle = window.getComputedStyle(main);
                         const bodyStyle = window.getComputedStyle(body);
-                        const maxContentWidth = isTranslation
-                            ? Math.max(380, maxOverlayWidth)
-                            : (maxOverlayWidth - horizontalBox(mainStyle) - horizontalBox(bodyStyle));
-                        measurementElement.style.maxWidth = Math.max(80, maxContentWidth) + "px";
-                        const measurementRect = measurementElement.getBoundingClientRect();
+                        const maxOverlayWidth = computeMaxOverlayWidth();
                         const bodyHorizontal = horizontalBox(bodyStyle);
                         const bodyVertical = verticalBox(bodyStyle);
-                        const measurementWidth = Math.max(
-                            Math.min(measurementElement.scrollWidth, maxContentWidth),
-                            measurementRect.width
+                        const mainHorizontal = horizontalBox(mainStyle);
+                        const mainVertical = verticalBox(mainStyle);
+                        const maxContentWidth = isTranslation
+                            ? Math.max(380, maxOverlayWidth - mainHorizontal - bodyHorizontal)
+                            : Math.max(80, maxOverlayWidth - mainHorizontal - bodyHorizontal);
+
+                        measurementElement.style.width = 'max-content';
+                        measurementElement.style.maxWidth = maxContentWidth + 'px';
+                        const intrinsicRect = measurementElement.getBoundingClientRect();
+                        const measurementWidth = Math.min(
+                            maxContentWidth,
+                            Math.max(
+                                Math.min(measurementElement.scrollWidth, maxContentWidth),
+                                intrinsicRect.width
+                            )
                         );
+                        const resolvedContentWidth = Math.ceil(measurementWidth);
+
+                        // Re-measure height at the exact resolved content width so wrapped
+                        // elements (such as .ai-assist-pill) never clip at the top edge.
+                        measurementElement.style.width = resolvedContentWidth + 'px';
+                        const wrappedRect = measurementElement.getBoundingClientRect();
+
+                        // Buffer for 150%+ DPI subpixel rounding and the 2px reading caret.
+                        const safetyWidth = isTranslation ? 2 : 6;
+                        const safetyHeight = 4;
+
                         const desiredMainWidth = Math.max(
-                            measurementWidth + horizontalBox(mainStyle),
+                            resolvedContentWidth + mainHorizontal + safetyWidth,
                             cssPixels(mainStyle, 'min-width')
                         );
+                        const width = Math.min(
+                            maxOverlayWidth,
+                            Math.ceil(desiredMainWidth + bodyHorizontal)
+                        );
+
+                        let contentHeight = Math.max(
+                            wrappedRect.height,
+                            measurementElement.scrollHeight
+                        );
+                        if (Math.abs(window.innerWidth - width) <= 4) {
+                            contentHeight = Math.max(
+                                contentHeight,
+                                readingElement.getBoundingClientRect().height,
+                                readingElement.scrollHeight
+                            );
+                        }
                         const desiredMainHeight = Math.max(
-                            measurementRect.height + verticalBox(mainStyle),
+                            contentHeight + mainVertical + safetyHeight,
                             cssPixels(mainStyle, 'min-height')
                         );
-                        const width = Math.ceil(desiredMainWidth + bodyHorizontal);
                         const height = Math.ceil(desiredMainHeight + bodyVertical);
 
                         if (!Number.isFinite(width) || !Number.isFinite(height)) {
@@ -659,8 +703,8 @@ __CORRECTION_DIFF_SCRIPT__
             <body>
                 <main>
                     <span id="reading"></span>
-                    <span id="measurement" aria-hidden="true"></span>
                 </main>
+                <div id="measurement" aria-hidden="true"></div>
             </body>
         </html>"##
         .replace("__CORRECTION_DIFF_SCRIPT__", CORRECTION_DIFF_SCRIPT);
