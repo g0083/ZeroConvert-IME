@@ -45,7 +45,7 @@ impl ITfKeyEventSink_Impl for TextServiceFactory_Impl {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Result<BOOL> {
-        if self.switch_target(wparam.0)?.is_some() {
+        if self.switch_target_for_key(wparam, lparam)?.is_some() {
             self.clear_reconversion_test_result();
             return Ok(true.into());
         }
@@ -110,7 +110,7 @@ impl ITfKeyEventSink_Impl for TextServiceFactory_Impl {
     #[tracing::instrument(skip_all)]
     fn OnKeyDown(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         self.cleanup_observed_disabled_context()?;
-        if let Some(open) = self.switch_target(wparam.0)? {
+        if let Some(open) = self.switch_target_for_key(wparam, lparam)? {
             self.clear_reconversion_test_result();
             self.switch_open_close(open)?;
             return Ok(true.into());
@@ -217,8 +217,17 @@ impl ITfKeyEventSink_Impl for TextServiceFactory_Impl {
         if let Some(vk) = super::open_close::preserved_vk(rguid) {
             return Ok(self.OnKeyDown(pic, WPARAM(vk), LPARAM(0))?);
         }
-        if *rguid != GUID_PRESERVED_KEY_EISU_CAPSLOCK_ANY_MODIFIER || !self.open_close.is_open() {
+        if *rguid != GUID_PRESERVED_KEY_EISU_CAPSLOCK_ANY_MODIFIER {
             return Ok(false.into());
+        }
+
+        if self.open_close.is_connected() {
+            if !self.is_preserved_eisu_toggle_enabled()? {
+                return Ok(false.into());
+            }
+            self.clear_reconversion_test_result();
+            self.switch_open_close(!self.open_close.is_open())?;
+            return Ok(true.into());
         }
 
         let handled = self.handle_preserved_eisu_shortcut(pic)?;

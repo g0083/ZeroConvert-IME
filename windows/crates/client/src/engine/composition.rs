@@ -7283,6 +7283,68 @@ impl TextServiceFactory {
         }
     }
 
+    pub(crate) fn is_configured_open_close_toggle_key(
+        &self,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Result<bool> {
+        let is_ctrl_pressed = Self::is_ctrl_pressed();
+        let is_alt_pressed = Self::is_alt_pressed();
+        let is_win_pressed = Self::is_win_pressed();
+        if is_win_pressed {
+            return Ok(false);
+        }
+
+        let is_ctrl_space = is_ctrl_pressed && !is_alt_pressed && wparam.0 == 0x20;
+        let is_alt_backquote = Self::is_alt_backquote(wparam, lparam);
+        let is_capslock_key = wparam.0 == VK_CAPITAL_KEY_CODE
+            || Self::is_translated_capslock_key(wparam.0, lparam);
+        let is_eisu = if is_capslock_key {
+            let shift_key_state = self.shift_key_state();
+            let keyboard_layout = Self::current_caps_lock_keyboard_layout();
+            Self::is_eisu_shortcut(
+                wparam.0,
+                lparam,
+                shift_key_state.for_eisu_shortcut(),
+                is_ctrl_pressed,
+                is_alt_pressed,
+                keyboard_layout,
+            )
+        } else {
+            false
+        };
+
+        if !(is_ctrl_space || is_alt_backquote || is_eisu) {
+            return Ok(false);
+        }
+
+        let config_snapshot = self.input_config_snapshot()?;
+        let shortcuts = &config_snapshot.app_config().shortcuts;
+        Ok((is_ctrl_space && shortcuts.ctrl_space_toggle)
+            || (is_alt_backquote && shortcuts.alt_backquote_toggle)
+            || (is_eisu && shortcuts.eisu_toggle))
+    }
+
+    pub(crate) fn is_preserved_eisu_toggle_enabled(&self) -> Result<bool> {
+        let shift_key_state = self.shift_key_state();
+        let is_ctrl_pressed = Self::is_ctrl_pressed();
+        let is_alt_pressed = Self::is_alt_pressed();
+        let keyboard_layout = Self::current_caps_lock_keyboard_layout();
+        if !Self::is_eisu_shortcut(
+            VK_CAPITAL_KEY_CODE,
+            LPARAM(0),
+            shift_key_state.for_eisu_shortcut(),
+            is_ctrl_pressed,
+            is_alt_pressed,
+            keyboard_layout,
+        ) {
+            return Ok(false);
+        }
+
+        let config_snapshot = self.input_config_snapshot()?;
+        Ok(config_snapshot.app_config().shortcuts.eisu_toggle)
+    }
+
     #[tracing::instrument]
     pub fn handle_preserved_eisu_shortcut(&self, context: Option<&ITfContext>) -> Result<bool> {
         let result: Result<bool> = (|| {
