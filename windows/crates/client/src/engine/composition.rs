@@ -2944,6 +2944,17 @@ impl TextServiceFactory {
     }
 
     #[inline]
+    fn shrink_result_indicates_server_reset(
+        session_changed_before_shrink: bool,
+        expected_remaining_raw_input: &str,
+        shrunk_candidates: &Candidates,
+    ) -> bool {
+        session_changed_before_shrink
+            || (!expected_remaining_raw_input.is_empty()
+                && shrunk_candidates.is_empty_composition())
+    }
+
+    #[inline]
     fn has_client_composition_state(
         raw_input: &str,
         preview: &str,
@@ -10319,8 +10330,12 @@ impl TextServiceFactory {
                         } else {
                             ipc_service.shrink_text(corresponding_count)?
                         };
-                        let mut fresh_append_after_server_reset = session_changed_before_shrink
-                            || shrunk_candidates.is_empty_composition();
+                        let mut fresh_append_after_server_reset =
+                            Self::shrink_result_indicates_server_reset(
+                                session_changed_before_shrink,
+                                &shrunk_raw_input,
+                                &shrunk_candidates,
+                            );
                         if fresh_append_after_server_reset {
                             let reset_reason = if session_changed_before_shrink {
                                 "server session changed before shrink_text"
@@ -10451,8 +10466,9 @@ impl TextServiceFactory {
                         current_clause_split_group_id = None;
                         current_clause_consumed_prefix_restore = None;
                         current_clause_remainder_origin = None;
-                        let mut updated_raw_input =
+                        let shrunk_raw_input =
                             Self::current_raw_input_suffix(&raw_input, corresponding_count);
+                        let mut updated_raw_input = shrunk_raw_input.clone();
                         updated_raw_input.push_str(text);
 
                         let session_changed_before_shrink = ipc_service
@@ -10469,8 +10485,12 @@ impl TextServiceFactory {
                         } else {
                             ipc_service.shrink_text(corresponding_count)?
                         };
-                        let mut fresh_append_after_server_reset = session_changed_before_shrink
-                            || shrunk_candidates.is_empty_composition();
+                        let mut fresh_append_after_server_reset =
+                            Self::shrink_result_indicates_server_reset(
+                                session_changed_before_shrink,
+                                &shrunk_raw_input,
+                                &shrunk_candidates,
+                            );
                         if fresh_append_after_server_reset {
                             let reset_reason = if session_changed_before_shrink {
                                 "server session changed before shrink_text_raw"
@@ -10601,8 +10621,9 @@ impl TextServiceFactory {
                         current_clause_split_group_id = None;
                         current_clause_consumed_prefix_restore = None;
                         current_clause_remainder_origin = None;
-                        let mut updated_raw_input =
+                        let shrunk_raw_input =
                             Self::current_raw_input_suffix(&raw_input, corresponding_count);
+                        let mut updated_raw_input = shrunk_raw_input.clone();
                         updated_raw_input.push_str(text);
 
                         let session_changed_before_shrink = ipc_service
@@ -10619,8 +10640,12 @@ impl TextServiceFactory {
                         } else {
                             ipc_service.shrink_text(corresponding_count)?
                         };
-                        let mut fresh_append_after_server_reset = session_changed_before_shrink
-                            || shrunk_candidates.is_empty_composition();
+                        let mut fresh_append_after_server_reset =
+                            Self::shrink_result_indicates_server_reset(
+                                session_changed_before_shrink,
+                                &shrunk_raw_input,
+                                &shrunk_candidates,
+                            );
                         if fresh_append_after_server_reset {
                             let reset_reason = if session_changed_before_shrink {
                                 "server session changed before shrink_text_direct"
