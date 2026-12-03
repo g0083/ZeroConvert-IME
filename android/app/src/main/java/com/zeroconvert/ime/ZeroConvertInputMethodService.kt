@@ -2668,8 +2668,9 @@ class ZeroConvertInputMethodService : InputMethodService(),
         }
     }
 
-    override fun onEvaluateFullscreenMode(): Boolean =
-        !floatingKeyboard.isFloating && super.onEvaluateFullscreenMode()
+    // Never enter Android's legacy fullscreen extract-text mode in landscape
+    // (including tablets), matching modern IMEs such as Gboard.
+    override fun onEvaluateFullscreenMode(): Boolean = false
 
     override fun onComputeInsets(outInsets: Insets) {
         val host = floatingKeyboardHost
