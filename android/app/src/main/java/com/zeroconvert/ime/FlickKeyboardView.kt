@@ -1780,6 +1780,22 @@ private fun FlickDirectionHint(
     )
 }
 
+internal fun clampFlickPopupCenterX(
+    rawCenterX: Float,
+    rootWidthPx: Float,
+    halfExtentPx: Float,
+    marginPx: Float
+): Float {
+    if (rootWidthPx <= 0f) return rawCenterX
+    val minX = halfExtentPx + marginPx
+    val maxX = rootWidthPx - halfExtentPx - marginPx
+    return if (minX <= maxX) {
+        rawCenterX.coerceIn(minX, maxX)
+    } else {
+        rootWidthPx / 2f
+    }
+}
+
 @Composable
 fun FlickPopupGuide(
     popupState: ActiveFlickPopupState,
@@ -1803,11 +1819,12 @@ fun FlickPopupGuide(
     val halfExtentPx = gapPx + cellSizePx / 2f
     val marginPx = with(density) { 6.dp.toPx() }
 
-    val clampedCenterX = if (popupState.rootWidthPx > 0f) {
-        rawCenter.x.coerceIn(halfExtentPx + marginPx, popupState.rootWidthPx - halfExtentPx - marginPx)
-    } else {
-        rawCenter.x
-    }
+    val clampedCenterX = clampFlickPopupCenterX(
+        rawCenterX = rawCenter.x,
+        rootWidthPx = popupState.rootWidthPx,
+        halfExtentPx = halfExtentPx,
+        marginPx = marginPx
+    )
 
     // Only clamp against the bottom edge. Clamping the top edge would push the guide
     // below the pressed key for the top row, which reads as a one-key downward shift.

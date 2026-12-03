@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include "assist_jni.h"
 #include "inference_control.h"
@@ -49,10 +50,20 @@ Java_com_zeroconvert_ime_engine_WindowsEngine_nativeAbortConversion(JNIEnv *, jo
     zerocon_conversion_abort();
 }
 
+static std::mutex g_env_mutex;
+
+static void safe_set_env(const char *name, const std::string &value) {
+    std::lock_guard<std::mutex> lock(g_env_mutex);
+    const char *current = getenv(name);
+    if (current && value == current) return;
+    setenv(name, value.c_str(), 1);
+}
+
 static char *complete(void *context, bool prediction, const char *payload, unsigned long long timeout) {
+    if (!context || !payload) return nullptr;
     auto *host = static_cast<CompletionHost *>(context);
     // Keyboard repair is scored natively on the loaded model; it never reaches Kotlin.
-    if (payload && std::strstr(payload, "\"keyboard_repair\":\"")) {
+    if (std::strstr(payload, "\"keyboard_repair\":\"")) {
         if (host->benchmark_inference != 0) {
             return strdup(benchmark_keyboard_repair(host->benchmark_inference, payload, timeout).c_str());
         }
@@ -79,7 +90,7 @@ Java_com_zeroconvert_ime_engine_WindowsEngine_nativeSwift(JNIEnv *env, jobject, 
 extern "C" JNIEXPORT void JNICALL
 Java_com_zeroconvert_ime_engine_WindowsEngine_nativeSetDataRoot(JNIEnv *env, jobject, jstring input) {
     auto text = assist_from_java(env, input);
-    setenv("APPDATA", text.c_str(), 1);
+    safe_set_env("APPDATA", text);
 }
 
 // The Japanese dictionary is downloaded after install, so the engine cannot rely
@@ -87,7 +98,7 @@ Java_com_zeroconvert_ime_engine_WindowsEngine_nativeSetDataRoot(JNIEnv *env, job
 extern "C" JNIEXPORT void JNICALL
 Java_com_zeroconvert_ime_engine_WindowsEngine_nativeSetDictionaryRoot(JNIEnv *env, jobject, jstring input) {
     auto text = assist_from_java(env, input);
-    setenv("ZEROCON_DICTIONARY_DIR", text.c_str(), 1);
+    safe_set_env("ZEROCON_DICTIONARY_DIR", text);
 }
 
 extern "C" JNIEXPORT void JNICALL

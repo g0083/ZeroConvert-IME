@@ -53,6 +53,12 @@ class CorrectionSession(private val policy: AssistPolicyTransport = SharedAssist
     private fun request(op: String, reading: String = "", surface: String = ""): JSONObject =
         JSONObject().put("op", op).put("state", state ?: JSONObject()).put("reading", reading).put("surface", surface)
 
+    private fun safePolicyRequest(payload: JSONObject): JSONObject? = try {
+        policy.request(payload)
+    } catch (_: Exception) {
+        null
+    }
+
     fun buildAutoRefinementContext(
         input: ComposingText,
         currentBiases: List<TouchKeyBias> = emptyList(),
@@ -114,12 +120,13 @@ class CorrectionSession(private val policy: AssistPolicyTransport = SharedAssist
             ?.takeIf { !surface.startsWith(it.appliedPrefix) }
         val op = if (activeRefinement != null) "refine" else "apply"
         val policyReading = activeRefinement?.originReading ?: input.convertTargetBeforeCursor
-        val reply = policy.request(
+        val reply = safePolicyRequest(
             request(op, policyReading, surface)
                 .put("explicit", explicit)
                 .put("pendingRomaji", input.convertTargetBeforeCursor.hasPendingRomaji())
-        )
-        if (!reply.getBoolean("result")) return false
+        ) ?: return false
+        if (!reply.optBoolean("result", false)) return false
+        val nextState = reply.optJSONObject("state") ?: return false
         val original = input.clone()
         val originalPrefix = original.clone().prefixToCursorPosition()
         val suffix = original.convertTarget.drop(original.convertTargetCursorPosition)
@@ -163,7 +170,7 @@ class CorrectionSession(private val policy: AssistPolicyTransport = SharedAssist
                 appliedPrefixElements = appliedPrefixElements,
             )
         }
-        state = reply.getJSONObject("state")
+        state = nextState
         return true
     }
 
@@ -220,9 +227,9 @@ class CorrectionSession(private val policy: AssistPolicyTransport = SharedAssist
         } else {
             null
         }
-        val reply = policy.request(request("revert"))
-        if (!reply.getBoolean("result")) return null
-        state = reply.getJSONObject("state")
+        val reply = safePolicyRequest(request("revert")) ?: return null
+        if (!reply.optBoolean("result", false)) return null
+        state = reply.optJSONObject("state")
         undo = null
         if (immediate) {
             input.restoreFrom(previous.originalInput)
@@ -241,47 +248,61 @@ class CorrectionSession(private val policy: AssistPolicyTransport = SharedAssist
         currentBiases: List<TouchKeyBias> = emptyList(),
     ): Pair<String, List<TouchKeyBias>>? {
         val ctx = buildAutoRefinementContext(input, currentBiases) ?: return null
-        val reply = policy.request(
+        val reply = safePolicyRequest(
             request(
                 op = "autoRevert",
                 reading = ctx.originReading,
                 surface = input.convertTargetBeforeCursor,
             )
-        )
-        if (!reply.getBoolean("result")) return null
-        state = reply.getJSONObject("state")
+        ) ?: return null
+        if (!reply.optBoolean("result", false)) return null
+        state = reply.optJSONObject("state")
         undo = null
         input.restoreFrom(ctx.originInput)
         return ctx.originReading to ctx.originBiases
     }
 
     fun edited() {
-        if (state != null) state = policy.request(request("edited")).getJSONObject("state")
+        if (state != null) {
+            val next = safePolicyRequest(request("edited"))?.optJSONObject("state")
+            if (next != null) {
+                state = next
+            } else {
+                state = null
+                undo = null
+            }
+        }
     }
 
     fun discardUndo() {
         undo = null
-        if (state != null) state = policy.request(request("discardUndo")).getJSONObject("state")
+        if (state != null) {
+            state = safePolicyRequest(request("discardUndo"))?.optJSONObject("state")
+        }
     }
 
     fun isRejected(input: String, candidate: String): Boolean =
-        state?.let { policy.request(request("isRejected", reading = input, surface = candidate)).getBoolean("result") } ?: false
+        state?.let {
+            safePolicyRequest(request("isRejected", reading = input, surface = candidate))?.optBoolean("result", false)
+        } ?: false
 
     private fun acceptances(op: String, displayed: String): List<Acceptance> {
         if (state == null) return emptyList()
-        val reply = policy.request(request(op, surface = displayed))
-        state = reply.getJSONObject("state")
-        val entries = reply.getJSONArray("result")
-        return (0 until entries.length()).map { index ->
-            val entry = entries.getJSONObject(index)
-            Acceptance(entry.getString("reading"), entry.getString("surface"))
+        val reply = safePolicyRequest(request(op, surface = displayed)) ?: return emptyList()
+        state = reply.optJSONObject("state")
+        val entries = reply.optJSONArray("result") ?: return emptyList()
+        return (0 until entries.length()).mapNotNull { index ->
+            val entry = entries.optJSONObject(index) ?: return@mapNotNull null
+            val reading = entry.optString("reading", "")
+            val surface = entry.optString("surface", "")
+            if (reading.isEmpty() || surface.isEmpty()) null else Acceptance(reading, surface)
         }
     }
 
     fun acceptancesForCommit(displayed: String): List<Acceptance> = acceptances("acceptances", displayed)
 
     fun fixedPrefix(input: String): String = if (state == null) "" else
-        policy.request(request("fixedPrefix", reading = input)).getString("result")
+        safePolicyRequest(request("fixedPrefix", reading = input))?.optString("result", "").orEmpty()
 
     fun committed(displayed: String): List<Acceptance> {
         val result = acceptances("committed", displayed)

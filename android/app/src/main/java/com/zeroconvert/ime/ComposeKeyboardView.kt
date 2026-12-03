@@ -1,7 +1,9 @@
 package com.zeroconvert.ime
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -71,7 +73,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.PopupProperties
 import com.zeroconvert.ime.layout.KeyAction
 import com.zeroconvert.ime.layout.KeyboardLayoutProfile
 import com.zeroconvert.ime.layout.LayoutActionCallbacks
@@ -248,6 +249,10 @@ fun KeyboardRootView(
                 oneHandedMode != OneHandedMode.OFF -> KeyboardPlacementMode.ONE_HANDED
                 else -> KeyboardPlacementMode.STANDARD
             }
+            var placementMenuExpanded by remember(imeService.inputViewEpochState.value) { mutableStateOf(false) }
+            LaunchedEffect(activeTab) {
+                if (activeTab != KeyboardTab.MAIN) placementMenuExpanded = false
+            }
             // The keys, reading bar, and candidate bar share the available height.
             val keyHeight = if (isFloating) {
                 (maxHeight - KeyboardContentExtraHeight).coerceAtLeast(1.dp) / (keyRowCount + 1.6f)
@@ -290,7 +295,10 @@ fun KeyboardRootView(
                     onToggleCandidatesExpanded = { isCandidatesExpanded = !isCandidatesExpanded },
                     onCollapseCandidates = { isCandidatesExpanded = false },
                     onAdoptAiAssist = onAdoptAiAssist,
-                    onClipboardPaste = onClipboardPaste
+                    onClipboardPaste = onClipboardPaste,
+                    placementMenuExpanded = placementMenuExpanded,
+                    onTogglePlacementMenu = { placementMenuExpanded = !placementMenuExpanded },
+                    onDismissPlacementMenu = { placementMenuExpanded = false }
                 )
             }
 
@@ -722,6 +730,18 @@ fun KeyboardRootView(
                 )
             }
             }
+            if (placementMenuExpanded) {
+                KeyboardPlacementMenuOverlay(
+                    activeMode = placementMode,
+                    canSplit = canSplit,
+                    palette = palette,
+                    onSelect = { mode ->
+                        placementMenuExpanded = false
+                        imeService.setKeyboardPlacementMode(mode)
+                    },
+                    onDismiss = { placementMenuExpanded = false }
+                )
+            }
             }
             }
         }
@@ -749,7 +769,10 @@ private fun KeyboardTopBars(
     onToggleCandidatesExpanded: () -> Unit,
     onCollapseCandidates: () -> Unit,
     onAdoptAiAssist: () -> Unit,
-    onClipboardPaste: (ClipboardEntry, Boolean) -> Unit
+    onClipboardPaste: (ClipboardEntry, Boolean) -> Unit,
+    placementMenuExpanded: Boolean = false,
+    onTogglePlacementMenu: () -> Unit = {},
+    onDismissPlacementMenu: () -> Unit = {}
 ) {
     val currentSurface = currentSurfaceOverride ?: imeService.currentComposingSurface.value
     val currentCursor = when {
@@ -1051,15 +1074,16 @@ private fun KeyboardTopBars(
                             }
                         }
 
+                        LaunchedEffect(barPolicy.showKeyboardPlacementMenu) {
+                            if (!barPolicy.showKeyboardPlacementMenu) onDismissPlacementMenu()
+                        }
                         if (barPolicy.showKeyboardPlacementMenu) {
-                            key(imeService.inputViewEpochState.value) {
-                                KeyboardPlacementMenu(
-                                    activeMode = placementMode,
-                                    canSplit = canSplit,
-                                    palette = palette,
-                                    onSelect = imeService::setKeyboardPlacementMode
-                                )
-                            }
+                            KeyboardPlacementMenuButton(
+                                activeMode = placementMode,
+                                expanded = placementMenuExpanded,
+                                palette = palette,
+                                onToggle = onTogglePlacementMenu
+                            )
                         }
 
                         if (!privateMode && imeService.translationEnabledState.value) {
@@ -1127,55 +1151,116 @@ private fun KeyboardTopBars(
 }
 
 @Composable
-private fun KeyboardPlacementMenu(
+private fun KeyboardPlacementMenuButton(
+    activeMode: KeyboardPlacementMode,
+    expanded: Boolean,
+    palette: ZeroConPalette,
+    onToggle: () -> Unit
+) {
+    val activeLabel = stringResource(activeMode.label)
+    val isStandard = activeMode == KeyboardPlacementMode.STANDARD
+    Box(
+        modifier = Modifier
+            .size(36.dp, 28.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (expanded || !isStandard) palette.primaryAccent.copy(alpha = 0.18f) else Color.Transparent)
+            .semantics { stateDescription = activeLabel }
+            .pointerDownHaptic()
+            .clickable(role = Role.Button) { onToggle() },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = activeMode.iconPainter(),
+            contentDescription = stringResource(R.string.keyboard_placement_menu),
+            tint = if (isStandard) palette.textSecondary else palette.primaryAccent,
+            modifier = Modifier.size(19.dp)
+        )
+    }
+}
+
+// Drawn inline inside the IME view hierarchy instead of a Popup/DropdownMenu so it
+// never requires an activity window token and cannot trigger WindowManager.BadTokenException.
+@Composable
+private fun BoxScope.KeyboardPlacementMenuOverlay(
     activeMode: KeyboardPlacementMode,
     canSplit: Boolean,
     palette: ZeroConPalette,
-    onSelect: (KeyboardPlacementMode) -> Unit
+    onSelect: (KeyboardPlacementMode) -> Unit,
+    onDismiss: () -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    val activeLabel = stringResource(activeMode.label)
     val returnToStandard = stringResource(R.string.keyboard_placement_return_to_standard)
-    val isStandard = activeMode == KeyboardPlacementMode.STANDARD
-    Box {
-        Box(
-            modifier = Modifier
-                .size(36.dp, 28.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (expanded || !isStandard) palette.primaryAccent.copy(alpha = 0.18f) else Color.Transparent)
-                .semantics { stateDescription = activeLabel }
-                .pointerDownHaptic()
-                .clickable(role = Role.Button) { expanded = !expanded },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                painter = activeMode.iconPainter(),
-                contentDescription = stringResource(R.string.keyboard_placement_menu),
-                tint = if (isStandard) palette.textSecondary else palette.primaryAccent,
-                modifier = Modifier.size(19.dp)
+    Box(
+        modifier = Modifier
+            .matchParentSize()
+            .zIndex(98f)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
             )
-        }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier.background(palette.surface),
-            properties = PopupProperties(focusable = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = palette.surface,
+            shadowElevation = 8.dp,
+            border = BorderStroke(1.dp, palette.borderSubtle),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = KeyboardBarHeight * 2 + 2.dp, end = 8.dp)
+                .widthIn(min = 216.dp, max = 276.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
         ) {
-            for (mode in listOf(KeyboardPlacementMode.FLOATING, KeyboardPlacementMode.ONE_HANDED, KeyboardPlacementMode.SPLIT)) {
-                val selected = mode == activeMode
-                val enabled = mode != KeyboardPlacementMode.SPLIT || canSplit
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(stringResource(mode.label))
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                for (mode in listOf(KeyboardPlacementMode.FLOATING, KeyboardPlacementMode.ONE_HANDED, KeyboardPlacementMode.SPLIT)) {
+                    val selected = mode == activeMode
+                    val enabled = mode != KeyboardPlacementMode.SPLIT || canSplit
+                    val textColor = if (enabled) palette.textPrimary else palette.textMuted
+                    val iconTint = when {
+                        !enabled -> palette.textMuted
+                        selected -> palette.primaryAccent
+                        else -> palette.textSecondary
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics {
+                                this.selected = selected
+                                if (selected) onClick(label = returnToStandard, action = null)
+                            }
+                            .clickable(enabled = enabled, role = Role.Button) {
+                                onSelect(mode.toggle(activeMode))
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            painter = mode.iconPainter(),
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(mode.label),
+                                color = textColor,
+                                fontSize = 14.sp,
+                                maxLines = 1
+                            )
                             if (!enabled) {
-                                Text(stringResource(R.string.keyboard_placement_split_requirement), fontSize = 11.sp)
+                                Text(
+                                    text = stringResource(R.string.keyboard_placement_split_requirement),
+                                    color = palette.textMuted,
+                                    fontSize = 11.sp
+                                )
                             }
                         }
-                    },
-                    leadingIcon = { Icon(mode.iconPainter(), contentDescription = null, modifier = Modifier.size(24.dp)) },
-                    trailingIcon = if (selected) {
-                        {
+                        if (selected) {
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = returnToStandard,
                                 color = palette.primaryAccent,
@@ -1184,23 +1269,8 @@ private fun KeyboardPlacementMenu(
                                 maxLines = 1
                             )
                         }
-                    } else null,
-                    modifier = Modifier.semantics {
-                        this.selected = selected
-                        if (selected) onClick(label = returnToStandard, action = null)
-                    },
-                    enabled = enabled,
-                    colors = MenuDefaults.itemColors(
-                        textColor = palette.textPrimary,
-                        leadingIconColor = if (selected) palette.primaryAccent else palette.textSecondary,
-                        disabledTextColor = palette.textMuted,
-                        disabledLeadingIconColor = palette.textMuted
-                    ),
-                    onClick = {
-                        expanded = false
-                        onSelect(mode.toggle(activeMode))
                     }
-                )
+                }
             }
         }
     }
