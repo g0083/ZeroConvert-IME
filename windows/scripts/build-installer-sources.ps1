@@ -95,7 +95,7 @@ $wave1Steps = @(
         }
     })
 )
-Invoke-ParallelBuildSteps $wave1Steps
+$wave1Outputs = Invoke-ParallelBuildSteps $wave1Steps -PassThru
 
 if ($needsNpmCi) {
     $null = [IO.Directory]::CreateDirectory($buildMetaDir)
@@ -105,37 +105,33 @@ if ($needsNpmCi) {
     }
 }
 
-Push-Location $swiftRoot
-try {
-    $binOutput = & swift.exe build --scratch-path .build-modern -c release --product azookey-server --show-bin-path
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot locate Swift build output.' }
-    $swiftBin = ($binOutput | Select-Object -Last 1).Trim()
-} finally { Pop-Location }
+$swiftBin = Resolve-SwiftBinPath $swiftRoot
 $importLibrary = Join-Path $swiftBin 'azookey-server.lib'
 if (-not (Test-Path -LiteralPath $importLibrary -PathType Leaf)) { throw "Missing Swift import library: $importLibrary" }
 $linkDirectory = Join-Path $windowsRoot 'crates\server\target'
 $null = Copy-ArtifactIfChanged $importLibrary (Join-Path $linkDirectory 'azookey-server.lib')
 
-Invoke-BuildStep $windowsRoot 'cargo.exe' @('build', '--release', '--locked', '-p', 'azookey-windows', '-p', 'azookey-server', '-p', 'ui', '-p', 'launcher')
+$oldTauriConfig = $env:TAURI_CONFIG
+try {
+    $env:TAURI_CONFIG = ([IO.File]::ReadAllText($tauriConfigPath)).Trim()
+    Invoke-BuildStep $windowsRoot 'cargo.exe' @('build', '--release', '--locked', '-p', 'azookey-windows', '-p', 'azookey-server', '-p', 'ui', '-p', 'launcher', '-p', 'frontend')
+} finally {
+    $env:TAURI_CONFIG = $oldTauriConfig
+}
 
-$tauriBaseConf = Get-Content -Encoding UTF8 -Raw -LiteralPath $tauriConfigPath | ConvertFrom-Json
-$prebuiltConfObj = [ordered]@{
-    version = $tauriBaseConf.version
-    build = [ordered]@{
-        beforeBuildCommand = ''
+$keyboardWorker = $null
+if ($wave1Outputs -and $wave1Outputs.ContainsKey('keyboard-prior') -and $wave1Outputs['keyboard-prior']) {
+    $candidateLine = ($wave1Outputs['keyboard-prior'] -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 1)
+    if ($candidateLine -and (Test-Path -LiteralPath $candidateLine.Trim() -PathType Leaf)) {
+        $keyboardWorker = $candidateLine.Trim()
     }
 }
-$prebuiltConfPath = Join-Path $buildMetaDir 'tauri.build.prebuilt.conf.json'
-$prebuiltConfText = ($prebuiltConfObj | ConvertTo-Json -Depth 6) + "`n"
-if (-not (Test-Path -LiteralPath $prebuiltConfPath -PathType Leaf) -or
-    ([IO.File]::ReadAllText($prebuiltConfPath) -ne $prebuiltConfText)) {
-    [IO.File]::WriteAllText($prebuiltConfPath, $prebuiltConfText, (New-Object Text.UTF8Encoding($false)))
+if (-not $keyboardWorker) {
+    $keyboardWorker = & (Join-Path $PSScriptRoot 'build-keyboard-prior.ps1') -RuntimeDirectory $llamaCpuDir
 }
-$tauriCmd = Join-Path $frontendRoot 'node_modules\.bin\tauri.cmd'
-Invoke-BuildStep $frontendRoot $tauriCmd @('build', '--no-bundle', '--config', '../target/azookey-build/tauri.build.prebuilt.conf.json')
 
 $files = [ordered]@{
-    'keyboard-prior.exe' = (& (Join-Path $PSScriptRoot 'build-keyboard-prior.ps1') -RuntimeDirectory $llamaCpuDir)
+    'keyboard-prior.exe' = $keyboardWorker
     'azookey_windows.dll' = Join-Path $windowsRoot 'target\release\azookey_windows.dll'
     'x86\azookey_windows.dll' = Join-Path $windowsRoot 'target\i686-pc-windows-msvc\release\azookey_windows.dll'
     'azookey-server.exe' = Join-Path $windowsRoot 'target\release\azookey-server.exe'

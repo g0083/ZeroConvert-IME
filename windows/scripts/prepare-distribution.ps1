@@ -120,15 +120,16 @@ try {
     }
     New-Item -ItemType Directory -Path $payloadRoot -Force | Out-Null
     $manifestByPath = New-Object 'Collections.Specialized.OrderedDictionary' ([StringComparer]::OrdinalIgnoreCase)
+    $pendingPayloadCopies = New-Object 'Collections.Generic.List[object]'
     function Copy-PayloadFile([string]$Source, [string]$RelativePath, [string]$ExpectedSha256 = $null) {
         $destination = Join-Path $payloadRoot $RelativePath
-        $copied = Copy-ArtifactFileVerified $Source $destination $ExpectedSha256
         $normalizedPath = $RelativePath.Replace('\', '/')
-        $manifestByPath[$normalizedPath] = [pscustomobject]@{
-            path = $normalizedPath
-            bytes = $copied.bytes
-            sha256 = $copied.sha256
-        }
+        $pendingPayloadCopies.Add([pscustomobject]@{
+            source = $Source
+            destination = $destination
+            expectedSha256 = $ExpectedSha256
+            normalizedPath = $normalizedPath
+        })
     }
 
     foreach ($entry in $payloadDependencies) {
@@ -173,6 +174,16 @@ try {
     $null = $licenseCopied
     Copy-PayloadFile (Join-Path $windowsRoot 'installer/Azookey Startup.xml') '.azookey-startup-task.xml'
     Copy-PayloadFile $metadataFiles.buildInfo 'build-info.json' $receipt.buildInfo.sha256
+    $copiedPayloadResults = Copy-ArtifactFilesVerifiedParallel $pendingPayloadCopies.ToArray()
+    for ($i = 0; $i -lt $pendingPayloadCopies.Count; $i++) {
+        $item = $pendingPayloadCopies[$i]
+        $copied = $copiedPayloadResults[$i]
+        $manifestByPath[$item.normalizedPath] = [pscustomobject]@{
+            path = $item.normalizedPath
+            bytes = $copied.bytes
+            sha256 = $copied.sha256
+        }
+    }
     Copy-Item -LiteralPath $metadataFiles.installer -Destination (Join-Path $packageRoot 'AppVersion.iss')
     $info = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $payloadRoot 'build-info.json') | ConvertFrom-Json
     $manifest = [ordered]@{

@@ -1,6 +1,6 @@
 ﻿# Fast local development loop. Distribution builds remain separate and complete.
 [CmdletBinding(SupportsShouldProcess)]
-param([switch]$Force, [switch]$NoRestart, [string]$AdditionalDictionaryDirectory, [switch]$DictionaryOnly, [switch]$BaseDictionary)
+param([switch]$Force, [switch]$NoRestart, [string]$AdditionalDictionaryDirectory, [switch]$DictionaryOnly, [switch]$BaseDictionary, [switch]$Release)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot 'distribution.psm1') -Force
@@ -91,15 +91,66 @@ while ($true) {
             if ((Get-ArtifactHash (Join-Path $repoRoot ('artifacts/models/zerocon/'+$model.filename))) -ne $model.sha256) { throw "Canonical model hash mismatch: $($model.filename)" }
         }
     }
+    $cargoProfileArgs = if ($Release) { @('--release') } else { @('--profile','trial') }
+    $cargoOutDir = if ($Release) { 'release' } else { 'trial' }
     $swiftRuntime = $null
     $builtClientX86 = $false
     $builtRustX64 = $false
+    $builtFrontendAssets = $false
     $packages = @()
     foreach ($mapping in @(@('client','azookey-windows'),@('server','azookey-server'),@('ui','ui'),@('launcher','launcher'))) {
         if ($mapping[0] -in $plan) { $packages += @('-p',$mapping[1]) }
     }
+    $frontendRoot = Join-Path $windowsRoot 'frontend'
+    $useSplitFrontendBuild = ('frontend' -in $plan) -and (Test-Path -LiteralPath (Join-Path $frontendRoot 'node_modules\.bin\tauri.cmd') -PathType Leaf)
+    $oldChannel = $env:AZOOKEY_BUILD_CHANNEL
+    $oldNumber = $env:AZOOKEY_BUILD_NUMBER
+    $oldTauriConfig = $env:TAURI_CONFIG
+    try {
+    if ('frontend' -in $plan) {
+        # Keep the current validation identity stable: changing it on every local edit
+        # invalidates unrelated native build caches. Per-component hashes identify this update.
+        $info = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $trialRoot 'build-info.json') | ConvertFrom-Json
+        $env:AZOOKEY_BUILD_CHANNEL = 'validation'
+        $env:AZOOKEY_BUILD_NUMBER = $info.buildNumber
+    }
+    $frontendDependencyChanged = $false
+    $frontendAssetsChanged = $false
+    if ('frontend' -in $plan) {
+        $frontendDependencyChanged = -not $previous -or -not (Test-Path -LiteralPath (Join-Path $frontendRoot 'node_modules/.package-lock.json'))
+        if ($previous) {
+            foreach ($name in @('windows/frontend/package.json','windows/frontend/package-lock.json')) {
+                $before = @($previous.inputs.frontend.files | Where-Object path -eq $name)
+                $after = @($snapshot.frontend.files | Where-Object path -eq $name)
+                if (-not $before.Count -or -not $after.Count -or $before[0].sha256 -ne $after[0].sha256) { $frontendDependencyChanged = $true }
+            }
+        }
+        $frontendAssetsChanged = $Force -or $frontendDependencyChanged -or -not $previous -or -not (Test-Path -LiteralPath (Join-Path $frontendRoot 'dist/index.html') -PathType Leaf)
+        if (-not $frontendAssetsChanged -and $previous -and $previous.inputs.PSObject.Properties['frontend']) {
+            $prevMap = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+            foreach ($entry in $previous.inputs.frontend.files) {
+                if (-not $entry.path.StartsWith('windows/frontend/src-tauri/', [StringComparison]::Ordinal)) { $prevMap[$entry.path] = $entry.sha256 }
+            }
+            $currCount = 0
+            foreach ($entry in $snapshot.frontend.files) {
+                if ($entry.path.StartsWith('windows/frontend/src-tauri/', [StringComparison]::Ordinal)) { continue }
+                $currCount++
+                if (-not $prevMap.ContainsKey($entry.path) -or $prevMap[$entry.path] -ne $entry.sha256) { $frontendAssetsChanged = $true; break }
+            }
+            if ($currCount -ne $prevMap.Count) { $frontendAssetsChanged = $true }
+        }
+    }
     $llamaCpuDir = if ($modernLlama) { Join-Path $modernLlama.runtime 'llama_cpu' } else { $null }
     $psExe = (Get-Process -Id $PID).Path
+    function Resolve-KeyboardWorkerFromWave($WaveOutputs) {
+        if ($WaveOutputs -and $WaveOutputs.ContainsKey('keyboard-prior') -and $WaveOutputs['keyboard-prior']) {
+            $candidateLine = ($WaveOutputs['keyboard-prior'] -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 1)
+            if ($candidateLine -and (Test-Path -LiteralPath $candidateLine.Trim() -PathType Leaf)) {
+                return $candidateLine.Trim()
+            }
+        }
+        return (& (Join-Path $PSScriptRoot 'build-keyboard-prior.ps1') -RuntimeDirectory $llamaCpuDir)
+    }
     if ('swift' -in $plan) {
         if ($env:SDKROOT -notmatch '^(.*)[\\/]Platforms[\\/]([^\\/]+)[\\/]Windows\.platform[\\/]') { throw 'SDKROOT must identify the Swift Windows SDK.' }
         $swiftRuntime = Join-Path $Matches[1] ('Runtimes\' + $Matches[2] + '\usr\bin')
@@ -107,76 +158,104 @@ while ($true) {
         $wave1 = New-Object 'Collections.Generic.List[object]'
         $wave1.Add(@{ Name='swift'; Directory=(Join-Path $windowsRoot 'server-swift'); Command='swift.exe'; Arguments=$swiftArgs })
         if ('client' -in $plan) {
-            $wave1.Add(@{ Name='client-x86'; Directory=$windowsRoot; Command='cargo.exe'; Arguments=@('build','--release','--locked','-p','azookey-windows','--target','i686-pc-windows-msvc') })
+            $wave1.Add(@{ Name='client-x86'; Directory=$windowsRoot; Command='cargo.exe'; Arguments=(@('build') + $cargoProfileArgs + @('--locked','-p','azookey-windows','--target','i686-pc-windows-msvc')) })
             $builtClientX86 = $true
         }
         if ('keyboard' -in $plan) {
             $wave1.Add(@{ Name='keyboard-prior'; Directory=$windowsRoot; Command=$psExe; Arguments=@('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'build-keyboard-prior.ps1'),'-RuntimeDirectory',$llamaCpuDir) })
         }
+        if ($useSplitFrontendBuild -and $frontendAssetsChanged) {
+            $wave1.Add($(if ($frontendDependencyChanged) {
+                @{ Name='frontend-assets'; Directory=$frontendRoot; Command='cmd.exe'; Arguments=@('/d','/c','npm.cmd ci --no-audit --no-fund && npm.cmd run build') }
+            } else {
+                @{ Name='frontend-assets'; Directory=$frontendRoot; Command='npm.cmd'; Arguments=@('run','build') }
+            }))
+            $builtFrontendAssets = $true
+        }
+        $wave1Outputs = @{}
         if ($wave1.Count -gt 1) {
-            Invoke-ParallelBuildSteps $wave1.ToArray()
+            $wave1Outputs = Invoke-ParallelBuildSteps $wave1.ToArray() -PassThru
         } else {
             Invoke-TrialStep (Join-Path $windowsRoot 'server-swift') 'swift.exe' $swiftArgs
         }
         if ('keyboard' -in $plan) {
-            $keyboardWorker = & (Join-Path $PSScriptRoot 'build-keyboard-prior.ps1') -RuntimeDirectory $llamaCpuDir
+            $keyboardWorker = Resolve-KeyboardWorkerFromWave $wave1Outputs
             Add-TrialOutput 'keyboard' $keyboardWorker 'keyboard-prior.exe'
         }
-        Push-Location (Join-Path $windowsRoot 'server-swift')
-        try { $swiftBin = (& swift.exe build --scratch-path .build-modern -c release --product azookey-server --show-bin-path | Select-Object -Last 1).Trim(); if ($LASTEXITCODE -ne 0) { throw 'Swift output lookup failed.' } }
-        finally { Pop-Location }
+        $swiftBin = Resolve-SwiftBinPath (Join-Path $windowsRoot 'server-swift')
         $null = Copy-ArtifactIfChanged (Join-Path $swiftBin 'azookey-server.lib') (Join-Path $windowsRoot 'crates/server/target/azookey-server.lib')
         Add-TrialOutput 'swift' (Join-Path $swiftBin 'azookey-server.dll') 'azookey-server.dll'
         foreach ($file in Get-ChildItem -LiteralPath $swiftRuntime -Filter '*.dll' -File) { Add-TrialOutput 'swift' $file.FullName $file.Name }
-    } elseif ('keyboard' -in $plan) {
+    } elseif (('keyboard' -in $plan) -or ($useSplitFrontendBuild -and $frontendAssetsChanged -and $packages.Count)) {
+        $wave = New-Object 'Collections.Generic.List[object]'
+        if ('keyboard' -in $plan) {
+            $wave.Add(@{ Name='keyboard-prior'; Directory=$windowsRoot; Command=$psExe; Arguments=@('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'build-keyboard-prior.ps1'),'-RuntimeDirectory',$llamaCpuDir) })
+        }
         if ($packages.Count) {
-            Invoke-ParallelBuildSteps @(
-                @{ Name='keyboard-prior'; Directory=$windowsRoot; Command=$psExe; Arguments=@('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'build-keyboard-prior.ps1'),'-RuntimeDirectory',$llamaCpuDir) },
-                @{ Name='rust-x64'; Directory=$windowsRoot; Command='cargo.exe'; Arguments=(@('build','--release','--locked') + $packages) }
-            )
+            $wave.Add(@{ Name='rust-x64'; Directory=$windowsRoot; Command='cargo.exe'; Arguments=(@('build') + $cargoProfileArgs + @('--locked') + $packages) })
             $builtRustX64 = $true
-            $keyboardWorker = & (Join-Path $PSScriptRoot 'build-keyboard-prior.ps1') -RuntimeDirectory $llamaCpuDir
-        } else {
+        }
+        if ($useSplitFrontendBuild -and $frontendAssetsChanged) {
+            $wave.Add($(if ($frontendDependencyChanged) {
+                @{ Name='frontend-assets'; Directory=$frontendRoot; Command='cmd.exe'; Arguments=@('/d','/c','npm.cmd ci --no-audit --no-fund && npm.cmd run build') }
+            } else {
+                @{ Name='frontend-assets'; Directory=$frontendRoot; Command='npm.cmd'; Arguments=@('run','build') }
+            }))
+            $builtFrontendAssets = $true
+        }
+        $waveOutputs = @{}
+        if ($wave.Count -gt 1) {
+            $waveOutputs = Invoke-ParallelBuildSteps $wave.ToArray() -PassThru
+        } elseif ('keyboard' -in $plan) {
             $keyboardWorker = & (Join-Path $PSScriptRoot 'build-keyboard-prior.ps1') -RuntimeDirectory $llamaCpuDir
         }
-        Add-TrialOutput 'keyboard' $keyboardWorker 'keyboard-prior.exe'
+        if ('keyboard' -in $plan) {
+            if ($wave.Count -gt 1) { $keyboardWorker = Resolve-KeyboardWorkerFromWave $waveOutputs }
+            Add-TrialOutput 'keyboard' $keyboardWorker 'keyboard-prior.exe'
+        }
     }
-    if ($packages.Count -and -not $builtRustX64) { Invoke-TrialStep $windowsRoot 'cargo.exe' (@('build','--release','--locked') + $packages) }
+    if ($packages.Count -and -not $builtRustX64) { Invoke-TrialStep $windowsRoot 'cargo.exe' (@('build') + $cargoProfileArgs + @('--locked') + $packages) }
     if ('client' -in $plan) {
         if (-not $builtClientX86) {
-            Invoke-TrialStep $windowsRoot 'cargo.exe' @('build','--release','--locked','-p','azookey-windows','--target','i686-pc-windows-msvc')
+            Invoke-TrialStep $windowsRoot 'cargo.exe' (@('build') + $cargoProfileArgs + @('--locked','-p','azookey-windows','--target','i686-pc-windows-msvc'))
         }
-        Add-TrialOutput 'client' (Join-Path $windowsRoot 'target/release/azookey_windows.dll') 'azookey.dll'
-        Add-TrialOutput 'client' (Join-Path $windowsRoot 'target/i686-pc-windows-msvc/release/azookey_windows.dll') 'azookey32.dll'
+        Add-TrialOutput 'client' (Join-Path $windowsRoot "target/$cargoOutDir/azookey_windows.dll") 'azookey.dll'
+        Add-TrialOutput 'client' (Join-Path $windowsRoot "target/i686-pc-windows-msvc/$cargoOutDir/azookey_windows.dll") 'azookey32.dll'
         Add-TrialOutput 'client' (Join-Path $windowsRoot 'crates/client/res/zeroconvert.ico') 'zeroconvert.ico'
     }
     foreach ($part in @('server','ui','launcher')) {
         if ($part -in $plan) {
             $name = if ($part -eq 'server') { 'azookey-server.exe' } else { "$part.exe" }
-            Add-TrialOutput $part (Join-Path $windowsRoot "target/release/$name") $name
+            Add-TrialOutput $part (Join-Path $windowsRoot "target/$cargoOutDir/$name") $name
         }
     }
     if ('frontend' -in $plan) {
-        $frontendRoot = Join-Path $windowsRoot 'frontend'
-        $dependencyChanged = -not $previous -or -not (Test-Path -LiteralPath (Join-Path $frontendRoot 'node_modules/.package-lock.json'))
-        if ($previous) {
-            foreach ($name in @('windows/frontend/package.json','windows/frontend/package-lock.json')) {
-                $before = @($previous.inputs.frontend.files | Where-Object path -eq $name)
-                $after = @($snapshot.frontend.files | Where-Object path -eq $name)
-                if (-not $before.Count -or -not $after.Count -or $before[0].sha256 -ne $after[0].sha256) { $dependencyChanged = $true }
+            if ($useSplitFrontendBuild) {
+                if ($frontendAssetsChanged -and -not $builtFrontendAssets) {
+                    if ($frontendDependencyChanged) { Invoke-TrialStep $frontendRoot 'npm.cmd' @('ci','--no-audit','--no-fund') }
+                    Invoke-TrialStep $frontendRoot 'npm.cmd' @('run','build')
+                } elseif (-not $frontendAssetsChanged) {
+                    Invoke-TrialStep $windowsRoot 'node.exe' @('scripts/sync-version.mjs')
+                }
+                $tauriConfigPath = Join-Path $windowsRoot 'target/azookey-build/tauri.build.conf.json'
+                if (-not (Test-Path -LiteralPath $tauriConfigPath -PathType Leaf)) {
+                    Invoke-TrialStep $windowsRoot 'node.exe' @('scripts/sync-version.mjs')
+                }
+                $env:TAURI_CONFIG = ([IO.File]::ReadAllText($tauriConfigPath)).Trim()
+                Invoke-TrialStep $windowsRoot 'cargo.exe' (@('build') + $cargoProfileArgs + @('--locked','-p','frontend'))
+                $frontendExe = Join-Path $windowsRoot "target/$cargoOutDir/frontend.exe"
+            } else {
+                if ($frontendDependencyChanged) { Invoke-TrialStep $frontendRoot 'npm.cmd' @('ci','--no-audit','--no-fund') }
+                Invoke-TrialStep $frontendRoot 'npm.cmd' @('run','tauri:build')
+                $frontendExe = Join-Path $windowsRoot 'target/release/frontend.exe'
             }
+            Add-TrialOutput 'frontend' $frontendExe 'frontend.exe'
+            Add-TrialOutput 'frontend' $frontendExe 'azookey-updater-helper.exe'
         }
-        if ($dependencyChanged) { Invoke-TrialStep $frontendRoot 'npm.cmd' @('ci','--no-audit','--no-fund') }
-        # Keep the current validation identity stable: changing it on every local edit
-        # invalidates unrelated native build caches. Per-component hashes identify this update.
-        $info = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $trialRoot 'build-info.json') | ConvertFrom-Json
-        $oldChannel=$env:AZOOKEY_BUILD_CHANNEL; $oldNumber=$env:AZOOKEY_BUILD_NUMBER
-        try {
-            $env:AZOOKEY_BUILD_CHANNEL='validation'; $env:AZOOKEY_BUILD_NUMBER=$info.buildNumber
-            Invoke-TrialStep $frontendRoot 'npm.cmd' @('run','tauri:build')
-        } finally { $env:AZOOKEY_BUILD_CHANNEL=$oldChannel; $env:AZOOKEY_BUILD_NUMBER=$oldNumber }
-        Add-TrialOutput 'frontend' (Join-Path $windowsRoot 'target/release/frontend.exe') 'frontend.exe'
-        Add-TrialOutput 'frontend' (Join-Path $windowsRoot 'target/release/frontend.exe') 'azookey-updater-helper.exe'
+    } finally {
+        $env:AZOOKEY_BUILD_CHANNEL = $oldChannel
+        $env:AZOOKEY_BUILD_NUMBER = $oldNumber
+        $env:TAURI_CONFIG = $oldTauriConfig
     }
     if ('runtime' -in $plan) {
         # 配布と同一の必須閉包のみを出す（prepare-distribution.ps1 と同条件）。

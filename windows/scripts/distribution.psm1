@@ -103,6 +103,50 @@ public static class ZeroConArtifactCrypto {
             return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
         }
     }
+
+    public static string[] CopyAndHashParallel(string[] sources, string[] destinations, string[] expectedSha256s, out long[] totalBytes) {
+        if (sources == null || sources.Length == 0) {
+            totalBytes = new long[0];
+            return new string[0];
+        }
+        var hashes = new string[sources.Length];
+        var bytes = new long[sources.Length];
+        Parallel.For(0, sources.Length, i => {
+            var source = sources[i];
+            var destination = destinations[i];
+            var expected = (expectedSha256s != null && i < expectedSha256s.Length) ? expectedSha256s[i] : null;
+            var parent = Path.GetDirectoryName(destination);
+            if (!string.IsNullOrEmpty(parent)) {
+                Directory.CreateDirectory(parent);
+            }
+            var beforeInfo = new FileInfo(source);
+            if (!beforeInfo.Exists) {
+                throw new FileNotFoundException("Source artifact missing: " + source, source);
+            }
+            long beforeLength = beforeInfo.Length;
+            long beforeTicks = beforeInfo.LastWriteTimeUtc.Ticks;
+            long copiedBytes;
+            string hash = CopyAndHash(source, destination, out copiedBytes);
+            if (!string.IsNullOrEmpty(expected)) {
+                if (!string.Equals(hash, expected, StringComparison.OrdinalIgnoreCase)) {
+                    if (File.Exists(destination)) { File.Delete(destination); }
+                    throw new IOException("Runtime changed during snapshot; retry after deployment finishes: " + source);
+                }
+            } else {
+                var afterInfo = new FileInfo(source);
+                if (!afterInfo.Exists || afterInfo.Length != beforeLength || afterInfo.LastWriteTimeUtc.Ticks != beforeTicks) {
+                    if (!afterInfo.Exists || !string.Equals(HashFile(source), hash, StringComparison.OrdinalIgnoreCase)) {
+                        if (File.Exists(destination)) { File.Delete(destination); }
+                        throw new IOException("Runtime changed during snapshot; retry after deployment finishes: " + source);
+                    }
+                }
+            }
+            hashes[i] = hash;
+            bytes[i] = copiedBytes;
+        });
+        totalBytes = bytes;
+        return hashes;
+    }
 }
 '@
 }
@@ -213,6 +257,20 @@ function Copy-ArtifactFileVerified([string]$Source, [string]$Destination, [strin
     [pscustomobject]@{ bytes = $bytes; sha256 = $hash }
 }
 
+function Copy-ArtifactFilesVerifiedParallel([object[]]$Items) {
+    if (-not $Items -or $Items.Count -eq 0) { return @() }
+    [string[]]$sources = @($Items | ForEach-Object { [string]$_.source })
+    [string[]]$destinations = @($Items | ForEach-Object { [string]$_.destination })
+    [string[]]$expected = @($Items | ForEach-Object { if ($_.PSObject.Properties['expectedSha256'] -and $_.expectedSha256) { [string]$_.expectedSha256 } else { '' } })
+    [long[]]$bytes = $null
+    $hashes = [ZeroConArtifactCrypto]::CopyAndHashParallel($sources, $destinations, $expected, [ref]$bytes)
+    $results = New-Object 'object[]' $Items.Count
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        $results[$i] = [pscustomobject]@{ bytes = $bytes[$i]; sha256 = $hashes[$i] }
+    }
+    return $results
+}
+
 function Copy-ArtifactIfChanged([string]$Source, [string]$Destination) {
     $srcInfo = [IO.FileInfo]::new($Source)
     $dstInfo = [IO.FileInfo]::new($Destination)
@@ -236,6 +294,24 @@ function Enable-FastRustLinker {
             $env:CARGO_TARGET_I686_PC_WINDOWS_MSVC_LINKER = 'lld-link'
         }
     }
+    if (-not $env:RUSTC_WRAPPER -and (Get-Command 'sccache.exe' -ErrorAction SilentlyContinue)) {
+        $env:RUSTC_WRAPPER = 'sccache'
+    }
+}
+
+function Resolve-SwiftBinPath([string]$SwiftRoot) {
+    $expected = Join-Path $SwiftRoot '.build-modern_64-unknown-windows-msvc
+elease'
+    if ((Test-Path -LiteralPath (Join-Path $expected 'azookey-server.lib') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $expected 'azookey-server.dll') -PathType Leaf)) {
+        return $expected
+    }
+    Push-Location $SwiftRoot
+    try {
+        $binOutput = & swift.exe build --scratch-path .build-modern -c release --product azookey-server --show-bin-path
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot locate Swift build output.' }
+        return ($binOutput | Select-Object -Last 1).Trim()
+    } finally { Pop-Location }
 }
 
 function Format-ProcessArgument([string]$Arg) {
@@ -264,8 +340,9 @@ function Format-ProcessArgument([string]$Arg) {
     return $sb.ToString()
 }
 
-function Invoke-ParallelBuildSteps([object[]]$Steps) {
-    if (-not $Steps -or $Steps.Count -eq 0) { return }
+function Invoke-ParallelBuildSteps([object[]]$Steps, [switch]$PassThru) {
+    if (-not $Steps -or $Steps.Count -eq 0) { if ($PassThru) { return @{} }; return }
+    $stepOutputs = @{}
     $running = New-Object 'Collections.Generic.List[object]'
     try {
         foreach ($step in $Steps) {
@@ -306,6 +383,7 @@ function Invoke-ParallelBuildSteps([object[]]$Steps) {
             $item.Process.WaitForExit()
             $outText = $item.Stdout.GetAwaiter().GetResult()
             $errText = $item.Stderr.GetAwaiter().GetResult()
+            $stepOutputs[$item.Step.Name] = $outText
             Write-Host "=== [$($item.Step.Name)] ==="
             if ($outText) { Write-Host $outText.TrimEnd("`r", "`n") }
             if ($errText) { Write-Host $errText.TrimEnd("`r", "`n") }
@@ -314,6 +392,7 @@ function Invoke-ParallelBuildSteps([object[]]$Steps) {
             }
         }
         if ($failed) { throw $failed }
+        if ($PassThru) { return $stepOutputs }
     } finally {
         foreach ($item in $running) {
             if ($item.Process -and -not $item.Process.HasExited) {
@@ -375,4 +454,4 @@ function Assert-DefaultTrialPackageIsCurrent([string]$TrialDirectory, $Package) 
     }
 }
 
-Export-ModuleMember -Function *-Artifact*, Read-PreparedPackage, Get-LatestPackageDirectory, Assert-DefaultTrialPackageIsCurrent, Enable-FastRustLinker, Invoke-ParallelBuildSteps
+Export-ModuleMember -Function *-Artifact*, Read-PreparedPackage, Get-LatestPackageDirectory, Assert-DefaultTrialPackageIsCurrent, Enable-FastRustLinker, Resolve-SwiftBinPath, Invoke-ParallelBuildSteps

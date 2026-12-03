@@ -14,9 +14,10 @@ using System.IO;
 public class FakeBuild {
     public static void Main(string[] args) {
         bool frontend = args[0] == "frontend";
+        string profileDir = (!frontend && Array.IndexOf(args, "trial") >= 0) ? "trial" : "release";
         string windows = frontend ? Path.GetFullPath("..") : Directory.GetCurrentDirectory();
-        Directory.CreateDirectory(Path.Combine(windows, "target/release"));
-        File.WriteAllText(Path.Combine(windows, "target/release", frontend ? "frontend.exe" : "ui.exe"), "built " + (frontend ? "frontend" : "ui"));
+        Directory.CreateDirectory(Path.Combine(windows, "target", profileDir));
+        File.WriteAllText(Path.Combine(windows, "target", profileDir, frontend ? "frontend.exe" : "ui.exe"), "built " + (frontend ? "frontend" : "ui"));
         File.AppendAllText(Path.Combine(windows, "calls.txt"), (frontend ? "frontend" : "ui") + Environment.NewLine);
         if (frontend || Environment.GetEnvironmentVariable("ZEROCON_TEST_DRIFT") == "continuous") {
             File.AppendAllText(Path.Combine(windows, "crates/ui/src/main.rs"), " changed during build");

@@ -10,3 +10,12 @@ members = [
   "crates/selection-ui",
   "frontend/src-tauri"
 ]
+
+[profile.trial]
+inherits = "release"
+opt-level = 2
+codegen-units = 256
+incremental = true
+
+[profile.trial.package."*"]
+opt-level = 2
