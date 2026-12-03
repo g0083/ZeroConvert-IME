@@ -11,8 +11,8 @@ use windows::{
         UI::TextServices::ITfTextInputProcessor,
         UI::WindowsAndMessaging::{
             ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-            RegisterClassW, HMENU, HWND_MESSAGE, MSGFLT_ALLOW, WINDOW_EX_STYLE, WINDOW_STYLE,
-            WNDCLASSW,
+            PostMessageW, RegisterClassW, HMENU, HWND_MESSAGE, MSGFLT_ALLOW, WINDOW_EX_STYLE,
+            WINDOW_STYLE, WNDCLASSW,
         },
     },
 };
@@ -22,6 +22,11 @@ use super::factory::TextServiceFactory;
 /// The candidate UI posts this message to the engine message window when the
 /// user clicks a candidate. wParam carries the zero-based candidate index.
 pub(crate) const ENGINE_CANDIDATE_SELECT_MESSAGE: u32 = shared::ENGINE_CANDIDATE_SELECT_MESSAGE;
+
+/// Internal message posted from the background append worker when an async
+/// AppendText RPC completes so the TSF thread can immediately replace the
+/// unconverted incremental display with the server's converted text.
+pub(crate) const ENGINE_ASYNC_APPEND_COMPLETE_MESSAGE: u32 = 0x8000 + 0x4B3;
 
 struct EngineMessageTarget {
     hwnd: HWND,
@@ -116,6 +121,21 @@ pub(crate) fn current_thread_engine_hwnd() -> Option<u64> {
     ENGINE_TARGET.with(|cell| cell.borrow().as_ref().map(|target| target.hwnd.0 as u64))
 }
 
+/// Wakes the TSF thread's engine message window when a background append RPC finishes.
+pub(crate) fn post_async_append_complete(hwnd: u64) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let _ = PostMessageW(
+            HWND(hwnd as *mut core::ffi::c_void),
+            ENGINE_ASYNC_APPEND_COMPLETE_MESSAGE,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
+}
+
 fn dispatch_candidate_selection(index: i32) {
     ENGINE_TARGET.with(|cell| {
         let target = cell.borrow();
@@ -148,6 +168,19 @@ fn dispatch_candidate_learning_deletion(index: i32) {
     });
 }
 
+fn dispatch_async_append_complete() {
+    let instance = ENGINE_TARGET.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|target| target.instance.clone())
+    });
+    let Some(instance) = instance else {
+        return;
+    };
+    let factory: &TextServiceFactory = unsafe { instance.as_impl() };
+    factory.poll_pending_append();
+}
+
 unsafe extern "system" fn engine_message_window_proc(
     hwnd: HWND,
     msg: u32,
@@ -167,6 +200,11 @@ unsafe extern "system" fn engine_message_window_proc(
         if index >= 0 {
             dispatch_candidate_learning_deletion(index);
         }
+        return LRESULT(0);
+    }
+
+    if msg == ENGINE_ASYNC_APPEND_COMPLETE_MESSAGE {
+        dispatch_async_append_complete();
         return LRESULT(0);
     }
 

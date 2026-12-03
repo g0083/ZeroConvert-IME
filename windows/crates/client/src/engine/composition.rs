@@ -7476,6 +7476,7 @@ impl TextServiceFactory {
         &self,
         terminated: Option<&ITfComposition>,
     ) {
+        self.cancel_pending_append(false);
         self.cancel_typo_assist();
         self.cancel_jev_conversion();
         let is_current = self
@@ -7524,6 +7525,7 @@ impl TextServiceFactory {
     }
 
     fn cancel_composition_for_disabled_context(&self) {
+        self.cancel_pending_append(true);
         let reconversion_original = self.borrow().ok().and_then(|text_service| {
             text_service
                 .borrow_composition()
@@ -7558,6 +7560,7 @@ impl TextServiceFactory {
     }
 
     pub(crate) fn end_composition_for_tsf_event(&self) {
+        self.cancel_pending_append(true);
         self.cancel_typo_assist();
         self.cancel_jev_conversion();
         // Collect queued learning while the candidate IDs and owner are still
@@ -7917,6 +7920,7 @@ impl TextServiceFactory {
     /// is no active composition to adopt into.
     #[tracing::instrument]
     pub fn handle_external_candidate_selection(&self, index: i32) -> Result<bool> {
+        self.flush_pending_append()?;
         let composition = {
             let text_service = self.borrow()?;
             let composition = text_service.borrow_composition()?.clone();
@@ -7990,6 +7994,7 @@ impl TextServiceFactory {
     /// learning target.
     #[tracing::instrument]
     pub fn forget_external_candidate_learning(&self, index: i32) -> Result<bool> {
+        self.flush_pending_append()?;
         if index < 0 || self.current_context_has_sensitive_input_scope() {
             return Ok(false);
         }
@@ -8183,6 +8188,12 @@ impl TextServiceFactory {
         transition: CompositionState,
         config_snapshot: AppConfigSnapshot,
     ) -> Result<()> {
+        if Self::has_pending_append() {
+            let current_mode = IMEState::input_mode().unwrap_or(InputMode::Kana);
+            if !Self::actions_can_continue_pending_append(actions, &transition, &current_mode) {
+                self.flush_pending_append()?;
+            }
+        }
         self.cancel_typo_assist();
         if let [ClientAction::ApplyTypoCorrection(surface)] = actions {
             self.apply_typo_correction(surface, true)?;
@@ -8205,6 +8216,7 @@ impl TextServiceFactory {
         let mut failed_action_index = 0usize;
         let mut failed_ledger_snapshot = None;
         let mut terminal_ui_cleanup_delegated_to_followup = false;
+        let mut async_append_dispatched = false;
         let result: Result<()> = (|| {
             #[allow(clippy::let_and_return)]
             let (composition, mode) = {
@@ -8275,6 +8287,48 @@ impl TextServiceFactory {
             let learning_blocked = has_learning_action
                 && (IMEState::keyboard_disabled().unwrap_or(true)
                     || self.current_context_has_sensitive_input_scope());
+
+            macro_rules! try_dispatch_async_append {
+                ($action_index:expr, $chunk_text:expr, $style:expr, $allow_auto_commit:expr) => {{
+                    let can_dispatch_async = $action_index + 1 == actions.len()
+                        && mode == InputMode::Kana
+                        && transition == CompositionState::Composing
+                        && suffix.is_empty()
+                        && reconversion_original.is_none()
+                        && clause_snapshots.is_empty()
+                        && future_clause_snapshots.is_empty();
+                    if can_dispatch_async {
+                        let chunk = pending_append::PendingAppendChunk {
+                            text: $chunk_text,
+                            style: $style,
+                            allow_auto_commit: $allow_auto_commit,
+                        };
+                        let base = pending_append::PendingAppendBase {
+                            preview: preview.clone(),
+                            suffix: suffix.clone(),
+                            raw_input: raw_input.clone(),
+                            raw_hiragana: raw_hiragana.clone(),
+                            fixed_prefix: fixed_prefix.clone(),
+                            corresponding_count,
+                            cursor_position,
+                            selection_index,
+                            candidates: candidates.clone(),
+                            live_conversion_snapshots: live_conversion_snapshots.clone(),
+                            live_conversion_history: live_conversion_history.clone(),
+                        };
+                        if self.try_enqueue_async_append(
+                            chunk,
+                            base,
+                            config_snapshot.clone(),
+                            temporary_latin,
+                            ipc_service.clone(),
+                        )? {
+                            async_append_dispatched = true;
+                            break;
+                        }
+                    }
+                }};
+            }
 
             macro_rules! render_local_text {
                 () => {{
@@ -8539,7 +8593,7 @@ impl TextServiceFactory {
                 failed_ledger_snapshot = Some(ipc_service.input_ledger_snapshot());
                 transition = deferred.transition.clone();
                 let action = &deferred.action;
-                if Self::action_needs_context_update(action) {
+                if Self::action_needs_context_update(action) && !Self::has_pending_append() {
                     IMEState::set_ipc_service(ipc_service.clone())?;
                     self.update_context(&preview)?;
                     ipc_service = IMEState::ipc_service()?.context("ipc_service is None")?;
@@ -8794,6 +8848,12 @@ impl TextServiceFactory {
                         current_clause_split_group_id = None;
                         current_clause_consumed_prefix_restore = None;
                         current_clause_remainder_origin = None;
+                        try_dispatch_async_append!(
+                            action_index,
+                            text.clone(),
+                            pending_append::PendingAppendStyle::Roman2Kana,
+                            true
+                        );
                         let appended_candidates =
                             ipc_service.append_text_with_context(text.clone(), &candidates)?;
                         let session_changed = ipc_service.take_server_reset_recovered()
@@ -8900,6 +8960,12 @@ impl TextServiceFactory {
                         current_clause_split_group_id = None;
                         current_clause_consumed_prefix_restore = None;
                         current_clause_remainder_origin = None;
+                        try_dispatch_async_append!(
+                            action_index,
+                            text.clone(),
+                            pending_append::PendingAppendStyle::Roman2Kana,
+                            true
+                        );
                         let appended_candidates =
                             ipc_service.append_text_with_context(text.clone(), &candidates)?;
                         let session_changed = ipc_service.take_server_reset_recovered()
@@ -9045,6 +9111,12 @@ impl TextServiceFactory {
                         current_clause_split_group_id = None;
                         current_clause_consumed_prefix_restore = None;
                         current_clause_remainder_origin = None;
+                        try_dispatch_async_append!(
+                            action_index,
+                            text.clone(),
+                            pending_append::PendingAppendStyle::Direct,
+                            false
+                        );
                         let appended_candidates = ipc_service
                             .append_text_direct_with_context(text.clone(), &candidates)?;
                         let session_changed = ipc_service.take_server_reset_recovered()
@@ -10709,17 +10781,19 @@ impl TextServiceFactory {
                 persist_local_state!();
             }
 
-            persist_local_state!();
-            self.borrow()?
-                .borrow_mut_composition()?
-                .deferred_actions
-                .clear();
+            if !async_append_dispatched {
+                persist_local_state!();
+                self.borrow()?
+                    .borrow_mut_composition()?
+                    .deferred_actions
+                    .clear();
 
-            if let Err(error) = IMEState::set_ipc_service(ipc_service) {
-                tracing::warn!(
-                    ?error,
-                    "Failed to persist updated IPC service into IMEState"
-                );
+                if let Err(error) = IMEState::set_ipc_service(ipc_service) {
+                    tracing::warn!(
+                        ?error,
+                        "Failed to persist updated IPC service into IMEState"
+                    );
+                }
             }
 
             Ok(())
@@ -10728,7 +10802,7 @@ impl TextServiceFactory {
         if result.is_ok() && start_jev && self.begin_jev_conversion().is_err() {
             tracing::debug!("Jev request unavailable; retain KKC candidates");
         }
-        if result.is_ok() && !start_jev {
+        if result.is_ok() && !start_jev && !async_append_dispatched {
             if let Ok(service) = self.borrow() {
                 if let Ok(mut state) = service.borrow_mut_composition() {
                     if state.state == CompositionState::None {
@@ -10812,6 +10886,7 @@ impl TextServiceFactory {
 mod tests;
 
 mod jev;
+mod pending_append;
 mod typo;
 
 #[cfg(test)]
