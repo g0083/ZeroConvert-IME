@@ -251,6 +251,7 @@ export const General = ({ page }: { page: "input" | "conversion" | "keys" | "adv
     const [shortcutValue, setShortcutValue] = useState({
         ctrlSpaceToggle: true, altBackquoteToggle: true, eisuToggle: false,
         toggleKeyBehavior: "latin_mode" as ToggleKeyBehavior,
+        initialImeOpen: false,
         reconversionKey: "win_slash" as ReconversionKey,
     });
     const [clipboardValue, setClipboardValue] = useState(DEFAULT_CLIPBOARD_CONFIG);
@@ -283,6 +284,7 @@ export const General = ({ page }: { page: "input" | "conversion" | "keys" | "adv
                 altBackquoteToggle: shortcuts.alt_backquote_toggle ?? true,
                 eisuToggle: shortcuts.eisu_toggle ?? false,
                 toggleKeyBehavior: normalizeToggleKeyBehavior(shortcuts.toggle_key_behavior),
+                initialImeOpen: shortcuts.initial_ime_open ?? false,
                 reconversionKey: normalizeReconversionKey(shortcuts.reconversion_key),
             });
             const clipboard = data.clipboard ?? {};
@@ -332,6 +334,7 @@ export const General = ({ page }: { page: "input" | "conversion" | "keys" | "adv
                 altBackquoteToggle: data.shortcuts.alt_backquote_toggle,
                 eisuToggle: data.shortcuts.eisu_toggle,
                 toggleKeyBehavior: normalizeToggleKeyBehavior(data.shortcuts.toggle_key_behavior),
+                initialImeOpen: data.shortcuts.initial_ime_open ?? false,
                 reconversionKey: normalizeReconversionKey(data.shortcuts.reconversion_key),
             });
         }
@@ -778,6 +781,9 @@ export const General = ({ page }: { page: "input" | "conversion" | "keys" | "adv
                             <SelectTrigger id="toggle-key-behavior" className="w-72"><SelectValue /></SelectTrigger>
                             <SelectContent>{TOGGLE_KEY_BEHAVIOR_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
                         </Select>
+                    </SettingsRow>
+                    <SettingsRow label="入力開始時は既定で IME をオンにする" description="オフ（既定）の場合は Windows 標準 IME と同様にオフ状態で開始します。オンにすると、アプリを開いた直後から日本語入力を始められます。" htmlFor="initial-ime-open">
+                        <Switch id="initial-ime-open" checked={shortcutValue.initialImeOpen} onCheckedChange={(value) => void updateShortcut("initial_ime_open", value)} />
                     </SettingsRow>
                     {([
                         ["ctrl_space_toggle", "ctrlSpaceToggle", "Ctrl + Space"],

@@ -7283,6 +7283,12 @@ impl TextServiceFactory {
         }
     }
 
+    pub(crate) fn default_initial_ime_open(&self) -> bool {
+        self.input_config_snapshot()
+            .map(|snapshot| snapshot.app_config().shortcuts.initial_ime_open)
+            .unwrap_or(false)
+    }
+
     pub(crate) fn toggle_key_closes_ime(&self) -> Result<bool> {
         let config_snapshot = self.input_config_snapshot()?;
         Ok(config_snapshot.app_config().shortcuts.toggle_key_behavior

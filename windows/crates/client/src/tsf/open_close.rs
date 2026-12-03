@@ -131,7 +131,10 @@ impl OpenClose {
 }
 
 // A focused legacy host can supply its own input state before the TIP is active.
-fn initial_open(manager: &ITfThreadMgr) -> bool {
+fn initial_open(manager: &ITfThreadMgr, default_open: bool) -> bool {
+    if default_open {
+        return true;
+    }
     unsafe {
         if manager.GetFocus().and_then(|doc| doc.GetTop()).is_ok() {
             return false;
@@ -180,7 +183,7 @@ impl TextServiceFactory {
                 .cast::<ITfCompartmentMgr>()?
                 .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?
         };
-        self.subscribe_open_close(slot, tid, initial_open(manager))?;
+        self.subscribe_open_close(slot, tid, initial_open(manager, self.default_initial_ime_open()))?;
         self.open_close.register(keys, tid);
         self.notify_mode_icon();
         Ok(())

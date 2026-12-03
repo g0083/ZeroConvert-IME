@@ -1398,6 +1398,7 @@ mod tests {
         assert!(default_config.alt_backquote_toggle);
         assert!(!default_config.eisu_toggle);
         assert_eq!(default_config.toggle_key_behavior, ToggleKeyBehavior::LatinMode);
+        assert!(!default_config.initial_ime_open);
         assert_eq!(default_config.reconversion_key, ReconversionKey::WinSlash);
 
         let deserialized: ShortcutConfig = serde_json::from_str("{}").unwrap();
@@ -1405,6 +1406,7 @@ mod tests {
         assert!(deserialized.alt_backquote_toggle);
         assert!(!deserialized.eisu_toggle);
         assert_eq!(deserialized.toggle_key_behavior, ToggleKeyBehavior::LatinMode);
+        assert!(!deserialized.initial_ime_open);
         assert_eq!(deserialized.reconversion_key, ReconversionKey::WinSlash);
     }
 
@@ -1878,6 +1880,8 @@ pub struct ShortcutConfig {
     #[serde(default)]
     pub toggle_key_behavior: ToggleKeyBehavior,
     #[serde(default)]
+    pub initial_ime_open: bool,
+    #[serde(default)]
     pub reconversion_key: ReconversionKey,
 }
 
@@ -2106,6 +2110,7 @@ impl Default for ShortcutConfig {
             alt_backquote_toggle: true,
             eisu_toggle: false,
             toggle_key_behavior: ToggleKeyBehavior::default(),
+            initial_ime_open: false,
             reconversion_key: ReconversionKey::default(),
         }
     }
