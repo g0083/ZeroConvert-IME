@@ -1133,6 +1133,34 @@ fn append_result_does_not_indicate_server_reset_for_romaji_rewrite() {
 }
 
 #[test]
+fn shrink_result_does_not_indicate_server_reset_when_entire_composition_was_shrunk() {
+    assert!(!TextServiceFactory::shrink_result_indicates_server_reset(
+        false,
+        "",
+        &Candidates::default(),
+    ));
+}
+
+#[test]
+fn shrink_result_indicates_server_reset_when_expected_remainder_is_empty() {
+    assert!(TextServiceFactory::shrink_result_indicates_server_reset(
+        false,
+        "go",
+        &Candidates::default(),
+    ));
+}
+
+#[test]
+fn shrink_result_indicates_server_reset_when_session_changed() {
+    let remaining = candidates(&["ご"], &[""], "ご", &[2]);
+    assert!(TextServiceFactory::shrink_result_indicates_server_reset(
+        true,
+        "",
+        &remaining,
+    ));
+}
+
+#[test]
 fn client_composition_state_is_empty_when_all_buffers_are_empty() {
     assert!(!TextServiceFactory::has_client_composition_state(
         "",
