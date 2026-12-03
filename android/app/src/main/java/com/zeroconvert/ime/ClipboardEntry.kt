@@ -2,9 +2,12 @@ package com.zeroconvert.ime
 
 import android.net.Uri
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+private val nextClipboardEntryId = AtomicLong(System.nanoTime())
 
 data class ClipboardEntry(
-    val id: Long = System.nanoTime(),
+    val id: Long = nextClipboardEntryId.incrementAndGet(),
     val text: String? = null,
     val imageUri: Uri? = null,
     val timestamp: Long = System.currentTimeMillis(),

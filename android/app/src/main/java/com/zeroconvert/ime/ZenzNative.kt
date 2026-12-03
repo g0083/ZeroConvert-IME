@@ -317,7 +317,13 @@ object ZenzNative {
                 // isInitialized が false のまま呼び返される側では、変換は辞書のみに制限される。
             } else {
                 val file = modelFile
-                val loaded = if (BuildConfig.WINDOWS_ENGINE) com.zeroconvert.ime.engine.WindowsEngine.initialize(context, file) else nativeInit(file.absolutePath, File(context.filesDir, "zenz_debug.log").absolutePath)
+                val loaded = try {
+                    if (BuildConfig.WINDOWS_ENGINE) com.zeroconvert.ime.engine.WindowsEngine.initialize(context, file)
+                    else nativeInit(file.absolutePath, File(context.filesDir, "zenz_debug.log").absolutePath)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to initialize conversion engine", e)
+                    false
+                }
                 if (loaded) {
                     converterPath = file.absolutePath
                     prefs.edit().putString("selected_model_path", file.absolutePath).putString("selected_model_name", currentModelName).apply()

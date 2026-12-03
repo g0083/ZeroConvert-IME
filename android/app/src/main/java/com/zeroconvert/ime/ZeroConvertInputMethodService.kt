@@ -47,6 +47,27 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 
+internal fun resolveClipMimeType(mimeTypes: List<String>, itemIndex: Int): String? = when {
+    itemIndex in mimeTypes.indices -> mimeTypes[itemIndex]
+    mimeTypes.size == 1 -> mimeTypes[0]
+    else -> null
+}
+
+private fun android.view.inputmethod.InputConnection.safeGetSelectedText(flags: Int = 0): CharSequence? =
+    try { getSelectedText(flags) } catch (_: RuntimeException) { null }
+
+private fun android.view.inputmethod.InputConnection.safeGetTextBeforeCursor(n: Int, flags: Int = 0): CharSequence? =
+    try { getTextBeforeCursor(n, flags) } catch (_: RuntimeException) { null }
+
+private fun android.view.inputmethod.InputConnection.safeGetExtractedText(
+    request: android.view.inputmethod.ExtractedTextRequest,
+    flags: Int = 0
+): android.view.inputmethod.ExtractedText? =
+    try { getExtractedText(request, flags) } catch (_: RuntimeException) { null }
+
+private fun android.view.inputmethod.InputConnection.safeSetSelection(start: Int, end: Int): Boolean =
+    try { setSelection(start, end) } catch (_: RuntimeException) { false }
+
 enum class TranslationStatus { IDLE, LOADING, TRANSLATING, READY, ERROR }
 
 data class TranslationUiState(
@@ -466,35 +487,41 @@ class ZeroConvertInputMethodService : InputMethodService(),
             target = target
         )
         selectionTranslationJob = serviceScope.launch(Dispatchers.IO) {
-            val completion = TranslationEngine.translate(
-                TranslationText.prompt(selected, target),
-                512,
-                15_000
-            )
-            val output = if (completion.finished && TranslationText.validOutput(completion.text)) {
-                completion.text.trim()
-            } else {
-                ""
-            }
-            withContext(Dispatchers.Main) {
-                if (!selectionTranslationSession.isCurrent(token)) return@withContext
-                if (connection !== currentInputConnection) return@withContext
-                if (connection.getSelectedText(0)?.toString() != selected) return@withContext
-                selectionTranslationState.value = if (output.isNotEmpty()) {
-                    SelectionTranslationState(
-                        status = TranslationStatus.READY,
-                        source = selected,
-                        output = output,
-                        target = target
-                    )
+            try {
+                val completion = TranslationEngine.translate(
+                    TranslationText.prompt(selected, target),
+                    512,
+                    15_000
+                )
+                val output = if (completion.finished && TranslationText.validOutput(completion.text)) {
+                    completion.text.trim()
                 } else {
-                    SelectionTranslationState(
-                        status = TranslationStatus.ERROR,
-                        source = selected,
-                        target = target,
-                        message = translationErrorMessage(completion.stopReason)
-                    )
+                    ""
                 }
+                withContext(Dispatchers.Main) {
+                    if (!selectionTranslationSession.isCurrent(token)) return@withContext
+                    if (connection !== currentInputConnection) return@withContext
+                    if (connection.safeGetSelectedText(0)?.toString() != selected) return@withContext
+                    selectionTranslationState.value = if (output.isNotEmpty()) {
+                        SelectionTranslationState(
+                            status = TranslationStatus.READY,
+                            source = selected,
+                            output = output,
+                            target = target
+                        )
+                    } else {
+                        SelectionTranslationState(
+                            status = TranslationStatus.ERROR,
+                            source = selected,
+                            target = target,
+                            message = translationErrorMessage(completion.stopReason)
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.w(TAG, "Selection translation failed", e)
             }
         }
     }
@@ -503,7 +530,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         val state = selectionTranslationState.value ?: return
         if (state.status != TranslationStatus.READY || state.output.isEmpty()) return
         val connection = currentInputConnection ?: return
-        if (connection.getSelectedText(0)?.toString() != state.source) {
+        if (connection.safeGetSelectedText(0)?.toString() != state.source) {
             selectionTranslationState.value = state.copy(
                 status = TranslationStatus.ERROR,
                 message = "選択範囲が変わりました"
@@ -512,7 +539,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         }
         connection.commitText(state.output, 1)
         cachedLeftContext = EditorContext.bounded(
-            connection.getTextBeforeCursor(MAX_LEFT_CONTEXT_LEN, 0)?.toString().orEmpty()
+            connection.safeGetTextBeforeCursor(MAX_LEFT_CONTEXT_LEN, 0)?.toString().orEmpty()
         )
         selectionTranslationState.value = null
         hasSelectionInEditor = false
@@ -535,7 +562,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
             InputPrivacy.isPasswordInput(it.inputType)
         } ?: false
         if (!isPassword) {
-            val selected = connection.getSelectedText(0)?.toString()
+            val selected = connection.safeGetSelectedText(0)?.toString()
             if (!selected.isNullOrEmpty()) {
                 val manager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 if (manager != null) {
@@ -724,7 +751,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                     if (connection !== currentInputConnection) return@withContext
                     val currentSource = if (sourceIsEnglish) englishComposing else composingText.convertTarget
                     if (currentSource != rawSource) return@withContext
-                    if (!connection.getSelectedText(0).isNullOrEmpty()) return@withContext
+                    if (!connection.safeGetSelectedText(0).isNullOrEmpty()) return@withContext
                     if (output.isEmpty()) {
                         translationState.value = translationState.value.copy(
                             source = source,
@@ -906,7 +933,10 @@ class ZeroConvertInputMethodService : InputMethodService(),
         }
         if (!explicit && (!assist.autoApply || !autoTypoCorrectionStrengthState.value.isEnabled || !composingText.isAtEndIndex ||
                 hasSelectionInEditor || corrections.isApplied || assist.sourceReading != composingText.convertTargetBeforeCursor)) return
-        when (SharedAssistPolicy.adoptionAction(assist, explicit, assist.autoApply, corrections.isApplied)) {
+        val adoptionAction = runCatching {
+            SharedAssistPolicy.adoptionAction(assist, explicit, assist.autoApply, corrections.isApplied)
+        }.onFailure { Log.w(TAG, "Assist adoption policy failed", it) }.getOrNull() ?: return
+        when (adoptionAction) {
             "replaceComposition" -> {
                 val suffix = composingText.convertTarget.drop(composingText.convertTargetCursorPosition)
                 val preview = if (isRealtimeInlineEnabled()) {
@@ -1011,37 +1041,46 @@ class ZeroConvertInputMethodService : InputMethodService(),
         val predictionId = candidate.enginePostCompositionId
         val allowLearning = LearningPolicy.canWrite
         postCompositionJob = serviceScope.launch(Dispatchers.IO) {
-            val result = com.zeroconvert.ime.engine.WindowsEngine.selectPostCompositionPrediction(
-                predictionId = predictionId,
-                context = contextBeforeSelection,
-                allowLearning = allowLearning,
-                postCompositionPrediction = postCompEnabled
-            )
-            withContext(Dispatchers.Main) {
-                if (generation != postCompositionGeneration ||
-                    connection !== currentInputConnection ||
-                    !composingText.isEmpty ||
-                    englishComposing.isNotEmpty() ||
-                    isConfirming ||
-                    isTranslationMode() ||
-                    isSensitiveInput() ||
-                    !isPostCompositionPredictionEnabled()
-                ) {
-                    return@withContext
+            try {
+                val result = com.zeroconvert.ime.engine.WindowsEngine.selectPostCompositionPrediction(
+                    predictionId = predictionId,
+                    context = contextBeforeSelection,
+                    allowLearning = allowLearning,
+                    postCompositionPrediction = postCompEnabled
+                )
+                withContext(Dispatchers.Main) {
+                    if (generation != postCompositionGeneration ||
+                        connection !== currentInputConnection ||
+                        !composingText.isEmpty ||
+                        englishComposing.isNotEmpty() ||
+                        isConfirming ||
+                        isTranslationMode() ||
+                        isSensitiveInput() ||
+                        !isPostCompositionPredictionEnabled()
+                    ) {
+                        return@withContext
+                    }
+                    if (!result.accepted || result.terminal || result.predictions.isEmpty()) {
+                        clearPostCompositionDisplay()
+                        return@withContext
+                    }
+                    val afterCommit = readEditorLeftContext(connection, ComposingEditorState.PreviewCursor("", 0))
+                    val tailCheck = result.leftSurface.takeLast(minOf(result.leftSurface.length, MAX_LEFT_CONTEXT_LEN))
+                    if (afterCommit != null && tailCheck.isNotEmpty() && !afterCommit.endsWith(tailCheck)) {
+                        clearPostCompositionDisplay()
+                        return@withContext
+                    }
+                    postCompositionExpectedSurface = result.leftSurface.ifEmpty { nextExpected }
+                    candidatesList.clear()
+                    candidatesList.addAll(result.predictions)
                 }
-                if (!result.accepted || result.terminal || result.predictions.isEmpty()) {
-                    clearPostCompositionDisplay()
-                    return@withContext
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.w(TAG, "Post-composition selection failed", e)
+                withContext(Dispatchers.Main) {
+                    if (generation == postCompositionGeneration) clearPostCompositionDisplay()
                 }
-                val afterCommit = readEditorLeftContext(connection, ComposingEditorState.PreviewCursor("", 0))
-                val tailCheck = result.leftSurface.takeLast(minOf(result.leftSurface.length, MAX_LEFT_CONTEXT_LEN))
-                if (afterCommit != null && tailCheck.isNotEmpty() && !afterCommit.endsWith(tailCheck)) {
-                    clearPostCompositionDisplay()
-                    return@withContext
-                }
-                postCompositionExpectedSurface = result.leftSurface.ifEmpty { nextExpected }
-                candidatesList.clear()
-                candidatesList.addAll(result.predictions)
             }
         }
     }
@@ -1060,37 +1099,49 @@ class ZeroConvertInputMethodService : InputMethodService(),
         if (EnglishWordDictionary.parseEnglishCandidateId(id) != null) {
             val activePrefix = englishComposing
             serviceScope.launch(Dispatchers.IO) {
-                val forgot = EnglishWordDictionary.forgetWord(candidate.text, candidate.reading)
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(
-                        context,
-                        if (forgot) "学習を削除しました" else "この候補の学習は削除できませんでした",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    if (forgot && englishComposing == activePrefix && activePrefix.isNotEmpty()) {
-                        candidatesList.removeAll { it.itemKey == candidate.itemKey }
-                        triggerEnglishSuggestions(activePrefix)
+                try {
+                    val forgot = EnglishWordDictionary.forgetWord(candidate.text, candidate.reading)
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(
+                            context,
+                            if (forgot) "学習を削除しました" else "この候補の学習は削除できませんでした",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        if (forgot && englishComposing == activePrefix && activePrefix.isNotEmpty()) {
+                            candidatesList.removeAll { it.itemKey == candidate.itemKey }
+                            triggerEnglishSuggestions(activePrefix)
+                        }
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to forget English candidate learning", e)
                 }
             }
             return
         }
         val reading = composingText.convertTargetBeforeCursor
         serviceScope.launch(Dispatchers.IO) {
-            val forgot = com.zeroconvert.ime.engine.WindowsEngine.forgetCandidate(id)
-            if (candidate.assist?.type == com.zeroconvert.ime.assist.AiAssistType.TYPO_CORRECTION) {
-                com.zeroconvert.ime.assist.TypoLearning.forget(context, candidate.reading, candidate.text)
-            }
-            withContext(Dispatchers.Main) {
-                Toast.makeText(
-                    context,
-                    if (forgot) "学習を削除しました" else "この候補の学習は削除できませんでした",
-                    Toast.LENGTH_SHORT
-                ).show()
-                if (forgot && reading.isNotEmpty()) {
-                    candidatesList.removeAll { it.itemKey == candidate.itemKey }
-                    triggerDebouncedConversion(reading)
+            try {
+                val forgot = com.zeroconvert.ime.engine.WindowsEngine.forgetCandidate(id)
+                if (candidate.assist?.type == com.zeroconvert.ime.assist.AiAssistType.TYPO_CORRECTION) {
+                    com.zeroconvert.ime.assist.TypoLearning.forget(context, candidate.reading, candidate.text)
                 }
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        context,
+                        if (forgot) "学習を削除しました" else "この候補の学習は削除できませんでした",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    if (forgot && reading.isNotEmpty()) {
+                        candidatesList.removeAll { it.itemKey == candidate.itemKey }
+                        triggerDebouncedConversion(reading)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to forget candidate learning", e)
             }
         }
     }
@@ -1836,7 +1887,10 @@ class ZeroConvertInputMethodService : InputMethodService(),
         }
     }
 
-    private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val serviceExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e(TAG, "Uncaught exception in IME service coroutine", throwable)
+    }
+    private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob() + serviceExceptionHandler)
     private data class PendingLearning(val reading: String, val surface: String, val english: Boolean,
                                       val selection: ConversionCommitLearning? = null,
                                       val historyRevision: Long = KanaKanjiConverter.learningHistoryRevision,
@@ -1987,10 +2041,10 @@ class ZeroConvertInputMethodService : InputMethodService(),
                     hintMaxChars = MAX_LEFT_CONTEXT_LEN * 2 + text.length
                     hintMaxLines = 1
                 }
-                val extracted = connection.getExtractedText(request, 0) ?: return null
+                val extracted = connection.safeGetExtractedText(request, 0) ?: return null
                 return ComposingEditorState.absoluteSelectionEnd(extracted.startOffset, extracted.selectionStart, extracted.selectionEnd)
             }
-            override fun select(position: Int) = connection.setSelection(position, position)
+            override fun select(position: Int) = connection.safeSetSelection(position, position)
             override fun endBatch() { connection.endBatchEdit() }
         }, text, safeCursor)
         if (!written) {
@@ -2022,10 +2076,10 @@ class ZeroConvertInputMethodService : InputMethodService(),
                     hintMaxChars = MAX_LEFT_CONTEXT_LEN * 2 + text.length
                     hintMaxLines = 1
                 }
-                val extracted = connection.getExtractedText(request, 0) ?: return null
+                val extracted = connection.safeGetExtractedText(request, 0) ?: return null
                 return ComposingEditorState.absoluteSelectionEnd(extracted.startOffset, extracted.selectionStart, extracted.selectionEnd)
             }
-            override fun select(position: Int) = connection.setSelection(position, position)
+            override fun select(position: Int) = connection.safeSetSelection(position, position)
             override fun endBatch() { connection.endBatchEdit() }
         }, text, position)
     }
@@ -2110,40 +2164,49 @@ class ZeroConvertInputMethodService : InputMethodService(),
         postCompositionInputConnection = connection
         val postCompEnabled = isPostCompositionPredictionEnabled()
         postCompositionJob = serviceScope.launch(Dispatchers.IO) {
-            val result = com.zeroconvert.ime.engine.WindowsEngine.postCompositionPredictions(
-                candidateId = candidateId,
-                committedText = committedText,
-                committedReading = committedReading,
-                context = context,
-                postCompositionPrediction = postCompEnabled
-            )
-            withContext(Dispatchers.Main) {
-                if (generation != postCompositionGeneration ||
-                    connection !== currentInputConnection ||
-                    !composingText.isEmpty ||
-                    englishComposing.isNotEmpty() ||
-                    isConfirming ||
-                    isTranslationMode() ||
-                    isSensitiveInput() ||
-                    !isPostCompositionPredictionEnabled()
-                ) {
-                    return@withContext
+            try {
+                val result = com.zeroconvert.ime.engine.WindowsEngine.postCompositionPredictions(
+                    candidateId = candidateId,
+                    committedText = committedText,
+                    committedReading = committedReading,
+                    context = context,
+                    postCompositionPrediction = postCompEnabled
+                )
+                withContext(Dispatchers.Main) {
+                    if (generation != postCompositionGeneration ||
+                        connection !== currentInputConnection ||
+                        !composingText.isEmpty ||
+                        englishComposing.isNotEmpty() ||
+                        isConfirming ||
+                        isTranslationMode() ||
+                        isSensitiveInput() ||
+                        !isPostCompositionPredictionEnabled()
+                    ) {
+                        return@withContext
+                    }
+                    if (result.predictions.isEmpty()) {
+                        postCompositionExpectedSurface = ""
+                        postCompositionInputConnection = null
+                        return@withContext
+                    }
+                    val expectedSurface = result.leftSurface.ifEmpty { committedText }
+                    val beforeCursor = readEditorLeftContext(connection, ComposingEditorState.PreviewCursor("", 0))
+                    val tailCheck = expectedSurface.takeLast(minOf(expectedSurface.length, MAX_LEFT_CONTEXT_LEN))
+                    if (beforeCursor != null && tailCheck.isNotEmpty() && !beforeCursor.endsWith(tailCheck)) {
+                        clearPostCompositionDisplay()
+                        return@withContext
+                    }
+                    postCompositionExpectedSurface = expectedSurface
+                    candidatesList.clear()
+                    candidatesList.addAll(result.predictions)
                 }
-                if (result.predictions.isEmpty()) {
-                    postCompositionExpectedSurface = ""
-                    postCompositionInputConnection = null
-                    return@withContext
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.w(TAG, "Post-composition prediction failed", e)
+                withContext(Dispatchers.Main) {
+                    if (generation == postCompositionGeneration) clearPostCompositionDisplay()
                 }
-                val expectedSurface = result.leftSurface.ifEmpty { committedText }
-                val beforeCursor = readEditorLeftContext(connection, ComposingEditorState.PreviewCursor("", 0))
-                val tailCheck = expectedSurface.takeLast(minOf(expectedSurface.length, MAX_LEFT_CONTEXT_LEN))
-                if (beforeCursor != null && tailCheck.isNotEmpty() && !beforeCursor.endsWith(tailCheck)) {
-                    clearPostCompositionDisplay()
-                    return@withContext
-                }
-                postCompositionExpectedSurface = expectedSurface
-                candidatesList.clear()
-                candidatesList.addAll(result.predictions)
             }
         }
     }
@@ -2203,8 +2266,14 @@ class ZeroConvertInputMethodService : InputMethodService(),
         val revision = KanaKanjiConverter.learningHistoryRevision
         val canRecord = { mayWriteLearning(generation) && revision == KanaKanjiConverter.learningHistoryRevision }
         serviceScope.launch(Dispatchers.IO) {
-            ConversionCommitLearning.recordCorrections(accepted, canRecord) { typo, surface ->
-                com.zeroconvert.ime.assist.TypoLearning.record(applicationContext, typo, surface, canRecord)
+            try {
+                ConversionCommitLearning.recordCorrections(accepted, canRecord) { typo, surface ->
+                    com.zeroconvert.ime.assist.TypoLearning.record(applicationContext, typo, surface, canRecord)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to record typo corrections", e)
             }
         }
     }
@@ -2252,7 +2321,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                 offset
             }
             else -> {
-                val range = currentInputConnection?.getExtractedText(
+                val range = currentInputConnection?.safeGetExtractedText(
                     android.view.inputmethod.ExtractedTextRequest().apply {
                         hintMaxChars = MAX_LEFT_CONTEXT_LEN * 2 + preview.length
                         hintMaxLines = 1
@@ -2313,7 +2382,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                 offset
             }
             else -> {
-                val range = currentInputConnection?.getExtractedText(
+                val range = currentInputConnection?.safeGetExtractedText(
                     android.view.inputmethod.ExtractedTextRequest().apply {
                         hintMaxChars = MAX_LEFT_CONTEXT_LEN * 2 + preview.length
                         hintMaxLines = 1
@@ -2428,7 +2497,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         val selected = newSelStart != newSelEnd
         val pendingSelectionTranslation = selectionTranslationState.value
         if (pendingSelectionTranslation != null) {
-            val selectedNow = if (selected) currentInputConnection?.getSelectedText(0)?.toString() else null
+            val selectedNow = if (selected) currentInputConnection?.safeGetSelectedText(0)?.toString() else null
             if (selectedNow != pendingSelectionTranslation.source) dismissSelectionTranslation()
         }
         composingEditor.observeRange(candidatesStart, candidatesEnd)
@@ -2525,33 +2594,42 @@ class ZeroConvertInputMethodService : InputMethodService(),
             val itemCount = clip.itemCount
             if (itemCount <= 0) return@OnPrimaryClipChangedListener
             serviceScope.launch(Dispatchers.IO) {
-                val clipTimestamp = System.currentTimeMillis()
-                val newEntries = mutableListOf<ClipboardEntry>()
-                for (i in 0 until itemCount) {
-                    val item = clip.getItemAt(i) ?: continue
-                    val uri = item.uri
-                    val clipMime = clip.description?.getMimeType(i)
-                    val resolvedMime = clipMime ?: uri?.let {
-                        try { contentResolver.getType(it) } catch (_: Exception) { null }
-                    }
-                    val isImage = resolvedMime?.startsWith("image/") == true
-                    if (isImage && uri != null) {
-                        val cached = cacheClipboardImage(uri)
-                        newEntries += ClipboardEntry(imageUri = cached ?: uri, timestamp = clipTimestamp)
-                    } else {
-                        val text = try {
-                            item.coerceToText(this@ZeroConvertInputMethodService).toString()
-                        } catch (_: Exception) {
-                            ""
+                try {
+                    val clipTimestamp = System.currentTimeMillis()
+                    val mimeTypes = clip.description?.let { desc ->
+                        List(desc.mimeTypeCount) { idx -> desc.getMimeType(idx) }
+                    }.orEmpty()
+                    val newEntries = mutableListOf<ClipboardEntry>()
+                    for (i in 0 until itemCount) {
+                        val item = clip.getItemAt(i) ?: continue
+                        val uri = item.uri
+                        val clipMime = resolveClipMimeType(mimeTypes, i)
+                        val resolvedMime = clipMime ?: uri?.let {
+                            try { contentResolver.getType(it) } catch (_: Exception) { null }
                         }
-                        if (text.isNotBlank()) {
-                            newEntries += ClipboardHistoryPolicy.buildTextEntries(text, now = clipTimestamp)
+                        val isImage = resolvedMime?.startsWith("image/") == true
+                        if (isImage && uri != null) {
+                            val cached = cacheClipboardImage(uri)
+                            newEntries += ClipboardEntry(imageUri = cached ?: uri, timestamp = clipTimestamp)
+                        } else {
+                            val text = try {
+                                item.coerceToText(this@ZeroConvertInputMethodService).toString()
+                            } catch (_: Exception) {
+                                ""
+                            }
+                            if (text.isNotBlank()) {
+                                newEntries += ClipboardHistoryPolicy.buildTextEntries(text, now = clipTimestamp)
+                            }
                         }
                     }
-                }
-                if (newEntries.isEmpty()) return@launch
-                withContext(Dispatchers.Main) {
-                    if (generation == clipboardPrivacyGeneration) appendClipboardEntries(newEntries)
+                    if (newEntries.isEmpty()) return@launch
+                    withContext(Dispatchers.Main) {
+                        if (generation == clipboardPrivacyGeneration) appendClipboardEntries(newEntries)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    Log.w(TAG, "Clipboard capture failed", e)
                 }
             }
         }
@@ -2564,10 +2642,16 @@ class ZeroConvertInputMethodService : InputMethodService(),
 
         // Init ZeroCon AI Native model and dictionaries asynchronously
         serviceScope.launch(Dispatchers.IO) {
-            Log.i(TAG, "Initializing ZenzNative & dictionaries in background...")
-            KanaKanjiConverter.ensureInitialized(applicationContext)
-            val success = ZenzNative.init(applicationContext)
-            Log.i(TAG, "Initialization result: $success")
+            try {
+                Log.i(TAG, "Initializing ZenzNative & dictionaries in background...")
+                KanaKanjiConverter.ensureInitialized(applicationContext)
+                val success = ZenzNative.init(applicationContext)
+                Log.i(TAG, "Initialization result: $success")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.e(TAG, "Background engine initialization failed", e)
+            }
         }
     }
 
@@ -2734,7 +2818,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         // Capture real confirmed left context ONLY at the start of input session
         if (composingText.isEmpty) {
             val ic = currentInputConnection
-            cachedLeftContext = EditorContext.bounded(ic?.getTextBeforeCursor(MAX_LEFT_CONTEXT_LEN * 2, 0)?.toString().orEmpty())
+            cachedLeftContext = EditorContext.bounded(ic?.safeGetTextBeforeCursor(MAX_LEFT_CONTEXT_LEN * 2, 0)?.toString().orEmpty())
             leftContextConnection = ic
             inferenceHistory.clear()
             lastAutoCommitRewind = null
@@ -2814,7 +2898,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         // Capture real confirmed left context ONLY at the start of input session
         if (composingText.isEmpty) {
             val ic = currentInputConnection
-            cachedLeftContext = EditorContext.bounded(ic?.getTextBeforeCursor(MAX_LEFT_CONTEXT_LEN * 2, 0)?.toString().orEmpty())
+            cachedLeftContext = EditorContext.bounded(ic?.safeGetTextBeforeCursor(MAX_LEFT_CONTEXT_LEN * 2, 0)?.toString().orEmpty())
             leftContextConnection = ic
             inferenceHistory.clear()
             lastAutoCommitRewind = null
@@ -3195,6 +3279,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                         val autoStrengthSnapshot = autoTypoCorrectionStrengthState.value.storageValue
                         val autoEnabledSnapshot = autoTypoCorrectionStrengthState.value.isEnabled
                         aiAssistJob = serviceScope.launch(Dispatchers.IO) {
+                            try {
                             com.zeroconvert.ime.assist.TypoLearning.ensureLoaded(applicationContext)
                             com.zeroconvert.ime.assist.AiAssistManager.streamAiAssist(
                                 reading = surface,
@@ -3245,6 +3330,11 @@ class ZeroConvertInputMethodService : InputMethodService(),
                                         }
                                     }
                                 }
+                            }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (e: Exception) {
+                                Log.w(TAG, "AI assist stream failed", e)
                             }
                         }
                     }
@@ -3643,7 +3733,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                 if (session.anchorEnd >= 0) {
                     val start = (session.anchorEnd - deleteLen).coerceAtLeast(0)
                     selfIssuedCursorMoveAt = System.currentTimeMillis()
-                    ic.setSelection(start, session.anchorEnd)
+                    ic.safeSetSelection(start, session.anchorEnd)
                 }
                 if (deleteLen > 0 || steps == 0) {
                     vibrateOnKeyPress()
@@ -3690,7 +3780,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                 try {
                     val deleted = if (session.anchorEnd >= 0) {
                         val start = (session.anchorEnd - deleteLen).coerceAtLeast(0)
-                        ic.setSelection(start, session.anchorEnd)
+                        ic.safeSetSelection(start, session.anchorEnd)
                         ic.commitText("", 1)
                     } else {
                         ic.deleteSurroundingText(deleteLen, 0)
@@ -3727,7 +3817,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
             else -> {
                 if (session.anchorEnd >= 0) {
                     selfIssuedCursorMoveAt = System.currentTimeMillis()
-                    ic.setSelection(session.anchorEnd, session.anchorEnd)
+                    ic.safeSetSelection(session.anchorEnd, session.anchorEnd)
                 }
             }
         }
@@ -3782,7 +3872,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
 
         // 1. If text is selected in the editor, delete the selection immediately
         val ic = currentInputConnection
-        val selected = if (hasSelectionInEditor || composingText.isEmpty) ic?.getSelectedText(0) else null
+        val selected = if (hasSelectionInEditor || composingText.isEmpty) ic?.safeGetSelectedText(0) else null
         if (!selected.isNullOrEmpty() || hasSelectionInEditor) {
             canRewindOnNextBackspace = false
             lastAutoCommitRewind = null
@@ -3791,7 +3881,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
             hasSelectionInEditor = false
             if (ic == null) return false
             val committed = ic.commitText("", 1)
-            val stillSelected = ic.getSelectedText(0)
+            val stillSelected = ic.safeGetSelectedText(0)
             if (!stillSelected.isNullOrEmpty()) {
                 sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_DEL)
             } else if (committed && selectedText.isNotEmpty() && selectedText.length <= 200 && !isSensitiveInput()) {
@@ -4030,7 +4120,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
     fun reconvertSelection() {
         if (isTranslationMode() || !canReconvertSelection() || isConfirming) return
         val connection = currentInputConnection ?: return
-        val selected = connection.getSelectedText(0)?.toString() ?: return
+        val selected = connection.safeGetSelectedText(0)?.toString() ?: return
         cancelPendingInference(edited = false)
         pendingConversionContinuation = null
         val ticket = requestGate.capture(requestKey())
@@ -4042,7 +4132,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                 ensureActive()
                 withContext(Dispatchers.Main) {
                     if (connection !== currentInputConnection || !requestGate.isCurrent(ticket, requestKey()) ||
-                        isSensitiveInput() || connection.getSelectedText(0)?.toString() != selected) return@withContext
+                        isSensitiveInput() || connection.safeGetSelectedText(0)?.toString() != selected) return@withContext
                     if (plan == null) {
                         Toast.makeText(applicationContext, "選択した文字の読みを復元できませんでした", Toast.LENGTH_SHORT).show()
                         return@withContext
@@ -4503,19 +4593,25 @@ class ZeroConvertInputMethodService : InputMethodService(),
             emptyList()
         }
         serviceScope.launch(Dispatchers.Default) {
-            delay(30)
-            if (englishComposing != prefix) return@launch
-            val cands = if (touchBiasesSnapshot.isNotEmpty()) {
-                EnglishWordDictionary.suggestWithTouchBias(applicationContext, prefix, touchBiasesSnapshot, 8)
-            } else {
-                EnglishWordDictionary.suggest(applicationContext, prefix, 8)
-            }
-            withContext(Dispatchers.Main) {
-                if (englishComposing == prefix && !isSensitiveInput() && requestGate.isGenerationCurrent(ticket)) {
-                    candidatesList.clear()
-                    candidatesList.addAll(cands)
-                    predictedCandidate.value = cands.firstOrNull()?.text ?: ""
+            try {
+                delay(30)
+                if (englishComposing != prefix) return@launch
+                val cands = if (touchBiasesSnapshot.isNotEmpty()) {
+                    EnglishWordDictionary.suggestWithTouchBias(applicationContext, prefix, touchBiasesSnapshot, 8)
+                } else {
+                    EnglishWordDictionary.suggest(applicationContext, prefix, 8)
                 }
+                withContext(Dispatchers.Main) {
+                    if (englishComposing == prefix && !isSensitiveInput() && requestGate.isGenerationCurrent(ticket)) {
+                        candidatesList.clear()
+                        candidatesList.addAll(cands)
+                        predictedCandidate.value = cands.firstOrNull()?.text ?: ""
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.w(TAG, "English suggestion lookup failed", e)
             }
         }
     }
