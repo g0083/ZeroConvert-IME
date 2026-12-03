@@ -1,10 +1,10 @@
 //! Asset names and locations shared by launcher and settings. No downloads here.
 use std::path::{Path, PathBuf};
 
-pub const NANO_IQ4: &str = "zerocon-nano-v4.2b-iq4nl-emb8.gguf";
-pub const NANO_Q8: &str = "zerocon-nano-v4.2b-q8_0.gguf";
-pub const STANDARD_IQ4: &str = "zerocon-standard-v4.2b-iq4nl-emb8.gguf";
-pub const STANDARD_Q8: &str = "zerocon-standard-v4.2b-q8_0.gguf";
+pub const NANO_IQ4: &str = "zerocon-nano-v4.5-iq4nl-emb8.gguf";
+pub const NANO_Q8: &str = "zerocon-nano-v4.5-q8_0.gguf";
+pub const STANDARD_IQ4: &str = "zerocon-standard-v4.5-iq4nl-emb8.gguf";
+pub const STANDARD_Q8: &str = "zerocon-standard-v4.5-q8_0.gguf";
 pub const TRANSLATION_0_8B: &str = "plamo-3-translate-0.8b-Q4_K_M.gguf";
 pub const TRANSLATION_2B: &str = "plamo-3-translate-2b-Q4_K_M.gguf";
 pub const TRANSLATION: &str = TRANSLATION_0_8B;
@@ -19,22 +19,22 @@ pub const TRANSLATION_0_8B_URL: &str = "https://huggingface.co/pfnet/plamo-3-tra
 pub const TRANSLATION_2B_URL: &str = "https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF/resolve/4f672106b847200bfdc0f6af6c321cd94eba1aed/plamo-3-translate-2b-Q4_K_M.gguf";
 
 pub const NANO_IQ4_SHA256: &str =
-    "ec8d8021a6a424da2103a2c89522e0af532c5d2b1477186c7e53a5726559a154";
-pub const NANO_Q8_SHA256: &str = "10060a25f24fa8b07b20e0e0b8752595639f6e1b5f3a3112ecc3c59b878c2244";
+    "b52ea227106340c6b6d2ec432462de09958e926a903c3235c1ed218b5f987271";
+pub const NANO_Q8_SHA256: &str = "78317b7b75a7e992adaf49906f6341e641693bdea51a4545075b41a5cfcde53c";
 pub const STANDARD_IQ4_SHA256: &str =
-    "a3a113a8c32d28b1e9dc6d9470e9bc1b2aa490b7ff5431629ba8b97cf3099696";
+    "9b7157115ca78007026ff305df9b1ede528c76fa32de364282b3398568453e18";
 pub const STANDARD_Q8_SHA256: &str =
-    "6db45bd1b46802a61fc8cbb9df8a00d35de50d709bbb36dc5ed73de63f8c7c55";
+    "738d1843124008fce2d9fcc0a10abc9f40f1e44c6115a9129f6e84376e25ba76";
 
-pub const NANO_IQ4_BYTES: u64 = 16_338_176;
+pub const NANO_IQ4_BYTES: u64 = 16_338_080;
 pub const NANO_Q8_BYTES: u64 = 25_774_944;
-pub const STANDARD_IQ4_BYTES: u64 = 56_503_200;
+pub const STANDARD_IQ4_BYTES: u64 = 56_503_104;
 pub const STANDARD_Q8_BYTES: u64 = 98_970_080;
 
 /// 変換モデルは配布物に同梱せず、GitHubリリースの固定アセットから取得する。
 /// タグは `windows/deployment/model-catalog.json` の `releaseTag` と合わせる。
 pub const MODEL_RELEASE_REPOSITORY: &str = "g0083/ZeroConvert-IME";
-pub const MODEL_RELEASE_TAG: &str = "models-v4.2b";
+pub const MODEL_RELEASE_TAG: &str = "models-v4.5";
 
 pub fn model_download_url(id: &str) -> Option<String> {
     let filename = model_filename(id)?;
@@ -45,20 +45,20 @@ pub fn model_download_url(id: &str) -> Option<String> {
 
 pub fn model_sha256(id: &str) -> Option<&'static str> {
     match canonical_model_id(id)? {
-        "nano_v4_2b_iq4_emb8" => Some(NANO_IQ4_SHA256),
-        "nano_v4_2b_q8" => Some(NANO_Q8_SHA256),
-        "standard_v4_2b_iq4_emb8" => Some(STANDARD_IQ4_SHA256),
-        "standard_v4_2b_q8" => Some(STANDARD_Q8_SHA256),
+        "nano_v4_5_iq4_emb8" => Some(NANO_IQ4_SHA256),
+        "nano_v4_5_q8" => Some(NANO_Q8_SHA256),
+        "standard_v4_5_iq4_emb8" => Some(STANDARD_IQ4_SHA256),
+        "standard_v4_5_q8" => Some(STANDARD_Q8_SHA256),
         _ => None,
     }
 }
 
 pub fn model_size_bytes(id: &str) -> Option<u64> {
     match canonical_model_id(id)? {
-        "nano_v4_2b_iq4_emb8" => Some(NANO_IQ4_BYTES),
-        "nano_v4_2b_q8" => Some(NANO_Q8_BYTES),
-        "standard_v4_2b_iq4_emb8" => Some(STANDARD_IQ4_BYTES),
-        "standard_v4_2b_q8" => Some(STANDARD_Q8_BYTES),
+        "nano_v4_5_iq4_emb8" => Some(NANO_IQ4_BYTES),
+        "nano_v4_5_q8" => Some(NANO_Q8_BYTES),
+        "standard_v4_5_iq4_emb8" => Some(STANDARD_IQ4_BYTES),
+        "standard_v4_5_q8" => Some(STANDARD_Q8_BYTES),
         _ => None,
     }
 }
@@ -219,35 +219,38 @@ pub fn default_translation_model() -> &'static str {
 }
 
 pub fn default_model() -> String {
-    "standard_v4_2b_iq4_emb8".into()
+    "standard_v4_5_iq4_emb8".into()
 }
 
 pub fn canonical_model_id(id: &str) -> Option<&'static str> {
     match id {
-        "nano_v4_2b_iq4_emb8"
+        "nano_v4_5_iq4_emb8"
+        | "nano_v4_2b_iq4_emb8"
         | "nano_v4_2_iq4_emb8"
         | "nano_v4_1_iq4_emb8"
         | "nano_v4_iq4_emb8"
         | "nano"
-        | "nano_q4km" => Some("nano_v4_2b_iq4_emb8"),
-        "nano_v4_2b_q8" | "nano_v4_2_q8" | "nano_v4_1_q8" | "nano_v4_q8" | "standard"
-        | "standard_q4km" => Some("nano_v4_2b_q8"),
-        "standard_v4_2b_iq4_emb8"
+        | "nano_q4km" => Some("nano_v4_5_iq4_emb8"),
+        "nano_v4_5_q8" | "nano_v4_2b_q8" | "nano_v4_2_q8" | "nano_v4_1_q8" | "nano_v4_q8"
+        | "standard" | "standard_q4km" => Some("nano_v4_5_q8"),
+        "standard_v4_5_iq4_emb8"
+        | "standard_v4_2b_iq4_emb8"
         | "standard_v4_2_iq4_emb8"
         | "standard_v4_1_iq4_emb8"
-        | "standard_v4_iq4_emb8" => Some("standard_v4_2b_iq4_emb8"),
-        "standard_v4_2b_q8" | "standard_v4_2_q8" | "standard_v4_1_q8" | "standard_v4_q8"
-        | "standard_v4_2b" | "standard_v4_2" | "standard_v4_1" => Some("standard_v4_2b_q8"),
+        | "standard_v4_iq4_emb8" => Some("standard_v4_5_iq4_emb8"),
+        "standard_v4_5_q8" | "standard_v4_2b_q8" | "standard_v4_2_q8" | "standard_v4_1_q8"
+        | "standard_v4_q8" | "standard_v4_5" | "standard_v4_2b" | "standard_v4_2"
+        | "standard_v4_1" => Some("standard_v4_5_q8"),
         _ => None,
     }
 }
 
 pub fn model_filename(id: &str) -> Option<&'static str> {
     match canonical_model_id(id) {
-        Some("nano_v4_2b_iq4_emb8") => Some(NANO_IQ4),
-        Some("nano_v4_2b_q8") => Some(NANO_Q8),
-        Some("standard_v4_2b_iq4_emb8") => Some(STANDARD_IQ4),
-        Some("standard_v4_2b_q8") => Some(STANDARD_Q8),
+        Some("nano_v4_5_iq4_emb8") => Some(NANO_IQ4),
+        Some("nano_v4_5_q8") => Some(NANO_Q8),
+        Some("standard_v4_5_iq4_emb8") => Some(STANDARD_IQ4),
+        Some("standard_v4_5_q8") => Some(STANDARD_Q8),
         _ => None,
     }
 }
@@ -312,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn roles_include_standard_v4_2b_and_pinned_download_metadata() {
+    fn roles_include_standard_v4_5_and_pinned_download_metadata() {
         assert_eq!(model_filename("standard_v4_1_iq4_emb8"), Some(STANDARD_IQ4));
         assert_eq!(model_filename("standard_v4_1_q8"), Some(STANDARD_Q8));
         assert_eq!(model_filename("standard_v4_2_iq4_emb8"), Some(STANDARD_IQ4));
@@ -322,15 +325,18 @@ mod tests {
             Some(STANDARD_IQ4)
         );
         assert_eq!(model_filename("standard_v4_2b_q8"), Some(STANDARD_Q8));
+        assert_eq!(model_filename("standard_v4_5_iq4_emb8"), Some(STANDARD_IQ4));
+        assert_eq!(model_filename("standard_v4_5_q8"), Some(STANDARD_Q8));
         assert_ne!(NANO_IQ4, STANDARD_IQ4);
+        assert_eq!(model_sha256("nano_v4_5_iq4_emb8"), Some(NANO_IQ4_SHA256));
         assert_eq!(model_sha256("nano_v4_2b_iq4_emb8"), Some(NANO_IQ4_SHA256));
-        assert_eq!(model_sha256("standard_v4_2b_q8"), Some(STANDARD_Q8_SHA256));
+        assert_eq!(model_sha256("standard_v4_5_q8"), Some(STANDARD_Q8_SHA256));
         assert_eq!(
-            model_size_bytes("standard_v4_2b_q8"),
+            model_size_bytes("standard_v4_5_q8"),
             Some(STANDARD_Q8_BYTES)
         );
-        let url = model_download_url("nano_v4_2b_iq4_emb8").unwrap();
-        assert!(url.ends_with("/zerocon-nano-v4.2b-iq4nl-emb8.gguf"));
+        let url = model_download_url("nano_v4_5_iq4_emb8").unwrap();
+        assert!(url.ends_with("/zerocon-nano-v4.5-iq4nl-emb8.gguf"));
         assert!(url.starts_with(&format!(
             "https://github.com/{MODEL_RELEASE_REPOSITORY}/releases/download/{MODEL_RELEASE_TAG}/"
         )));
@@ -362,7 +368,7 @@ mod tests {
         );
         std::fs::remove_file(root.join("models").join(NANO_IQ4)).unwrap();
         assert_eq!(
-            converter_model(&root, "standard_v4_2b_iq4_emb8"),
+            converter_model(&root, "standard_v4_5_iq4_emb8"),
             root.join("models").join(STANDARD_IQ4)
         );
         assert!(!converter_model(&root, "nano").is_file());
@@ -372,12 +378,16 @@ mod tests {
     }
 
     #[test]
-    fn settings_without_model_load_with_standard_v4_2b_iq4_default() {
+    fn settings_without_model_load_with_standard_v4_5_iq4_default() {
         // 共有エンジンの最小クレートでも ZenzaiConfig を前提にしない。
-        assert_eq!(default_model(), "standard_v4_2b_iq4_emb8");
+        assert_eq!(default_model(), "standard_v4_5_iq4_emb8");
         assert_eq!(
             canonical_model_id(&default_model()),
-            Some("standard_v4_2b_iq4_emb8")
+            Some("standard_v4_5_iq4_emb8")
+        );
+        assert_eq!(
+            canonical_model_id("standard_v4_2b_iq4_emb8"),
+            Some("standard_v4_5_iq4_emb8")
         );
         assert_eq!(
             model_filename(&default_model()),

@@ -874,7 +874,7 @@ struct SetupAssets {
 #[tauri::command]
 fn setup_assets_status() -> Result<SetupAssets, String> {
     let install_dir = install_dir_from_current_exe();
-    // 必須モデルは shared の既定（Standard v4.2b IQ4_emb8）と同じ解決を使う。
+    // 必須モデルは shared の既定（Standard v4.5 IQ4_emb8）と同じ解決を使う。
     let mandatory_model = shared::runtime_assets::default_model();
     Ok(SetupAssets {
         model: conversion_model::status(&install_dir, &mandatory_model)?,
