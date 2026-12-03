@@ -193,7 +193,7 @@ impl TryFrom<usize> for UserAction {
             0x1A => UserAction::InputModeOff,            // VK_IME_OFF
             0x1C => UserAction::Reconvert,               // VK_CONVERT
 
-            0xF3 | 0xF4 => UserAction::ToggleInputMode, // Zenkaku/Hankaku
+            0xF3 | 0xF4 | 0x19 => UserAction::ToggleInputMode, // Zenkaku/Hankaku
 
             // VK_PACKET (KEYEVENTF_UNICODE) carries a pre-composed UTF-16 code unit from
             // SendInput. Never consume its kernel packet state via ToUnicode in the IME.

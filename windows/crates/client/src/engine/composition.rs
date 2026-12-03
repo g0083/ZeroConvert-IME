@@ -7283,6 +7283,12 @@ impl TextServiceFactory {
         }
     }
 
+    pub(crate) fn toggle_key_closes_ime(&self) -> Result<bool> {
+        let config_snapshot = self.input_config_snapshot()?;
+        Ok(config_snapshot.app_config().shortcuts.toggle_key_behavior
+            == shared::ToggleKeyBehavior::ImeOff)
+    }
+
     pub(crate) fn is_configured_open_close_toggle_key(
         &self,
         wparam: WPARAM,

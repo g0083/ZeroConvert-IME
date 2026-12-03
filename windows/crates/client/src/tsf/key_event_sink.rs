@@ -222,12 +222,15 @@ impl ITfKeyEventSink_Impl for TextServiceFactory_Impl {
         }
 
         if self.open_close.is_connected() {
-            if !self.is_preserved_eisu_toggle_enabled()? {
-                return Ok(false.into());
+            let is_open = self.open_close.is_open();
+            if !is_open || self.toggle_key_closes_ime()? {
+                if !self.is_preserved_eisu_toggle_enabled()? {
+                    return Ok(false.into());
+                }
+                self.clear_reconversion_test_result();
+                self.switch_open_close(!is_open)?;
+                return Ok(true.into());
             }
-            self.clear_reconversion_test_result();
-            self.switch_open_close(!self.open_close.is_open())?;
-            return Ok(true.into());
         }
 
         let handled = self.handle_preserved_eisu_shortcut(pic)?;

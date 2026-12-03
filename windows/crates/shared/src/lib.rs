@@ -963,7 +963,7 @@ mod tests {
     use super::ConfigWriteGuard;
     use super::{
         AppConfig, AppConfigCache, ConfigError, ConfigFileStamp, DebugConfig, GeneralConfig,
-        LearningConfig, LearningMode, NumpadInputMode, ReconversionKey, ShortcutConfig, WidthMode,
+        LearningConfig, LearningMode, NumpadInputMode, ReconversionKey, ShortcutConfig, ToggleKeyBehavior, WidthMode,
         CONFIG_VERSION, LIVE_CONVERSION_READING_VERTICAL_ADJUSTMENT_DEFAULT, SETTINGS_FILENAME,
     };
     use std::{
@@ -1397,12 +1397,14 @@ mod tests {
         assert!(default_config.ctrl_space_toggle);
         assert!(default_config.alt_backquote_toggle);
         assert!(!default_config.eisu_toggle);
+        assert_eq!(default_config.toggle_key_behavior, ToggleKeyBehavior::LatinMode);
         assert_eq!(default_config.reconversion_key, ReconversionKey::WinSlash);
 
         let deserialized: ShortcutConfig = serde_json::from_str("{}").unwrap();
         assert!(deserialized.ctrl_space_toggle);
         assert!(deserialized.alt_backquote_toggle);
         assert!(!deserialized.eisu_toggle);
+        assert_eq!(deserialized.toggle_key_behavior, ToggleKeyBehavior::LatinMode);
         assert_eq!(deserialized.reconversion_key, ReconversionKey::WinSlash);
     }
 
@@ -1857,6 +1859,14 @@ pub enum ReconversionKey {
     Disabled,
 }
 
+#[derive(Debug, Default, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToggleKeyBehavior {
+    #[default]
+    LatinMode,
+    ImeOff,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct ShortcutConfig {
     #[serde(default = "default_shortcut_enabled")]
@@ -1865,6 +1875,8 @@ pub struct ShortcutConfig {
     pub alt_backquote_toggle: bool,
     #[serde(default)]
     pub eisu_toggle: bool,
+    #[serde(default)]
+    pub toggle_key_behavior: ToggleKeyBehavior,
     #[serde(default)]
     pub reconversion_key: ReconversionKey,
 }
@@ -2093,6 +2105,7 @@ impl Default for ShortcutConfig {
             ctrl_space_toggle: true,
             alt_backquote_toggle: true,
             eisu_toggle: false,
+            toggle_key_behavior: ToggleKeyBehavior::default(),
             reconversion_key: ReconversionKey::default(),
         }
     }

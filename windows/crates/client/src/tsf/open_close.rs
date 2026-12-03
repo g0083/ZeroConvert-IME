@@ -212,7 +212,15 @@ impl TextServiceFactory {
         Ok(match vk {
             0x1D | 0x1A => Some(false),
             0x16 => Some(true),
-            0xF3 | 0xF4 | 0x19 => Some(!self.open_close.is_open()),
+            0xF3 | 0xF4 | 0x19 => {
+                if !self.open_close.is_open() {
+                    Some(true)
+                } else if self.toggle_key_closes_ime()? {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
             0x1C => {
                 if self.open_close.is_open() {
                     None
@@ -238,7 +246,12 @@ impl TextServiceFactory {
             return Ok(Some(target));
         }
         if self.is_configured_open_close_toggle_key(wparam, lparam)? {
-            return Ok(Some(!self.open_close.is_open()));
+            if !self.open_close.is_open() {
+                return Ok(Some(true));
+            }
+            if self.toggle_key_closes_ime()? {
+                return Ok(Some(false));
+            }
         }
         Ok(None)
     }
