@@ -37,6 +37,8 @@ export const settingsIndex: SettingsEntry[] = [
     { url: "/conversion", page: "変換と候補", section: "変換学習", label: "学習と履歴の使用", keywords: "学習 履歴 削除" },
     { url: "/keys", page: "キーとローマ字", section: "クリップボード", label: "起動キー", keywords: "ショートカット クリップボード" },
     { url: "/keys", page: "キーとローマ字", section: "クリップボード", label: "履歴の保持時間", keywords: "クリップボード 保持" },
+    { url: "/keys", page: "キーとローマ字", section: "英数・かな切り替え", label: "英数切り替え時の動作", keywords: "半角 全角 IME オフ 英数モード 英単語補完 切り替え" },
+    { url: "/keys", page: "キーとローマ字", section: "英数・かな切り替え", label: "入力開始時は既定で IME をオンにする", keywords: "IME オン オフ 初期状態 起動時 規定 既定" },
     { url: "/keys", page: "キーとローマ字", section: "英数・かな切り替え", label: "入力欄に合わせて自動切り替え", keywords: "英数 かな モード" },
     { url: "/keys", page: "キーとローマ字", section: "再変換", label: "再変換キー", keywords: "さいへんかん space" },
     { url: "/keys", page: "キーとローマ字", section: "ローマ字入力", label: "ローマ字テーブル", keywords: "ろーまじ へんかん" },
