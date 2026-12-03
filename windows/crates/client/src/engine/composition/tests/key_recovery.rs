@@ -844,7 +844,7 @@ fn sweet_preserved_keys_register_all_and_release_only_owned_keys() -> anyhow::Re
     let added = calls.added.borrow();
     assert_eq!(
         added.iter().map(|(_, k)| k.uVKey).collect::<Vec<_>>(),
-        [0x1D, 0x1A, 0x1C, 0x16]
+        [0x1D, 0x1A, 0x1C, 0x16, 0xF3, 0xF4]
     );
     assert!(added.iter().all(|(_, k)| k.uModifiers == 0));
     factory.open_close.disconnect(&keys);
@@ -854,5 +854,41 @@ fn sweet_preserved_keys_register_all_and_release_only_owned_keys() -> anyhow::Re
         .copied()
         .collect();
     assert_eq!(*calls.removed.borrow(), owned);
+    Ok(())
+}
+
+#[test]
+fn hankaku_zenkaku_toggles_open_close_state() -> anyhow::Result<()> {
+    let _lock = TEST_LOCK.lock().unwrap();
+    let _restore = RestoreGlobals::new();
+    let processor = TextServiceFactory::create::<ITfTextInputProcessor>()?;
+    let _fixture = TestOpenClose::attach(&processor, Some(false))?;
+    let factory = unsafe { processor.as_impl() };
+
+    for vk in [0xF3, 0xF4, 0x19] {
+        assert!(!factory.open_close.is_open());
+        assert_eq!(factory.switch_target(vk)?, Some(true));
+        factory.switch_open_close(true)?;
+        assert!(factory.open_close.is_open());
+        assert_eq!(factory.switch_target(vk)?, Some(false));
+        factory.switch_open_close(false)?;
+        assert!(!factory.open_close.is_open());
+    }
+    Ok(())
+}
+
+#[test]
+fn convert_key_only_opens_when_closed_so_reconversion_remains_available_when_open(
+) -> anyhow::Result<()> {
+    let _lock = TEST_LOCK.lock().unwrap();
+    let _restore = RestoreGlobals::new();
+    let processor = TextServiceFactory::create::<ITfTextInputProcessor>()?;
+    let _fixture = TestOpenClose::attach(&processor, Some(false))?;
+    let factory = unsafe { processor.as_impl() };
+
+    assert_eq!(factory.switch_target(0x1C)?, Some(true));
+    factory.switch_open_close(true)?;
+    assert!(factory.open_close.is_open());
+    assert_eq!(factory.switch_target(0x1C)?, None);
     Ok(())
 }

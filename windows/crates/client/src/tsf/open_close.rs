@@ -41,7 +41,7 @@ use super::factory::{TextServiceFactory, TextServiceFactory_Impl};
 use crate::engine::{composition::CompositionState, input_mode::InputMode, state::IMEState};
 
 // Stable command identities are private to this TIP. Both delivery paths use the VK.
-const KEYS: [(u32, GUID); 4] = [
+const KEYS: [(u32, GUID); 6] = [
     (
         0x1D,
         GUID::from_u128(0x5444154b_be39_42b0_bda3_30e6d4bc871d),
@@ -57,6 +57,14 @@ const KEYS: [(u32, GUID); 4] = [
     (
         0x16,
         GUID::from_u128(0x5444154b_be39_42b0_bda3_30e6d4bc8716),
+    ),
+    (
+        0xF3,
+        GUID::from_u128(0x5444154b_be39_42b0_bda3_30e6d4bc87f3),
+    ),
+    (
+        0xF4,
+        GUID::from_u128(0x5444154b_be39_42b0_bda3_30e6d4bc87f4),
     ),
 ];
 
@@ -74,6 +82,10 @@ pub(crate) struct OpenClose {
 }
 
 impl OpenClose {
+    pub(crate) fn is_connected(&self) -> bool {
+        self.subscription.borrow().is_some()
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         let slot = self.subscription.borrow().as_ref().map(|s| s.0.clone());
         slot.and_then(|slot| unsafe { slot.GetValue().ok() })
@@ -200,16 +212,35 @@ impl TextServiceFactory {
         Ok(match vk {
             0x1D | 0x1A => Some(false),
             0x16 => Some(true),
+            0xF3 | 0xF4 | 0x19 => Some(!self.open_close.is_open()),
             0x1C => {
-                let service = self.borrow()?;
-                let composition = service.borrow_composition()?;
-                (composition.state == CompositionState::None
-                    && composition.tip_composition.is_none()
-                    && !self.has_deferred_input()?)
-                .then_some(true)
+                if self.open_close.is_open() {
+                    None
+                } else {
+                    let service = self.borrow()?;
+                    let composition = service.borrow_composition()?;
+                    (composition.state == CompositionState::None
+                        && composition.tip_composition.is_none()
+                        && !self.has_deferred_input()?)
+                    .then_some(true)
+                }
             }
             _ => None,
         })
+    }
+
+    pub(crate) fn switch_target_for_key(
+        &self,
+        wparam: windows::Win32::Foundation::WPARAM,
+        lparam: windows::Win32::Foundation::LPARAM,
+    ) -> Result<Option<bool>> {
+        if let Some(target) = self.switch_target(wparam.0)? {
+            return Ok(Some(target));
+        }
+        if self.is_configured_open_close_toggle_key(wparam, lparam)? {
+            return Ok(Some(!self.open_close.is_open()));
+        }
+        Ok(None)
     }
 
     pub(crate) fn switch_open_close(&self, open: bool) -> Result<()> {

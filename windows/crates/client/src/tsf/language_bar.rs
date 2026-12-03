@@ -186,7 +186,13 @@ impl ITfLangBarItemButton_Impl for TextServiceFactory_Impl {
         }
 
         match click {
-            TF_LBI_CLK_LEFT => self.toggle_input_mode()?,
+            TF_LBI_CLK_LEFT => {
+                if self.open_close.is_connected() {
+                    self.switch_open_close(!self.open_close.is_open())?;
+                } else {
+                    self.toggle_input_mode()?;
+                }
+            }
             TF_LBI_CLK_RIGHT => self.handle_right_click(pt)?,
             _ => {}
         }
