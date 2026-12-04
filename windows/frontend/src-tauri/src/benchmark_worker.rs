@@ -1,4 +1,4 @@
-use azookey_server::ai_assist::benchmark::{
+use ai_assist::benchmark::{
     self, CandidateCompletion, Case, Completion, ConversionScope, WindowsTypoOptions,
 };
 use serde_json::{json, Value};

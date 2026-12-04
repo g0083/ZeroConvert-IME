@@ -11,7 +11,7 @@ tokio = { version = "1.42.0", features = ["full"] }
 tonic = "0.12.3"
 shared = { path = "../shared" }
 selection-ui = { path = "../selection-ui" }
-azookey-server = { path = "../server" }
+pipe-server = { path = "../pipe-server" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 base64 = "0.22.1"

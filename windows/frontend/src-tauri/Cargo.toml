@@ -27,7 +27,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-fs = "2"
 shared = { path = "../../crates/shared" }
-azookey-server = { path = "../../crates/server" }
+ai-assist = { path = "../../crates/ai-assist" }
 tonic = "0.12.3"
 tokio = { version = "1.42.0", features = ["rt-multi-thread", "net", "time", "io-util"] }
 tower = "0.5.1"

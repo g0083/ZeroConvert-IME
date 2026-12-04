@@ -170,7 +170,7 @@ async function collectFingerprints(dir, relative) {
   }
 }
 await collectFingerprints(path.join(root, 'windows/server-swift/Sources'), 'windows/server-swift/Sources');
-await collectFingerprints(path.join(root, 'windows/crates/server/src/ai_assist'), 'windows/crates/server/src/ai_assist');
+await collectFingerprints(path.join(root, 'windows/crates/ai-assist/src'), 'windows/crates/ai-assist/src');
 await collectFingerprints(path.join(converterSource, 'Sources/KanaKanjiConverterModule'), `${converterRelative}/Sources/KanaKanjiConverterModule`);
 await collectFingerprints(path.join(root, 'windows/server-swift/azooKey_dictionary_storage/Dictionary'), 'windows/server-swift/azooKey_dictionary_storage/Dictionary');
 await collectFingerprints(path.join(root, 'data/dictionary'), 'data/dictionary');

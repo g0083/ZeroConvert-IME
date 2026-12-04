@@ -433,11 +433,11 @@ impl Worker {
 }
 
 #[cfg(windows)]
-pub(crate) struct BenchmarkKeyboard(Worker);
+pub struct BenchmarkKeyboard(Worker);
 
 #[cfg(windows)]
 impl BenchmarkKeyboard {
-    pub(crate) fn open(
+    pub fn open(
         model: PathBuf,
         runtime_dir: PathBuf,
         dictionary: &Path,
@@ -463,7 +463,7 @@ impl BenchmarkKeyboard {
         Worker::start_with_spec(&executable, spec, dictionary).map(Self)
     }
 
-    pub(crate) fn repair(
+    pub fn repair(
         &mut self,
         raw: &str,
         input: &str,

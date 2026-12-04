@@ -27,6 +27,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai-assist"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "shared",
+]
+
+[[package]]
 name = "alloc-no-stdlib"
 version = "2.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -322,8 +331,9 @@ dependencies = [
 name = "azookey-server"
 version = "0.1.0"
 dependencies = [
- "async-stream",
+ "ai-assist",
  "futures-core",
+ "pipe-server",
  "prost",
  "serde",
  "serde_json",
@@ -1221,8 +1231,8 @@ dependencies = [
 name = "frontend"
 version = "0.1.0"
 dependencies = [
+ "ai-assist",
  "anyhow",
- "azookey-server",
  "flate2",
  "hyper-util",
  "reqwest",
@@ -3086,6 +3096,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b870d8c151b6f2fb93e84a13146138f05d02ed11c7e7c54f8826aaaf7c9f184"
 
 [[package]]
+name = "pipe-server"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "futures-core",
+ "shared",
+ "tokio",
+ "tonic",
+ "windows",
+]
+
+[[package]]
 name = "piper"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4942,8 +4964,8 @@ name = "ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "azookey-server",
  "base64 0.22.1",
+ "pipe-server",
  "selection-ui",
  "serde",
  "serde_json",

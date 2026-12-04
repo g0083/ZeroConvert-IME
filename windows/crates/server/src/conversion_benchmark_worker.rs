@@ -1,4 +1,4 @@
-use crate::ai_assist::{
+use ai_assist::{
     self, benchmark, keyboard_hybrid::BenchmarkKeyboard, runtime, AiAssistConfig,
 };
 use serde_json::{json, Value};

@@ -258,41 +258,11 @@ fn zerocon(
     })
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-helpers"))]
+pub mod test_support {
     use super::*;
-    pub(crate) static MODEL_TEST_LOCK: Mutex<()> = Mutex::new(());
-    #[test]
-    #[ignore = "requires an explicitly selected isolated prediction model endpoint"]
-    fn live_prediction_evaluation() {
-        let port = std::env::var("ZEROCON_PREDICTION_TEST_PORT")
-            .expect("set isolated test port")
-            .parse()
-            .unwrap();
-        let config = AiAssistConfig {
-            enabled: true,
-            prediction_port: port,
-            corrector_port: 1,
-            ..Default::default()
-        };
-        for (reading, surface) in [
-            ("きょうは", "今日は"),
-            ("あしたのかいぎで", "明日の会議で"),
-            ("このもんだいについて", "この問題について"),
-            ("きのうのよるは", "昨日の夜は"),
-            ("ぷろぐらむの", "プログラムの"),
-        ] {
-            let started = std::time::Instant::now();
-            let prediction = suggest("", reading, surface, &config);
-            println!(
-                "{}",
-                json!({"reading":reading, "surface":surface,
-                "continuation":prediction.as_ref().map(|p| &p.continuation),
-                "relevance":prediction.as_ref().map(|p| p.relevance), "elapsed_ms":started.elapsed().as_millis()})
-            );
-        }
-    }
-    pub(crate) fn model_fixture(
+    pub static MODEL_TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub fn model_fixture(
         contents: [&'static str; 2],
     ) -> (AiAssistConfig, std::thread::JoinHandle<Vec<String>>) {
         use std::io::{BufRead, BufReader, Read, Write};
@@ -351,6 +321,42 @@ pub(crate) mod tests {
             ..Default::default()
         };
         (config, worker)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    pub(crate) use super::test_support::{model_fixture, MODEL_TEST_LOCK};
+    use super::*;
+    #[test]
+    #[ignore = "requires an explicitly selected isolated prediction model endpoint"]
+    fn live_prediction_evaluation() {
+        let port = std::env::var("ZEROCON_PREDICTION_TEST_PORT")
+            .expect("set isolated test port")
+            .parse()
+            .unwrap();
+        let config = AiAssistConfig {
+            enabled: true,
+            prediction_port: port,
+            corrector_port: 1,
+            ..Default::default()
+        };
+        for (reading, surface) in [
+            ("きょうは", "今日は"),
+            ("あしたのかいぎで", "明日の会議で"),
+            ("このもんだいについて", "この問題について"),
+            ("きのうのよるは", "昨日の夜は"),
+            ("ぷろぐらむの", "プログラムの"),
+        ] {
+            let started = std::time::Instant::now();
+            let prediction = suggest("", reading, surface, &config);
+            println!(
+                "{}",
+                json!({"reading":reading, "surface":surface,
+                "continuation":prediction.as_ref().map(|p| &p.continuation),
+                "relevance":prediction.as_ref().map(|p| p.relevance), "elapsed_ms":started.elapsed().as_millis()})
+            );
+        }
     }
     #[test]
     fn zerocon_converts_extended_reading_instead_of_appending_raw_kana() {

@@ -1,5 +1,5 @@
 use crate::benchmark_worker::{self, Worker};
-use azookey_server::ai_assist::benchmark::{Case, ConversionScope, BATCH_SIZE};
+use ai_assist::benchmark::{Case, ConversionScope, BATCH_SIZE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use shared::AppConfig;

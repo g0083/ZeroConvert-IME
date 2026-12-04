@@ -44,7 +44,7 @@ internal object TranslationText {
     }
 
     // Must stay byte-identical with the Rust prompt() in
-    // windows/crates/server/src/ai_assist/translation.rs. When changing the
+    // windows/crates/ai-assist/src/translation.rs. When changing the
     // format, update the expected literals in TranslationTextTest and the
     // Rust test at the same time so both sides fail together until synced.
     fun prompt(source: String, target: String): String {

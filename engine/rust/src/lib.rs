@@ -3,7 +3,7 @@
 // Resolve that path to this crate so one policy file serves both targets.
 extern crate self as shared;
 
-#[path = "../../../windows/crates/server/src/ai_assist/mod.rs"]
+#[path = "../../../windows/crates/ai-assist/src/lib.rs"]
 pub mod ai_assist;
 
 pub mod bridge;
