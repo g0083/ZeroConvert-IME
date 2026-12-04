@@ -26,7 +26,8 @@ pub(crate) const ENGINE_CANDIDATE_SELECT_MESSAGE: u32 = shared::ENGINE_CANDIDATE
 /// Internal message posted from the background append worker when an async
 /// AppendText RPC completes so the TSF thread can immediately replace the
 /// unconverted incremental display with the server's converted text.
-pub(crate) const ENGINE_ASYNC_APPEND_COMPLETE_MESSAGE: u32 = 0x8000 + 0x4B3;
+pub(crate) const ENGINE_ASYNC_APPEND_COMPLETE_MESSAGE: u32 =
+    shared::ENGINE_ASYNC_APPEND_COMPLETE_MESSAGE;
 
 struct EngineMessageTarget {
     hwnd: HWND,
@@ -233,4 +234,26 @@ unsafe extern "system" fn engine_message_window_proc(
     }
 
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ENGINE_ASYNC_APPEND_COMPLETE_MESSAGE, ENGINE_CANDIDATE_SELECT_MESSAGE};
+    use std::collections::HashSet;
+
+    #[test]
+    fn engine_window_messages_are_distinct() {
+        let messages = [
+            ENGINE_CANDIDATE_SELECT_MESSAGE,
+            shared::ENGINE_CANDIDATE_FORGET_MESSAGE,
+            shared::ENGINE_TYPO_UNDO_MESSAGE,
+            ENGINE_ASYNC_APPEND_COMPLETE_MESSAGE,
+        ];
+        let unique: HashSet<u32> = messages.into_iter().collect();
+        assert_eq!(
+            unique.len(),
+            messages.len(),
+            "Engine window message IDs must not collide: {messages:?}"
+        );
+    }
 }
