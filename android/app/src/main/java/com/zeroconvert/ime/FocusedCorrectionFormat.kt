@@ -86,11 +86,33 @@ internal object FocusedCorrectionFormat {
         source: String,
         replacement: String,
         fits: (FocusedCorrectionParts) -> Boolean
+    ): FocusedCorrectionParts = fitInternal(source, replacement, preferOriginalOnTightFit = false, fits = fits)
+
+    /**
+     * Fits a diff for an already-applied correction where the editor already shows [replacement].
+     * Shows both sides when space permits, and keeps [source] if width is too tight for both.
+     */
+    fun fitApplied(
+        source: String,
+        replacement: String,
+        fits: (FocusedCorrectionParts) -> Boolean
+    ): FocusedCorrectionParts = fitInternal(source, replacement, preferOriginalOnTightFit = true, fits = fits)
+
+    private fun fitInternal(
+        source: String,
+        replacement: String,
+        preferOriginalOnTightFit: Boolean,
+        fits: (FocusedCorrectionParts) -> Boolean
     ): FocusedCorrectionParts {
         val a = graphemes(source)
         val b = graphemes(replacement)
         val hunk = extractFocusedHunk(a, b)
-            ?: return fitEqualFallback(b, fits)
+            ?: return if (preferOriginalOnTightFit) {
+                val fallback = fitEqualFallback(a, fits)
+                FocusedCorrectionParts(fallback.text, "", "", "", "")
+            } else {
+                fitEqualFallback(b, fits)
+            }
 
         // 1. Prefer spaced "…誤 → 正…" and compact "…誤→正…" while keeping surrounding context.
         for (arrow in listOf(" → ", "→")) {
@@ -119,7 +141,26 @@ internal object FocusedCorrectionFormat {
             if (fits(cand)) return cand
         }
 
-        // 2. When space is too tight for both sides (e.g. while "戻す" is visible),
+        if (preferOriginalOnTightFit) {
+            // 3. When space is too tight for both sides after auto-correction, keep the original
+            // segment because the editor already displays the corrected text.
+            for (ctx in 2 downTo 0) {
+                val win = buildSideWindow(a, hunk.aStart, hunk.aEnd, ctx, Int.MAX_VALUE)
+                val cand = FocusedCorrectionParts(win.joined, "", "", "", "")
+                if (fits(cand)) return cand
+            }
+            for (cap in DIFF_CAPS) {
+                val aChangedLen = hunk.aEnd - hunk.aStart
+                if (aChangedLen <= cap) continue
+                val win = buildSideWindow(a, hunk.aStart, hunk.aEnd, 0, cap)
+                val cand = FocusedCorrectionParts(win.joined, "", "", "", "")
+                if (fits(cand)) return cand
+            }
+            val tail = fitTailWindow(a, hunk.aEnd, fits)
+            return FocusedCorrectionParts(tail.text, "", "", "", "")
+        }
+
+        // 3. When space is too tight for both sides (e.g. while "戻す" is visible),
         // drop the original side first so the corrected segment remains readable.
         for (arrow in listOf("→", "")) {
             for (ctx in 2 downTo 0) {
@@ -136,7 +177,7 @@ internal object FocusedCorrectionFormat {
             }
         }
 
-        // 3. Last resort: keep the trailing characters of the corrected text.
+        // 4. Last resort: keep the trailing characters of the corrected text.
         return fitTailWindow(b, hunk.bEnd, fits)
     }
 

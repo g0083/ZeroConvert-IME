@@ -216,7 +216,8 @@ fun KeyboardAssistBar(
     onOpenEmoji: (() -> Unit)? = null,
     onSelectAll: (() -> Unit)? = null,
     onOpenClipboard: (() -> Unit)? = null,
-    isClipboardActive: Boolean = false
+    isClipboardActive: Boolean = false,
+    appliedCorrection: CorrectionSession.AppliedDisplay? = null
 ) {
     val hasQuickActions = AssistBarActionPolicy.shouldShowQuickActions(
         reading = reading,
@@ -280,88 +281,156 @@ fun KeyboardAssistBar(
         val fontSize = 13.sp
         val measurer = rememberTextMeasurer()
         val density = LocalDensity.current
-        // Fixed left half: an assist result appearing or disappearing must not resize the reading.
+        val showAppliedDiff = reading.isNotEmpty() && correctionApplied && appliedCorrection != null
+        val expandAppliedDiff = showAppliedDiff && assist == null
+        // Fixed left half during normal typing so an assist result appearing never reflows the reading.
+        // After auto-correction with no active assist, expand up to the Undo button so the diff is readable.
         val commitReading = onCommitReading.takeIf { reading.isNotEmpty() }
         BoxWithConstraints(
-            modifier = Modifier.fillMaxWidth(0.5f).fillMaxHeight().padding(horizontal = 8.dp),
+            modifier = (if (expandAppliedDiff) Modifier.weight(1f) else Modifier.fillMaxWidth(0.5f))
+                .fillMaxHeight()
+                .padding(horizontal = 8.dp),
             contentAlignment = Alignment.CenterStart
         ) {
             val availableWidth = if (constraints.hasBoundedWidth) with(density) { maxWidth.roundToPx() } else -1
-            val caretReservePx = with(density) { 2.dp.roundToPx() }
-            val textAvailableWidth = if (availableWidth >= 0) (availableWidth - caretReservePx).coerceAtLeast(0) else -1
             val textStyle = LocalTextStyle.current.copy(fontSize = fontSize)
-            val clampedCursor = cursor.coerceIn(0, reading.length)
-            val fitted = remember(
-                reading,
-                clampedCursor,
-                label,
-                textAvailableWidth,
-                textStyle,
-                density.density,
-                density.fontScale
-            ) {
-                if (reading.isEmpty() || textAvailableWidth < 0) {
-                    TrailingTextFit.FittedReading(reading, clampedCursor)
-                } else {
-                    TrailingTextFit.fitWithCursor(reading, clampedCursor) { candidate ->
-                        measurer.measure(label + candidate, textStyle, softWrap = false, maxLines = 1)
-                            .size.width <= textAvailableWidth
+            if (showAppliedDiff) {
+                val applied = appliedCorrection!!
+                val originalColor = palette.textPrimary.copy(alpha = 0.78f)
+                val highlightBg = palette.warningAmber.copy(alpha = 0.24f)
+                val renderedApplied = remember(
+                    label,
+                    applied.originalReading,
+                    applied.appliedSurface,
+                    availableWidth,
+                    textStyle,
+                    density.density,
+                    density.fontScale,
+                    palette.warningAmber,
+                    originalColor,
+                    palette.textPrimary,
+                    highlightBg
+                ) {
+                    val toAnnotated: (FocusedCorrectionParts) -> AnnotatedString = { parts ->
+                        buildAnnotatedString {
+                            withStyle(SpanStyle(color = palette.warningAmber)) {
+                                append(label)
+                            }
+                            append(
+                                parts.toAnnotatedString(
+                                    originalColor = originalColor,
+                                    targetColor = palette.textPrimary,
+                                    highlightBackground = highlightBg
+                                )
+                            )
+                        }
+                    }
+                    val parts = if (availableWidth < 0) {
+                        FocusedCorrectionFormat.fitApplied(applied.originalReading, applied.appliedSurface) { true }
+                    } else {
+                        FocusedCorrectionFormat.fitApplied(applied.originalReading, applied.appliedSurface) { candidate ->
+                            measurer.measure(
+                                toAnnotated(candidate),
+                                textStyle,
+                                softWrap = false,
+                                maxLines = 1
+                            ).size.width <= availableWidth
+                        }
+                    }
+                    toAnnotated(parts)
+                }
+                Text(
+                    text = renderedApplied,
+                    fontSize = fontSize,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                    modifier = Modifier
+                        .then(
+                            if (commitReading == null) {
+                                Modifier
+                            } else {
+                                Modifier.pointerDownHaptic().clickable(onClickLabel = "そのまま確定") { commitReading() }
+                            }
+                        )
+                        .padding(vertical = 4.dp)
+                )
+            } else {
+                val caretReservePx = with(density) { 2.dp.roundToPx() }
+                val textAvailableWidth = if (availableWidth >= 0) (availableWidth - caretReservePx).coerceAtLeast(0) else -1
+                val clampedCursor = cursor.coerceIn(0, reading.length)
+                val fitted = remember(
+                    reading,
+                    clampedCursor,
+                    label,
+                    textAvailableWidth,
+                    textStyle,
+                    density.density,
+                    density.fontScale
+                ) {
+                    if (reading.isEmpty() || textAvailableWidth < 0) {
+                        TrailingTextFit.FittedReading(reading, clampedCursor)
+                    } else {
+                        TrailingTextFit.fitWithCursor(reading, clampedCursor) { candidate ->
+                            measurer.measure(label + candidate, textStyle, softWrap = false, maxLines = 1)
+                                .size.width <= textAvailableWidth
+                        }
                     }
                 }
-            }
-            val fullText = label + fitted.text
-            val caretIndex = (label.length + fitted.cursor).coerceIn(0, fullText.length)
-            val caretColor = if (correctionApplied) palette.warningAmber else palette.primaryAccentSoft
-            var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
-            Text(
-                text = fullText,
-                color = if (correctionApplied) palette.warningAmber else palette.textSecondary,
-                fontSize = fontSize,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Clip,
-                onTextLayout = { textLayout = it },
-                modifier = Modifier
-                    // The reading is shown as typed, so tapping it accepts it without converting.
-                    .then(
-                        if (commitReading == null) {
-                            Modifier
-                        } else {
-                            Modifier.pointerDownHaptic().clickable(onClickLabel = "そのまま確定") { commitReading() }
-                        }
-                    )
-                    .padding(vertical = 4.dp)
-                    .drawWithContent {
-                        drawContent()
-                        if (reading.isNotEmpty()) {
-                            val layout = textLayout
-                            if (layout != null &&
-                                layout.layoutInput.text.text == fullText &&
-                                caretIndex in 0..fullText.length
-                            ) {
-                                val caretRect = layout.getCursorRect(caretIndex)
-                                val strokeWidth = 1.75.dp.toPx()
-                                val halfStroke = strokeWidth / 2f
-                                val maxX = (size.width - halfStroke).coerceAtLeast(halfStroke)
-                                val x = caretRect.left.coerceIn(halfStroke, maxX)
-                                val verticalInset = 1.dp.toPx()
-                                val top = (caretRect.top + verticalInset).coerceAtMost(caretRect.bottom)
-                                val bottom = (caretRect.bottom - verticalInset).coerceAtLeast(top)
-                                drawLine(
-                                    color = caretColor,
-                                    start = Offset(x, top),
-                                    end = Offset(x, bottom),
-                                    strokeWidth = strokeWidth,
-                                    cap = StrokeCap.Round
-                                )
+                val fullText = label + fitted.text
+                val caretIndex = (label.length + fitted.cursor).coerceIn(0, fullText.length)
+                val caretColor = if (correctionApplied) palette.warningAmber else palette.primaryAccentSoft
+                var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+                Text(
+                    text = fullText,
+                    color = if (correctionApplied) palette.warningAmber else palette.textSecondary,
+                    fontSize = fontSize,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                    onTextLayout = { textLayout = it },
+                    modifier = Modifier
+                        // The reading is shown as typed, so tapping it accepts it without converting.
+                        .then(
+                            if (commitReading == null) {
+                                Modifier
+                            } else {
+                                Modifier.pointerDownHaptic().clickable(onClickLabel = "そのまま確定") { commitReading() }
+                            }
+                        )
+                        .padding(vertical = 4.dp)
+                        .drawWithContent {
+                            drawContent()
+                            if (reading.isNotEmpty()) {
+                                val layout = textLayout
+                                if (layout != null &&
+                                    layout.layoutInput.text.text == fullText &&
+                                    caretIndex in 0..fullText.length
+                                ) {
+                                    val caretRect = layout.getCursorRect(caretIndex)
+                                    val strokeWidth = 1.75.dp.toPx()
+                                    val halfStroke = strokeWidth / 2f
+                                    val maxX = (size.width - halfStroke).coerceAtLeast(halfStroke)
+                                    val x = caretRect.left.coerceIn(halfStroke, maxX)
+                                    val verticalInset = 1.dp.toPx()
+                                    val top = (caretRect.top + verticalInset).coerceAtMost(caretRect.bottom)
+                                    val bottom = (caretRect.bottom - verticalInset).coerceAtLeast(top)
+                                    drawLine(
+                                        color = caretColor,
+                                        start = Offset(x, top),
+                                        end = Offset(x, bottom),
+                                        strokeWidth = strokeWidth,
+                                        cap = StrokeCap.Round
+                                    )
+                                }
                             }
                         }
-                    }
-                    .padding(end = 2.dp)
-            )
+                        .padding(end = 2.dp)
+                )
+            }
         }
         // The assist slot keeps its width while idle so results never reflow the reading.
-        Box(
+        if (!expandAppliedDiff) Box(
             modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 2.dp),
             contentAlignment = Alignment.CenterEnd
         ) {

@@ -414,4 +414,29 @@ class CorrectionSessionTest {
         session.edited()
         assertFalse(session.isRejected("しゅてんどうじ", "しゅうてんどうじ"))
     }
+
+    @Test fun appliedDisplayExposesOriginalAndCorrectedTextUntilRevertedOrDiscarded() {
+        val input = ComposingText().apply { insertAtCursorPosition("okseri", InputStyle.ROMAN2KANA) }
+        val session = CorrectionSession(RustAssistPolicy)
+        assertNull(session.appliedDisplay)
+
+        assertTrue(session.apply(input, "おかえり", "おkせり", explicit = false))
+        assertEquals(
+            CorrectionSession.AppliedDisplay(originalReading = "おkせり", appliedSurface = "おかえり"),
+            session.appliedDisplay
+        )
+
+        // Typing after auto-correction preserves the original/applied display for differential revert.
+        session.edited()
+        input.insertAtCursorPosition("nasai", InputStyle.ROMAN2KANA)
+        assertTrue(session.reconcileWithInput(input))
+        assertEquals(
+            CorrectionSession.AppliedDisplay(originalReading = "おkせり", appliedSurface = "おかえり"),
+            session.appliedDisplay
+        )
+
+        // Reverting clears appliedDisplay.
+        assertEquals("おkせりなさい", session.revert(input))
+        assertNull(session.appliedDisplay)
+    }
 }

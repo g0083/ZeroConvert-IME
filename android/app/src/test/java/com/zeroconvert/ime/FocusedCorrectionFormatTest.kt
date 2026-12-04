@@ -11,6 +11,9 @@ class FocusedCorrectionFormatTest {
     private fun fitByLength(source: String, replacement: String, maxChars: Int): FocusedCorrectionParts =
         FocusedCorrectionFormat.fit(source, replacement) { it.text.length <= maxChars }
 
+    private fun fitAppliedByLength(source: String, replacement: String, maxChars: Int): FocusedCorrectionParts =
+        FocusedCorrectionFormat.fitApplied(source, replacement) { it.text.length <= maxChars }
+
     @Test
     fun shortTypoFitsWithFullDiffAndArrow() {
         val parts = fitByLength("おkせり", "おかえり", maxChars = 24)
@@ -126,6 +129,28 @@ class FocusedCorrectionFormatTest {
         assertTrue(parts.text.contains("かえ"))
         // Ensure no lone UTF-16 surrogates remain after trimming.
         assertFalse(parts.text.any { Character.isSurrogate(it) && !isValidSurrogatePosition(parts.text, it) })
+    }
+
+    @Test
+    fun appliedDiffShowsBothSidesWhenSpacePermitsAndKeepsOriginalWhenTight() {
+        val source = "明日の午後の会議の資料をおkせりします"
+        val replacement = "明日の午後の会議の資料をおかえりします"
+
+        // Wide enough for both sides: shows focused diff with arrow.
+        val wide = fitAppliedByLength(source, replacement, maxChars = 14)
+        assertEquals("…おkせり…→…おかえり…", wide.text)
+        assertEquals("かえ", wide.changed)
+
+        // Compact 6-char width still keeps compact 誤→正.
+        val compact = fitAppliedByLength(source, replacement, maxChars = 6)
+        assertEquals("kせ→かえ", compact.text)
+
+        // Ultra-narrow 4-char width: editor already shows replacement, so keep original segment.
+        val ultraNarrow = fitAppliedByLength(source, replacement, maxChars = 4)
+        assertTrue(ultraNarrow.text.length <= 4)
+        assertTrue(ultraNarrow.original.contains("kせ"))
+        assertEquals("", ultraNarrow.arrow)
+        assertEquals("", ultraNarrow.changed)
     }
 
     private fun isValidSurrogatePosition(text: String, ch: Char): Boolean {

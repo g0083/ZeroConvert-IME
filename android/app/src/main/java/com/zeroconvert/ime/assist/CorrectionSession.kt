@@ -12,6 +12,10 @@ enum class AiAssistAdoption { None, Explicit, Automatic }
 /** Editor snapshots stay on the host. Adoption, undo and learning state live in Rust. */
 class CorrectionSession(private val policy: AssistPolicyTransport = SharedAssistPolicy.native) {
     data class Acceptance(val reading: String, val surface: String)
+    data class AppliedDisplay(
+        val originalReading: String,
+        val appliedSurface: String,
+    )
     data class RefinementContext(
         val originInput: ComposingText,
         val originReading: String,
@@ -48,6 +52,18 @@ class CorrectionSession(private val policy: AssistPolicyTransport = SharedAssist
             !canRevert -> AiAssistAdoption.None
             undo?.explicit == true -> AiAssistAdoption.Explicit
             else -> AiAssistAdoption.Automatic
+        }
+    val appliedDisplay: AppliedDisplay?
+        get() {
+            val current = undo ?: return null
+            if (!canRevert) return null
+            val original = ComposingText.getConvertTarget(current.originalPrefixElements)
+                .ifEmpty { current.originalPreview }
+            if (original.isEmpty()) return null
+            return AppliedDisplay(
+                originalReading = original,
+                appliedSurface = current.appliedSurface,
+            )
         }
     val holdsAutoCommit: Boolean get() = state?.optBoolean("holdAutoCommit") ?: false
 
