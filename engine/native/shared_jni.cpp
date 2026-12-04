@@ -22,6 +22,30 @@ using Release = void (*)(void *, char *);
 char *zerocon_assist_request(const char *, Complete, Release, void *);
 char *zerocon_assist_policy(const char *);
 void zerocon_engine_free(char *);
+uint64_t zerocon_composing_new();
+uint64_t zerocon_composing_clone(uint64_t);
+void zerocon_composing_free(uint64_t);
+void zerocon_composing_clear(uint64_t);
+void zerocon_composing_restore_from(uint64_t, uint64_t);
+char *zerocon_composing_insert_char(uint64_t, uint32_t, int32_t);
+char *zerocon_composing_insert_str(uint64_t, const char *, int32_t);
+char *zerocon_composing_delete_backward(uint64_t, int32_t);
+char *zerocon_composing_delete_forward(uint64_t, int32_t);
+int32_t zerocon_composing_move_cursor(uint64_t, int32_t);
+int32_t zerocon_composing_set_cursor_utf16(uint64_t, int32_t);
+char *zerocon_composing_prefix_complete_utf16(uint64_t, int32_t);
+char *zerocon_composing_convert_target(uint64_t);
+int32_t zerocon_composing_cursor_utf16(uint64_t);
+int32_t zerocon_composing_char_piece_count(uint64_t);
+bool zerocon_composing_is_all_direct(uint64_t);
+bool zerocon_composing_is_independent_boundary_utf16(uint64_t, int32_t);
+char *zerocon_composing_raw_romaji(uint64_t);
+char *zerocon_composing_export_swift_elements_json(uint64_t);
+uint64_t zerocon_composing_apply_correction(uint64_t, const char *, uint64_t, bool);
+void zerocon_composing_snap_free(uint64_t);
+bool zerocon_composing_has_intact_prefix(uint64_t, uint64_t);
+uint64_t zerocon_composing_build_differential_revert(uint64_t, uint64_t, int32_t *, int32_t *, int32_t *);
+bool zerocon_composing_revert_correction(uint64_t, uint64_t, bool);
 }
 
 struct CompletionHost {
@@ -186,4 +210,211 @@ Java_com_zeroconvert_ime_benchmark_BenchmarkSession_nativeProbeCandidates(
     auto output = assist_to_java(env, result ? result : "null");
     zerocon_swift_free(result);
     return output;
+}
+
+// =============================================================================
+// Primitive Handle JNI for Unified Rust ComposingBuffer
+// =============================================================================
+
+static jstring take_engine_string(JNIEnv *env, char *raw) {
+    auto out = assist_to_java(env, raw ? raw : "");
+    zerocon_engine_free(raw);
+    return out;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeNew(JNIEnv *, jclass) {
+    return static_cast<jlong>(zerocon_composing_new());
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeClone(JNIEnv *, jclass, jlong handle) {
+    return static_cast<jlong>(zerocon_composing_clone(static_cast<uint64_t>(handle)));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeFree(JNIEnv *, jclass, jlong handle) {
+    zerocon_composing_free(static_cast<uint64_t>(handle));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeClear(JNIEnv *, jclass, jlong handle) {
+    zerocon_composing_clear(static_cast<uint64_t>(handle));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeRestoreFrom(JNIEnv *, jclass, jlong dst, jlong src) {
+    zerocon_composing_restore_from(static_cast<uint64_t>(dst), static_cast<uint64_t>(src));
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeInsertChar(
+    JNIEnv *env, jclass, jlong handle, jint codepoint, jint style
+) {
+    return take_engine_string(
+        env,
+        zerocon_composing_insert_char(static_cast<uint64_t>(handle), static_cast<uint32_t>(codepoint), style)
+    );
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeInsertStr(
+    JNIEnv *env, jclass, jlong handle, jstring text, jint style
+) {
+    const auto utf8 = assist_from_java(env, text);
+    return take_engine_string(
+        env,
+        zerocon_composing_insert_str(static_cast<uint64_t>(handle), utf8.c_str(), style)
+    );
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeDeleteBackward(
+    JNIEnv *env, jclass, jlong handle, jint count
+) {
+    return take_engine_string(
+        env,
+        zerocon_composing_delete_backward(static_cast<uint64_t>(handle), count)
+    );
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeDeleteForward(
+    JNIEnv *env, jclass, jlong handle, jint count
+) {
+    return take_engine_string(
+        env,
+        zerocon_composing_delete_forward(static_cast<uint64_t>(handle), count)
+    );
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeMoveCursor(
+    JNIEnv *, jclass, jlong handle, jint delta
+) {
+    return static_cast<jint>(zerocon_composing_move_cursor(static_cast<uint64_t>(handle), delta));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeSetCursorUtf16(
+    JNIEnv *, jclass, jlong handle, jint utf16Offset
+) {
+    return static_cast<jint>(zerocon_composing_set_cursor_utf16(static_cast<uint64_t>(handle), utf16Offset));
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativePrefixCompleteUtf16(
+    JNIEnv *env, jclass, jlong handle, jint utf16Count
+) {
+    return take_engine_string(
+        env,
+        zerocon_composing_prefix_complete_utf16(static_cast<uint64_t>(handle), utf16Count)
+    );
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeConvertTarget(
+    JNIEnv *env, jclass, jlong handle
+) {
+    return take_engine_string(env, zerocon_composing_convert_target(static_cast<uint64_t>(handle)));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeCursorUtf16(JNIEnv *, jclass, jlong handle) {
+    return static_cast<jint>(zerocon_composing_cursor_utf16(static_cast<uint64_t>(handle)));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeCharPieceCount(JNIEnv *, jclass, jlong handle) {
+    return static_cast<jint>(zerocon_composing_char_piece_count(static_cast<uint64_t>(handle)));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeIsAllDirect(JNIEnv *, jclass, jlong handle) {
+    return zerocon_composing_is_all_direct(static_cast<uint64_t>(handle)) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeIsIndependentBoundaryUtf16(
+    JNIEnv *, jclass, jlong handle, jint utf16Offset
+) {
+    return zerocon_composing_is_independent_boundary_utf16(static_cast<uint64_t>(handle), utf16Offset)
+        ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeRawRomaji(JNIEnv *env, jclass, jlong handle) {
+    char *raw = zerocon_composing_raw_romaji(static_cast<uint64_t>(handle));
+    if (!raw) return nullptr;
+    auto out = assist_to_java(env, raw);
+    zerocon_engine_free(raw);
+    return out;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeExportSwiftElementsJson(
+    JNIEnv *env, jclass, jlong handle
+) {
+    return take_engine_string(
+        env,
+        zerocon_composing_export_swift_elements_json(static_cast<uint64_t>(handle))
+    );
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeApplyCorrection(
+    JNIEnv *env, jclass, jlong handle, jstring surface, jlong prevSnap, jboolean isRefinement
+) {
+    const auto utf8 = assist_from_java(env, surface);
+    return static_cast<jlong>(zerocon_composing_apply_correction(
+        static_cast<uint64_t>(handle),
+        utf8.c_str(),
+        static_cast<uint64_t>(prevSnap),
+        isRefinement == JNI_TRUE
+    ));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeSnapFree(JNIEnv *, jclass, jlong snap) {
+    zerocon_composing_snap_free(static_cast<uint64_t>(snap));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeHasIntactPrefix(
+    JNIEnv *, jclass, jlong handle, jlong snap
+) {
+    return zerocon_composing_has_intact_prefix(static_cast<uint64_t>(handle), static_cast<uint64_t>(snap))
+        ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeBuildDifferentialRevert(
+    JNIEnv *env, jclass, jlong handle, jlong snap, jintArray outCounts
+) {
+    int32_t orig_chars = 0;
+    int32_t applied_chars = 0;
+    int32_t trailing_chars = 0;
+    uint64_t rev = zerocon_composing_build_differential_revert(
+        static_cast<uint64_t>(handle),
+        static_cast<uint64_t>(snap),
+        &orig_chars,
+        &applied_chars,
+        &trailing_chars
+    );
+    if (rev != 0 && outCounts != nullptr && env->GetArrayLength(outCounts) >= 3) {
+        jint buf[3] = {orig_chars, applied_chars, trailing_chars};
+        env->SetIntArrayRegion(outCounts, 0, 3, buf);
+    }
+    return static_cast<jlong>(rev);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_zeroconvert_ime_engine_NativeComposingBuffer_nativeRevertCorrection(
+    JNIEnv *, jclass, jlong handle, jlong snap, jboolean editedAfterApply
+) {
+    return zerocon_composing_revert_correction(
+        static_cast<uint64_t>(handle),
+        static_cast<uint64_t>(snap),
+        editedAfterApply == JNI_TRUE
+    ) ? JNI_TRUE : JNI_FALSE;
 }

@@ -683,6 +683,399 @@ pub unsafe extern "C" fn zerocon_assist_policy(request: *const c_char) -> *mut c
     CString::new(value.to_string()).unwrap().into_raw()
 }
 
+// =============================================================================
+// Primitive Handle C ABI for Unified ComposingBuffer (Zero-JSON UI-Thread Path)
+// =============================================================================
+
+fn composing_c_string(text: &str) -> *mut c_char {
+    CString::new(text)
+        .unwrap_or_else(|_| CString::new("").unwrap())
+        .into_raw()
+}
+
+fn export_swift_elements_json(buffer: &crate::composing_buffer::ComposingBuffer) -> String {
+    let mut elements: Vec<Value> = Vec::new();
+    let mut pending_text = String::new();
+    let mut pending_style: Option<crate::composing_buffer::InputStyle> = None;
+
+    let style_name = |style: crate::composing_buffer::InputStyle| -> &'static str {
+        match style {
+            crate::composing_buffer::InputStyle::Roman2Kana => "ROMAN2KANA",
+            crate::composing_buffer::InputStyle::Direct => "DIRECT",
+            crate::composing_buffer::InputStyle::Frozen => "FROZEN",
+        }
+    };
+
+    let flush = |elements: &mut Vec<Value>,
+                 pending_text: &mut String,
+                 pending_style: &mut Option<crate::composing_buffer::InputStyle>| {
+        if let Some(style) = pending_style.take() {
+            if !pending_text.is_empty() {
+                elements.push(json!({
+                    "text": std::mem::take(pending_text),
+                    "style": style_name(style),
+                }));
+            }
+        }
+    };
+
+    for elem in buffer.elements() {
+        match elem.piece {
+            crate::composing_buffer::InputPiece::Char(ch) => {
+                if pending_style != Some(elem.style) {
+                    flush(&mut elements, &mut pending_text, &mut pending_style);
+                    pending_style = Some(elem.style);
+                }
+                pending_text.push(ch);
+            }
+            crate::composing_buffer::InputPiece::Separator => {
+                flush(&mut elements, &mut pending_text, &mut pending_style);
+                elements.push(json!({
+                    "separator": true,
+                    "style": style_name(elem.style),
+                }));
+            }
+        }
+    }
+    flush(&mut elements, &mut pending_text, &mut pending_style);
+    Value::Array(elements).to_string()
+}
+
+#[no_mangle]
+pub extern "C" fn zerocon_composing_new() -> u64 {
+    Box::into_raw(Box::new(crate::composing_buffer::ComposingBuffer::new())) as usize as u64
+}
+
+/// # Safety
+/// `handle` must be 0 or a valid pointer returned by `zerocon_composing_new` / `zerocon_composing_clone`.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_clone(handle: u64) -> u64 {
+    if handle == 0 {
+        return zerocon_composing_new();
+    }
+    let buffer = &*(handle as usize as *const crate::composing_buffer::ComposingBuffer);
+    Box::into_raw(Box::new(buffer.clone())) as usize as u64
+}
+
+/// # Safety
+/// `handle` must be 0 or a valid pointer returned by `zerocon_composing_new` / `zerocon_composing_clone`, freed once.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_free(handle: u64) {
+    if handle != 0 {
+        drop(Box::from_raw(
+            handle as usize as *mut crate::composing_buffer::ComposingBuffer,
+        ));
+    }
+}
+
+/// # Safety
+/// `handle` must be a valid `ComposingBuffer` handle.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_clear(handle: u64) {
+    if handle != 0 {
+        let buffer = &mut *(handle as usize as *mut crate::composing_buffer::ComposingBuffer);
+        buffer.clear();
+    }
+}
+
+/// # Safety
+/// `dst` and `src` must be valid `ComposingBuffer` handles.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_restore_from(dst: u64, src: u64) {
+    if dst != 0 && src != 0 && dst != src {
+        let dst_buf = &mut *(dst as usize as *mut crate::composing_buffer::ComposingBuffer);
+        let src_buf = &*(src as usize as *const crate::composing_buffer::ComposingBuffer);
+        dst_buf.restore_from(src_buf);
+    }
+}
+
+/// # Safety
+/// `handle` must be valid. Free returned string with `zerocon_engine_free`.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_insert_char(
+    handle: u64,
+    codepoint: u32,
+    style: i32,
+) -> *mut c_char {
+    if handle == 0 {
+        return composing_c_string("");
+    }
+    let buffer = &mut *(handle as usize as *mut crate::composing_buffer::ComposingBuffer);
+    let style = crate::composing_buffer::InputStyle::from_i32(style)
+        .unwrap_or(crate::composing_buffer::InputStyle::Direct);
+    if let Some(ch) = char::from_u32(codepoint) {
+        let mut utf8 = [0u8; 4];
+        buffer.insert_at_cursor(ch.encode_utf8(&mut utf8), style);
+    }
+    composing_c_string(buffer.convert_target())
+}
+
+/// # Safety
+/// `handle` and `text` must be valid. Free returned string with `zerocon_engine_free`.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_insert_str(
+    handle: u64,
+    text: *const c_char,
+    style: i32,
+) -> *mut c_char {
+    if handle == 0 {
+        return composing_c_string("");
+    }
+    let buffer = &mut *(handle as usize as *mut crate::composing_buffer::ComposingBuffer);
+    let style = crate::composing_buffer::InputStyle::from_i32(style)
+        .unwrap_or(crate::composing_buffer::InputStyle::Direct);
+    if !text.is_null() {
+        if let Ok(s) = CStr::from_ptr(text).to_str() {
+            buffer.insert_at_cursor(s, style);
+        }
+    }
+    composing_c_string(buffer.convert_target())
+}
+
+/// # Safety
+/// `handle` must be valid. Free returned string with `zerocon_engine_free`.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_delete_backward(handle: u64, count: i32) -> *mut c_char {
+    if handle == 0 {
+        return composing_c_string("");
+    }
+    let buffer = &mut *(handle as usize as *mut crate::composing_buffer::ComposingBuffer);
+    if count > 0 {
+        buffer.delete_backward(count as usize);
+    }
+    composing_c_string(buffer.convert_target())
+}
+
+/// # Safety
+/// `handle` must be valid. Free returned string with `zerocon_engine_free`.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_delete_forward(handle: u64, count: i32) -> *mut c_char {
+    if handle == 0 {
+        return composing_c_string("");
+    }
+    let buffer = &mut *(handle as usize as *mut crate::composing_buffer::ComposingBuffer);
+    if count > 0 {
+        buffer.delete_forward(count as usize);
+    }
+    composing_c_string(buffer.convert_target())
+}
+
+/// # Safety
+/// `handle` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_move_cursor(handle: u64, delta: i32) -> i32 {
+    if handle == 0 {
+        return 0;
+    }
+    let buffer = &mut *(handle as usize as *mut crate::composing_buffer::ComposingBuffer);
+    buffer.move_cursor(delta as isize) as i32
+}
+
+/// # Safety
+/// `handle` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_set_cursor_utf16(handle: u64, utf16_offset: i32) -> i32 {
+    if handle == 0 {
+        return 0;
+    }
+    let buffer = &mut *(handle as usize as *mut crate::composing_buffer::ComposingBuffer);
+    buffer.set_cursor_utf16(utf16_offset.max(0) as usize) as i32
+}
+
+/// # Safety
+/// `handle` must be valid. Free returned string with `zerocon_engine_free`.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_prefix_complete_utf16(
+    handle: u64,
+    utf16_count: i32,
+) -> *mut c_char {
+    if handle == 0 {
+        return composing_c_string("");
+    }
+    let buffer = &mut *(handle as usize as *mut crate::composing_buffer::ComposingBuffer);
+    if utf16_count > 0 {
+        buffer.prefix_complete_utf16(utf16_count as usize);
+    }
+    composing_c_string(buffer.convert_target())
+}
+
+/// # Safety
+/// `handle` must be valid. Free returned string with `zerocon_engine_free`.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_convert_target(handle: u64) -> *mut c_char {
+    if handle == 0 {
+        return composing_c_string("");
+    }
+    let buffer = &*(handle as usize as *const crate::composing_buffer::ComposingBuffer);
+    composing_c_string(buffer.convert_target())
+}
+
+/// # Safety
+/// `handle` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_cursor_utf16(handle: u64) -> i32 {
+    if handle == 0 {
+        return 0;
+    }
+    let buffer = &*(handle as usize as *const crate::composing_buffer::ComposingBuffer);
+    buffer.cursor_utf16() as i32
+}
+
+/// # Safety
+/// `handle` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_char_piece_count(handle: u64) -> i32 {
+    if handle == 0 {
+        return 0;
+    }
+    let buffer = &*(handle as usize as *const crate::composing_buffer::ComposingBuffer);
+    buffer.char_piece_count() as i32
+}
+
+/// # Safety
+/// `handle` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_is_all_direct(handle: u64) -> bool {
+    if handle == 0 {
+        return false;
+    }
+    let buffer = &*(handle as usize as *const crate::composing_buffer::ComposingBuffer);
+    buffer.is_all_direct()
+}
+
+/// # Safety
+/// `handle` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_is_independent_boundary_utf16(
+    handle: u64,
+    utf16_offset: i32,
+) -> bool {
+    if handle == 0 || utf16_offset < 0 {
+        return false;
+    }
+    let buffer = &*(handle as usize as *const crate::composing_buffer::ComposingBuffer);
+    buffer.is_independent_input_boundary_utf16(utf16_offset as usize)
+}
+
+/// # Safety
+/// `handle` must be valid. Returns null if not pure romaji at end; otherwise free with `zerocon_engine_free`.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_raw_romaji(handle: u64) -> *mut c_char {
+    if handle == 0 {
+        return std::ptr::null_mut();
+    }
+    let buffer = &*(handle as usize as *const crate::composing_buffer::ComposingBuffer);
+    match buffer.raw_romaji_if_pure_at_end() {
+        Some(raw) => composing_c_string(&raw),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// # Safety
+/// `handle` must be valid. Free returned string with `zerocon_engine_free`.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_export_swift_elements_json(handle: u64) -> *mut c_char {
+    if handle == 0 {
+        return composing_c_string("[]");
+    }
+    let buffer = &*(handle as usize as *const crate::composing_buffer::ComposingBuffer);
+    composing_c_string(&export_swift_elements_json(buffer))
+}
+
+/// # Safety
+/// `handle` must be valid; `prev_snap` may be 0 or a valid `TypoCorrectionSnapshot` handle.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_apply_correction(
+    handle: u64,
+    surface: *const c_char,
+    prev_snap: u64,
+    is_refinement: bool,
+) -> u64 {
+    if handle == 0 || surface.is_null() {
+        return 0;
+    }
+    let Ok(surface_str) = CStr::from_ptr(surface).to_str() else {
+        return 0;
+    };
+    let buffer = &mut *(handle as usize as *mut crate::composing_buffer::ComposingBuffer);
+    let prev = if prev_snap == 0 {
+        None
+    } else {
+        Some(&*(prev_snap as usize as *const crate::composing_buffer::TypoCorrectionSnapshot))
+    };
+    let snap = buffer.apply_correction(surface_str, prev, is_refinement);
+    Box::into_raw(Box::new(snap)) as usize as u64
+}
+
+/// # Safety
+/// `snap` must be 0 or a valid `TypoCorrectionSnapshot` handle, freed once.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_snap_free(snap: u64) {
+    if snap != 0 {
+        drop(Box::from_raw(
+            snap as usize as *mut crate::composing_buffer::TypoCorrectionSnapshot,
+        ));
+    }
+}
+
+/// # Safety
+/// `handle` and `snap` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_has_intact_prefix(handle: u64, snap: u64) -> bool {
+    if handle == 0 || snap == 0 {
+        return false;
+    }
+    let buffer = &*(handle as usize as *const crate::composing_buffer::ComposingBuffer);
+    let snapshot = &*(snap as usize as *const crate::composing_buffer::TypoCorrectionSnapshot);
+    buffer.has_intact_applied_prefix(snapshot)
+}
+
+/// # Safety
+/// `handle` and `snap` must be valid. Returns a new `ComposingBuffer` handle (or 0 if prefix is not intact).
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_build_differential_revert(
+    handle: u64,
+    snap: u64,
+    out_orig_chars: *mut i32,
+    out_applied_chars: *mut i32,
+    out_trailing_chars: *mut i32,
+) -> u64 {
+    if handle == 0 || snap == 0 {
+        return 0;
+    }
+    let buffer = &*(handle as usize as *const crate::composing_buffer::ComposingBuffer);
+    let snapshot = &*(snap as usize as *const crate::composing_buffer::TypoCorrectionSnapshot);
+    let Some(reverted) = buffer.build_differential_revert(snapshot) else {
+        return 0;
+    };
+    if !out_orig_chars.is_null() {
+        *out_orig_chars = reverted.original_prefix_char_count as i32;
+    }
+    if !out_applied_chars.is_null() {
+        *out_applied_chars = reverted.applied_prefix_char_count as i32;
+    }
+    if !out_trailing_chars.is_null() {
+        *out_trailing_chars = reverted.trailing_char_count as i32;
+    }
+    Box::into_raw(Box::new(reverted.buffer)) as usize as u64
+}
+
+/// # Safety
+/// `handle` and `snap` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn zerocon_composing_revert_correction(
+    handle: u64,
+    snap: u64,
+    edited_after_apply: bool,
+) -> bool {
+    if handle == 0 || snap == 0 {
+        return false;
+    }
+    let buffer = &mut *(handle as usize as *mut crate::composing_buffer::ComposingBuffer);
+    let snapshot = &*(snap as usize as *const crate::composing_buffer::TypoCorrectionSnapshot);
+    buffer.revert_correction(snapshot, edited_after_apply)
+}
+
 fn parse_token_logit_margins(raw: &str) -> Vec<crate::conversion_policy::TokenLogitMargin> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -712,6 +1105,76 @@ fn parse_token_logit_margins(raw: &str) -> Vec<crate::conversion_policy::TokenLo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn composing_buffer_primitive_c_abi_roundtrip_and_differential_revert() {
+        unsafe {
+            let h = super::zerocon_composing_new();
+            assert_ne!(h, 0);
+
+            let s1 = CString::new("an").unwrap();
+            let r1 = super::zerocon_composing_insert_str(h, s1.as_ptr(), 0);
+            assert_eq!(CStr::from_ptr(r1).to_str().unwrap(), "あn");
+            super::zerocon_engine_free(r1);
+
+            let r2 = super::zerocon_composing_insert_char(h, 'A' as u32, 1);
+            assert_eq!(CStr::from_ptr(r2).to_str().unwrap(), "あんA");
+            super::zerocon_engine_free(r2);
+
+            let s3 = CString::new("wosaiyousuru").unwrap();
+            let r3 = super::zerocon_composing_insert_str(h, s3.as_ptr(), 0);
+            assert_eq!(CStr::from_ptr(r3).to_str().unwrap(), "あんAをさいようする");
+            super::zerocon_engine_free(r3);
+
+            let elements_ptr = super::zerocon_composing_export_swift_elements_json(h);
+            let elements_json = CStr::from_ptr(elements_ptr).to_str().unwrap().to_owned();
+            super::zerocon_engine_free(elements_ptr);
+            assert!(elements_json.contains("\"separator\":true"));
+            assert!(elements_json.contains("\"text\":\"A\""));
+
+            // Apply correction, type trailing text, verify differential revert
+            let corr = CString::new("あな").unwrap();
+            let snap = super::zerocon_composing_apply_correction(h, corr.as_ptr(), 0, false);
+            assert_ne!(snap, 0);
+            assert!(super::zerocon_composing_has_intact_prefix(h, snap));
+
+            let r4 = super::zerocon_composing_insert_char(h, 'B' as u32, 1);
+            assert_eq!(CStr::from_ptr(r4).to_str().unwrap(), "あなB");
+            super::zerocon_engine_free(r4);
+
+            let mut orig_chars = 0;
+            let mut applied_chars = 0;
+            let mut trailing_chars = 0;
+            let rev_h = super::zerocon_composing_build_differential_revert(
+                h,
+                snap,
+                &mut orig_chars,
+                &mut applied_chars,
+                &mut trailing_chars,
+            );
+            assert_ne!(rev_h, 0);
+            assert_eq!(applied_chars, 2);
+            assert_eq!(trailing_chars, 1);
+            let rev_txt = super::zerocon_composing_convert_target(rev_h);
+            assert_eq!(
+                CStr::from_ptr(rev_txt).to_str().unwrap(),
+                "あんAをさいようするB"
+            );
+            super::zerocon_engine_free(rev_txt);
+
+            assert!(super::zerocon_composing_revert_correction(h, snap, true));
+            let after_rev = super::zerocon_composing_convert_target(h);
+            assert_eq!(
+                CStr::from_ptr(after_rev).to_str().unwrap(),
+                "あんAをさいようするB"
+            );
+            super::zerocon_engine_free(after_rev);
+
+            super::zerocon_composing_snap_free(snap);
+            super::zerocon_composing_free(rev_h);
+            super::zerocon_composing_free(h);
+        }
+    }
+
     use super::*;
     use std::sync::{Arc, Mutex};
 
