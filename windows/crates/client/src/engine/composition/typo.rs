@@ -361,23 +361,7 @@ fn matches_snapshot(
 }
 
 pub(super) fn is_reading_only_correction(surface: &str) -> bool {
-    !surface.is_empty()
-        && surface.chars().all(|c| {
-            ('\u{3041}'..='\u{3096}').contains(&c)
-                || matches!(
-                    c,
-                    '\u{309D}'
-                        | '\u{309E}'
-                        | '\u{30FC}'
-                        | '、'
-                        | '。'
-                        | '！'
-                        | '？'
-                        | '!'
-                        | '?'
-                        | '・'
-                )
-        })
+    shared::assist_policy::is_reading_only_correction(surface)
 }
 
 fn append_suggestions(
@@ -1152,8 +1136,8 @@ impl TextServiceFactory {
         };
         if applied.refined || trailing_raw.as_deref().is_some_and(|t| !t.is_empty()) {
             let trailing = trailing_raw.as_deref().unwrap_or("");
-            let res = self
-                .apply_reverted_prefix_to_composition(&mut ipc, &applied, correction, trailing);
+            let res =
+                self.apply_reverted_prefix_to_composition(&mut ipc, &applied, correction, trailing);
             if res.is_ok() {
                 record_undo_if_allowed(&ipc);
             }

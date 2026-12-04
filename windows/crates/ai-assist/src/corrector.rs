@@ -165,6 +165,63 @@ pub fn suggest_composition_heuristic(
     suggest_composition_with_channel(context, input, baseline, "", "", "", config, false)
 }
 
+/// Unified composition typo-correction entry point shared by Windows and Android.
+/// Routes both initial composition checks and post-apply auto-refinement through
+/// one implementation so both platforms evaluate identical evidence and gates.
+#[allow(clippy::too_many_arguments)]
+pub fn suggest_composition_outcome(
+    context: &str,
+    reading: &str,
+    baseline: &str,
+    raw: &str,
+    touch_hints: &str,
+    input_mode: &str,
+    refinement: Option<AutoRefinementContext<'_>>,
+    strength: AutoTypoCorrectionStrength,
+    config: &AiAssistConfig,
+) -> CorrectionOutcome {
+    if !config.enabled {
+        return CorrectionOutcome::None;
+    }
+    if let Some(refinement) = refinement {
+        return suggest_auto_refinement(
+            context,
+            reading,
+            baseline,
+            raw,
+            touch_hints,
+            input_mode,
+            &refinement,
+            strength,
+            config,
+        );
+    }
+    let Some(suggestion) = suggest_composition_with_input_hints(
+        context,
+        reading,
+        baseline,
+        raw,
+        touch_hints,
+        input_mode,
+        config,
+    )
+    .filter(|s| s.surface != baseline && s.surface != reading) else {
+        return CorrectionOutcome::None;
+    };
+    let channel_backed = suggestion.channel_confidence.is_some();
+    let auto_apply = can_auto_apply_composition_suggestion_with_strength(
+        reading,
+        baseline,
+        &suggestion,
+        strength,
+    );
+    CorrectionOutcome::Suggestion {
+        suggestion,
+        auto_apply,
+        channel_backed,
+    }
+}
+
 #[cfg(windows)]
 pub fn suggest_windows_composition(
     context: &str,
@@ -173,22 +230,24 @@ pub fn suggest_windows_composition(
     raw: &str,
     config: &AiAssistConfig,
 ) -> (Option<TypoSuggestion>, bool) {
-    let hybrid = super::keyboard_hybrid::suggest(context, input, raw, config).map(|opt| {
-        opt.filter(|s| {
-            !super::reading_check::has_same_reading(&s.surface, input)
-                && supported_reading_change(input, &s.surface)
-        })
-    });
-    let hybrid_proposal = hybrid.as_ref().is_some_and(Option::is_some);
-    let allow_channel_repair = hybrid.is_none();
-    let suggestion = hybrid.flatten().or_else(|| {
-        if allow_channel_repair {
-            suggest_composition_with_input_hints(context, input, baseline, raw, "", "", config)
-        } else {
-            suggest_composition_heuristic(context, input, baseline, config)
-        }
-    });
-    (suggestion, hybrid_proposal)
+    match suggest_composition_outcome(
+        context,
+        input,
+        baseline,
+        raw,
+        "",
+        "",
+        None,
+        AutoTypoCorrectionStrength::Standard,
+        config,
+    ) {
+        CorrectionOutcome::Suggestion {
+            suggestion,
+            channel_backed,
+            ..
+        } => (Some(suggestion), channel_backed),
+        _ => (None, false),
+    }
 }
 
 fn suggest_composition_with_channel(
@@ -1950,5 +2009,54 @@ mod tests {
                 other => panic!("expected 2nd typo via alt_reading, got {other:?}"),
             },
         );
+    }
+
+    #[test]
+    fn unified_suggest_composition_outcome_handles_initial_and_refinement() {
+        let config = AiAssistConfig {
+            enabled: true,
+            corrector_port: 0,
+            ..Default::default()
+        };
+        let initial = suggest_composition_outcome(
+            "",
+            "おkせり",
+            "おkせり",
+            "okseri",
+            "",
+            "",
+            None,
+            AutoTypoCorrectionStrength::Standard,
+            &config,
+        );
+        match initial {
+            CorrectionOutcome::Suggestion {
+                suggestion,
+                auto_apply,
+                ..
+            } => {
+                assert_eq!(suggestion.surface, "おかえり");
+                assert!(auto_apply);
+            }
+            other => panic!("expected initial suggestion, got {other:?}"),
+        }
+
+        let revert = suggest_composition_outcome(
+            "",
+            "しゅうてんします",
+            "終点します",
+            "しゅうてんshimasu",
+            "",
+            "",
+            Some(AutoRefinementContext {
+                origin_reading: "しゅてんします",
+                origin_raw: "shutenshimasu",
+                origin_touch_hints: "",
+                applied_prefix: "しゅうてん",
+            }),
+            AutoTypoCorrectionStrength::Standard,
+            &config,
+        );
+        assert_eq!(revert, CorrectionOutcome::None);
     }
 }

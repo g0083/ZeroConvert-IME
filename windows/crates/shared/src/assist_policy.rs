@@ -164,6 +164,77 @@ pub fn adoption_action(id: u64, explicit: bool, automatic: bool, applied: bool) 
     }
 }
 
+/// True when a typo correction repaired only the hiragana reading so normal
+/// conversion should convert it instead of locking the surface literal.
+pub fn is_reading_only_correction(surface: &str) -> bool {
+    !surface.is_empty()
+        && surface.chars().all(|c| {
+            ('\u{3041}'..='\u{3096}').contains(&c)
+                || matches!(
+                    c,
+                    '\u{309D}'
+                        | '\u{309E}'
+                        | '\u{30FC}'
+                        | '、'
+                        | '。'
+                        | '！'
+                        | '？'
+                        | '!'
+                        | '?'
+                        | '・'
+                )
+        })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedCorrectionDisplay {
+    pub source: String,
+    pub replacement: String,
+}
+
+/// Shared display pair for an applied typo correction across Windows and Android.
+/// Reading-only corrections compare original reading -> repaired reading;
+/// surface-level replacements compare pre-correction surface -> applied surface.
+pub fn applied_correction_display(
+    source_reading: &str,
+    baseline_surface: &str,
+    converter_input: &str,
+    applied_surface: &str,
+) -> AppliedCorrectionDisplay {
+    if is_reading_only_correction(converter_input) {
+        let source = if !source_reading.is_empty() {
+            source_reading
+        } else {
+            baseline_surface
+        };
+        let replacement = if !converter_input.is_empty() {
+            converter_input
+        } else {
+            applied_surface
+        };
+        AppliedCorrectionDisplay {
+            source: source.to_owned(),
+            replacement: replacement.to_owned(),
+        }
+    } else {
+        let source = if !baseline_surface.is_empty() {
+            baseline_surface
+        } else {
+            source_reading
+        };
+        let replacement = if !applied_surface.is_empty() {
+            applied_surface
+        } else {
+            converter_input
+        };
+        AppliedCorrectionDisplay {
+            source: source.to_owned(),
+            replacement: replacement.to_owned(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Acceptance {
     pub reading: String,
@@ -526,6 +597,32 @@ pub fn dispatch(value: &str) -> Result<serde_json::Value, String> {
             request["automatic"].as_bool().unwrap_or(false),
             request["applied"].as_bool().unwrap_or(false),
         )}));
+    }
+    if operation == "isReadingOnly" {
+        let surface = request["surface"].as_str().unwrap_or_default();
+        if surface.chars().count() > 4096 {
+            return Err("assist policy text exceeds limits".into());
+        }
+        return Ok(json!({"readingOnly": is_reading_only_correction(surface)}));
+    }
+    if operation == "appliedDisplay" {
+        let source_reading = request["sourceReading"].as_str().unwrap_or_default();
+        let baseline_surface = request["baselineSurface"].as_str().unwrap_or_default();
+        let converter_input = request["converterInput"].as_str().unwrap_or_default();
+        let applied_surface = request["appliedSurface"].as_str().unwrap_or_default();
+        if source_reading.chars().count() > 4096
+            || baseline_surface.chars().count() > 4096
+            || converter_input.chars().count() > 4096
+            || applied_surface.chars().count() > 4096
+        {
+            return Err("assist policy text exceeds limits".into());
+        }
+        return Ok(json!(applied_correction_display(
+            source_reading,
+            baseline_surface,
+            converter_input,
+            applied_surface,
+        )));
     }
     let mut state: CorrectionState =
         serde_json::from_value(request.get("state").cloned().unwrap_or(json!({})))
@@ -935,5 +1032,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(after_commit["result"], false);
+    }
+
+    #[test]
+    fn reading_only_and_applied_display_policy_is_shared_and_consistent() {
+        assert!(is_reading_only_correction("あなをさいよう"));
+        assert!(is_reading_only_correction("おかえり！"));
+        assert!(!is_reading_only_correction(""));
+        assert!(!is_reading_only_correction("ANAを採用する"));
+        assert!(!is_reading_only_correction("あんAをさいよ"));
+
+        let reading_display =
+            applied_correction_display("あんAをさいよ", "ANAを採用", "あなをさいよう", "穴を採用");
+        assert_eq!(reading_display.source, "あんAをさいよ");
+        assert_eq!(reading_display.replacement, "あなをさいよう");
+
+        let surface_display = applied_correction_display(
+            "あしたのかいぎのおkせり",
+            "明日の会議のおkせり",
+            "明日の会議のおかえり",
+            "明日の会議のおかえり",
+        );
+        assert_eq!(surface_display.source, "明日の会議のおkせり");
+        assert_eq!(surface_display.replacement, "明日の会議のおかえり");
+
+        let ro = dispatch(r#"{"op":"isReadingOnly","surface":"あなをさいよう"}"#).unwrap();
+        assert_eq!(ro["readingOnly"], true);
+        let disp = dispatch(
+            r#"{"op":"appliedDisplay","sourceReading":"あんAをさいよ","baselineSurface":"ANAを採用","converterInput":"あなをさいよう","appliedSurface":"穴を採用"}"#,
+        )
+        .unwrap();
+        assert_eq!(disp["source"], "あんAをさいよ");
+        assert_eq!(disp["replacement"], "あなをさいよう");
     }
 }
