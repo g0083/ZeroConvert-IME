@@ -549,6 +549,10 @@ pub fn dispatch(value: &str) -> Result<Value, String> {
         "learn" => {
             Ok(json!({"saved": ai_assist::record_learned_typo(&request.input, &request.baseline)}))
         }
+        "recordTypoUndo" => {
+            let count = ai_assist::record_typo_undo(&request.input, &request.baseline);
+            Ok(json!({"saved": count > 0, "undoCount": count}))
+        }
         "forget" => Ok(
             json!({"forgot": ai_assist::learning::forget_learned_typo(&request.input, &request.baseline)}),
         ),

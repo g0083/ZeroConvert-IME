@@ -32,6 +32,7 @@ class CorrectionSession(private val policy: AssistPolicyTransport = SharedAssist
 
     private var undo: Undo? = null
     private var state: JSONObject? = null
+    val rejectedReading: String? get() = state?.takeUnless { it.isNull("rejectedReading") }?.getString("rejectedReading")
     val rejectedSurface: String? get() = state?.takeUnless { it.isNull("rejectedSurface") }?.getString("rejectedSurface")
     val isApplied: Boolean
         get() = undo != null && (state?.optJSONObject("undo")?.let { !it.optBoolean("editedAfterApply", false) } ?: false)

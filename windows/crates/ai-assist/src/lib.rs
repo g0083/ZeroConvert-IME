@@ -31,7 +31,9 @@ pub mod translation;
 pub mod typo_variant;
 
 pub use dynamic_macro::{current_expansions, expand_dynamic_macros, MacroCandidate, MacroKind};
-pub use learning::{lookup_learned_typo, record_learned_typo};
+pub use learning::{
+    is_auto_apply_suppressed, lookup_learned_typo, record_learned_typo, record_typo_undo,
+};
 pub use typo_variant::{find_indexed_surface, find_qwerty_correction};
 
 /// 直近に生成した「💡 もしかして」候補。

@@ -101,6 +101,18 @@ object TypoLearning {
     }
 
     @Synchronized
+    fun recordUndo(
+        reading: String,
+        surface: String,
+        canRecord: () -> Boolean = { com.zeroconvert.ime.LearningPolicy.canWrite }
+    ) {
+        if (!canRecord()) return
+        if (com.zeroconvert.ime.BuildConfig.WINDOWS_ENGINE) {
+            com.zeroconvert.ime.engine.WindowsEngine.recordTypoUndo(reading, surface, canRecord)
+        }
+    }
+
+    @Synchronized
     fun shouldAutoApply(reading: String): Boolean {
         return com.zeroconvert.ime.LearningPolicy.canRead && (history.lookup(reading)?.confirmedCount ?: 0) >= 3
     }
