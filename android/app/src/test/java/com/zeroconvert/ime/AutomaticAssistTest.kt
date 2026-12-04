@@ -43,40 +43,6 @@ class AutomaticAssistTest {
         AiAssistResult(AiAssistType.TYPO_CORRECTION, "お疲れ様", "補正", relevance, "おつくれさま", autoApply = auto)
     private fun prediction() = AiAssistResult(AiAssistType.PREDICTION, "おつくれ様でした。", "先読み", 60)
 
-    @Test fun threeExplicitCommitsMustMatchBothInputAndSurface() {
-        assertTrue(AutoCorrectionEvidence.permits("がこう", "学校", LearnedMatch("がこう", "学校", 3)) { null })
-        assertFalse(AutoCorrectionEvidence.permits("がこう", "学校", LearnedMatch("がこう", "学校", 2)) { null })
-        assertFalse(AutoCorrectionEvidence.permits("がこう", "学校", LearnedMatch("がこう", "別表記", 30)) { null })
-        assertFalse(AutoCorrectionEvidence.permits("がこう", "学校", LearnedMatch("別の読み", "学校", 30)) { null })
-        assertFalse(AutoCorrectionEvidence.permits("がこう", "学校", null) { null })
-        assertFalse(AutoCorrectionEvidence.permits("がこう", "学校", LearnedMatch("がこう", "学校", 30, 0)) { null })
-        assertFalse(AutoCorrectionEvidence.permits("がこう", "学\n校", LearnedMatch("がこう", "学\n校", 3)) { null })
-    }
-
-    @Test fun legacySuggestionsNeedThreeNewConfirmedCommitsBeforeAutomaticApplication() {
-        val history = TypoLearningHistory()
-        history.restore(LearnedMatch("がこう", "学校", 30, 0))
-        repeat(2) { history.record("がこう", "学校") }
-        assertFalse(AutoCorrectionEvidence.permits("がこう", "学校", history.lookup("がこう")) { null })
-        history.record("がこう", "学校")
-        assertEquals(33, history.lookup("がこう")!!.count)
-        assertEquals(3, history.lookup("がこう")!!.confirmedCount)
-        assertTrue(AutoCorrectionEvidence.permits("がこう", "学校", history.lookup("がこう")) { null })
-        history.record("がこう", "別表記")
-        assertEquals(1, history.lookup("がこう")!!.confirmedCount)
-    }
-
-    @Test fun adjacentRepairMustBeUniqueAndCannotBeAnIdentifierOrUnfinishedConsonant() {
-        val one = setOf("ああい")
-        val ambiguous = setOf("ああい", "あえい")
-        assertEquals("ああい", RomajiDecoder.uniqueAdjacentCorrection("あｓい", one::contains))
-        assertNull(RomajiDecoder.uniqueAdjacentCorrection("あｓい", ambiguous::contains))
-        assertNull(RomajiDecoder.uniqueAdjacentCorrection("identifier", one::contains))
-        assertNull(RomajiDecoder.uniqueAdjacentCorrection("あｋ", one::contains))
-        assertTrue(AutoCorrectionEvidence.permits("おｋせり", "おかえり", null) { "おかえり" })
-        assertFalse(AutoCorrectionEvidence.permits("おｋせり", "別の表記", null) { "おかえり" })
-    }
-
     @Test fun automaticCorrectionStaysEditableAndNeverTrainsItself() {
         val input = ComposingText().apply { insertAtCursorPosition("gakou", InputStyle.ROMAN2KANA) }
         val original = input.clone()

@@ -47,7 +47,7 @@ object AssistVocabulary {
             index = null
         }
     }
-    fun builtinEntries(): Map<String, String> = index?.surfaces ?: WindowsTypoData.standard
+    fun builtinEntries(): Map<String, String> = index?.surfaces ?: emptyMap()
     fun surface(reading: String): String? = builtinEntries()[reading] ?: users.surfaces[reading]
     fun containsReading(reading: String): Boolean = surface(reading) != null
     fun isKnownCleanReading(reading: String): Boolean = containsReading(reading)
