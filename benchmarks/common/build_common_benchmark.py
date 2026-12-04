@@ -127,6 +127,87 @@ def to_katakana(text: str) -> str:
     return "".join(out)
 
 
+_KANA_TO_ROMAJI_DIGRAPHS: dict[str, str] = {
+    "きゃ": "kya", "きゅ": "kyu", "きょ": "kyo",
+    "ぎゃ": "gya", "ぎゅ": "gyu", "ぎょ": "gyo",
+    "しゃ": "sha", "しゅ": "shu", "しぇ": "she", "しょ": "sho",
+    "じゃ": "ja",  "じゅ": "ju",  "じぇ": "je",  "じょ": "jo",
+    "ちゃ": "cha", "ちゅ": "chu", "ちぇ": "che", "ちょ": "cho",
+    "にゃ": "nya", "にゅ": "nyu", "にょ": "nyo",
+    "ひゃ": "hya", "ひゅ": "hyu", "ひょ": "hyo",
+    "びゃ": "bya", "びゅ": "byu", "びょ": "byo",
+    "ぴゃ": "pya", "ぴゅ": "pyu", "ぴょ": "pyo",
+    "みゃ": "mya", "みゅ": "myu", "みょ": "myo",
+    "りゃ": "rya", "りゅ": "ryu", "りょ": "ryo",
+    "てぃ": "thi", "でぃ": "dhi", "てゅ": "thu", "でゅ": "dhu",
+    "ふぁ": "fa",  "ふぃ": "fi",  "ふぇ": "fe",  "ふぉ": "fo",
+    "うぃ": "whi", "うぇ": "whe", "うぉ": "who",
+    "ゔぁ": "va",  "ゔぃ": "vi",  "ゔぇ": "ve",  "ゔぉ": "vo",
+}
+
+_KANA_TO_ROMAJI_SINGLE: dict[str, str] = {
+    "あ": "a", "い": "i", "う": "u", "え": "e", "お": "o",
+    "か": "ka", "き": "ki", "く": "ku", "け": "ke", "こ": "ko",
+    "さ": "sa", "し": "shi", "す": "su", "せ": "se", "そ": "so",
+    "た": "ta", "ち": "chi", "つ": "tsu", "て": "te", "と": "to",
+    "な": "na", "に": "ni", "ぬ": "nu", "ね": "ne", "の": "no",
+    "は": "ha", "ひ": "hi", "ふ": "fu", "へ": "he", "ほ": "ho",
+    "ま": "ma", "み": "mi", "む": "mu", "め": "me", "も": "mo",
+    "や": "ya", "ゆ": "yu", "よ": "yo",
+    "ら": "ra", "り": "ri", "る": "ru", "れ": "re", "ろ": "ro",
+    "わ": "wa", "を": "wo",
+    "が": "ga", "ぎ": "gi", "ぐ": "gu", "げ": "ge", "ご": "go",
+    "ざ": "za", "じ": "ji", "ず": "zu", "ぜ": "ze", "ぞ": "zo",
+    "だ": "da", "ぢ": "di", "づ": "du", "で": "de", "ど": "do",
+    "ば": "ba", "び": "bi", "ぶ": "bu", "べ": "be", "ぼ": "bo",
+    "ぱ": "pa", "ぴ": "pi", "ぷ": "pu", "ぺ": "pe", "ぽ": "po",
+    "ゔ": "vu",
+    "ぁ": "xa", "ぃ": "xi", "ぅ": "xu", "ぇ": "xe", "ぉ": "xo",
+    "ゃ": "xya", "ゅ": "xyu", "ょ": "xyo", "ゎ": "xwa",
+    "ー": "-", "！": "!", "？": "?", "、": ",", "。": ".",
+}
+
+
+def kana_to_romaji(text: str) -> str:
+    """ひらがな読み（＋数字・長音・記号）を標準ヘボン式 QWERTY ローマ字打鍵列へ変換する。"""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+
+    def peek(idx: int) -> str:
+        if idx >= n:
+            return ""
+        if idx + 1 < n and text[idx : idx + 2] in _KANA_TO_ROMAJI_DIGRAPHS:
+            return _KANA_TO_ROMAJI_DIGRAPHS[text[idx : idx + 2]]
+        return _KANA_TO_ROMAJI_SINGLE.get(text[idx], text[idx])
+
+    while i < n:
+        ch = text[i]
+        if ch == "っ":
+            nxt = peek(i + 1)
+            if nxt and nxt[0].isalpha() and nxt[0] not in "aeioun":
+                out.append(nxt[0])
+            else:
+                out.append("xtu")
+            i += 1
+            continue
+        if ch == "ん":
+            nxt = peek(i + 1)
+            if not nxt or not nxt[0].isalpha() or nxt[0] in "aiueoyn":
+                out.append("nn")
+            else:
+                out.append("n")
+            i += 1
+            continue
+        if i + 1 < n and text[i : i + 2] in _KANA_TO_ROMAJI_DIGRAPHS:
+            out.append(_KANA_TO_ROMAJI_DIGRAPHS[text[i : i + 2]])
+            i += 2
+            continue
+        out.append(_KANA_TO_ROMAJI_SINGLE.get(ch, ch))
+        i += 1
+    return "".join(out)
+
+
 def input_mode_for(typo_type: str) -> str:
     if typo_type == "adjacent":
         return "qwerty"
@@ -142,6 +223,7 @@ def build_typo(conversion_rows: list[dict]) -> list[dict]:
         typo_type = item.get("typo_type", "clean")
         is_clean = bool(item.get("is_clean", False))
         input_reading = item.get("input_reading", "")
+        raw_romaji = item.get("raw_romaji", "")
         rows.append(
             {
                 "id": int(item["id"]),
@@ -153,8 +235,8 @@ def build_typo(conversion_rows: list[dict]) -> list[dict]:
                 "input_reading": input_reading,
                 "target_reading": item.get("target_reading", ""),
                 "expected": item.get("expected", ""),
-                "acceptable": [],
-                "raw_romaji": "",
+                "acceptable": item.get("acceptable") or [],
+                "raw_romaji": raw_romaji,
                 "raw_input": input_reading,
                 "input_mode": input_mode_for(typo_type),
                 "origin": "legacy300",
@@ -207,7 +289,7 @@ def build_typo(conversion_rows: list[dict]) -> list[dict]:
                 "target_reading": target_hira,
                 "expected": conv["expected"],
                 "acceptable": conv["acceptable"],
-                "raw_romaji": "",
+                "raw_romaji": kana_to_romaji(target_hira),
                 "raw_input": input_kata,
                 "input_mode": "kana",
                 "origin": "derived-clean",
@@ -220,6 +302,7 @@ def build_typo(conversion_rows: list[dict]) -> list[dict]:
     assert sum(1 for r in rows if r["is_clean"]) == 195  # 45 + 150
     assert Counter(r["input_mode"] for r in rows)["qwerty"] == 60
     assert Counter(r["input_mode"] for r in rows)["flick"] == 40
+    assert sum(1 for r in rows if r["raw_romaji"]) == 410  # 450 - flick 40
     return rows
 
 

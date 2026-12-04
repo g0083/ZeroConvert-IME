@@ -50,11 +50,12 @@ Windows (`windows/frontend/src/data/`, `src-tauri`) と Android (`android/app/sr
 | `typo_type_label` | string | 日本語表示 |
 | `is_clean` | bool | 正常入力（保持対象）かどうか |
 | `context` | string | 左文脈 |
-| `input_reading` | string | カタカナの入力読み（typo は壊れた読み） |
+| `input_reading` | string | 実IMEのローマ字→かな変換結果（カタカナ＋未確定ASCII浮き子音、`flick` はかな誤打鍵） |
 | `target_reading` | string | ひらがなの正しい読み |
 | `expected` | string | 正解表記 |
-| `acceptable` | string[] | 別解 |
-| `raw_romaji`/`raw_input` | string | ローダ互換の冗長入力。`raw_input == input_reading` |
+| `acceptable` | string[] | 別解（表記揺れ） |
+| `raw_romaji` | string | QWERTYローマ字実打鍵列（`flick` 40問を除く全410問に付与、`flick` は `""`） |
+| `raw_input` | string | ローダ互換入力（`raw_input == input_reading`） |
 | `input_mode` | string | `qwerty`（従来 `adjacent`）/`flick`（従来 `flick`）/それ以外は `kana` |
 | `origin` | string | `legacy300` / `derived-clean` |
 | `expected_action` | string | `repair`（typo）/ `preserve`（clean） |
