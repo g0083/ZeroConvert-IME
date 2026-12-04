@@ -171,7 +171,8 @@ fn is_valid_ascii_word(word: &str) -> bool {
         is_valid_email_domain(word)
     } else {
         (MIN_WORD_LEN..=MAX_WORD_LEN).contains(&word.len())
-            && word.bytes().all(|b| b.is_ascii_alphabetic())
+            && word.bytes().all(|b| b.is_ascii_alphanumeric())
+            && word.bytes().any(|b| b.is_ascii_alphabetic())
     }
 }
 
@@ -180,7 +181,8 @@ fn is_valid_ascii_prefix(prefix: &str) -> bool {
         is_email_domain_prefix(prefix)
     } else {
         (1..=MAX_WORD_LEN).contains(&prefix.len())
-            && prefix.bytes().all(|b| b.is_ascii_alphabetic())
+            && prefix.bytes().all(|b| b.is_ascii_alphanumeric())
+            && prefix.bytes().any(|b| b.is_ascii_alphabetic())
     }
 }
 
@@ -192,7 +194,11 @@ fn is_mixed_internal_case(word: &str) -> bool {
 }
 
 fn is_short_all_uppercase(word: &str) -> bool {
-    (2..=5).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_uppercase())
+    (2..=5).contains(&word.len())
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && word.bytes().any(|b| b.is_ascii_uppercase())
 }
 
 fn is_distinctive_dictionary_casing(word: &str) -> bool {
@@ -203,7 +209,9 @@ fn is_plain_title_case(word: &str) -> bool {
     let bytes = word.as_bytes();
     bytes.len() >= 2
         && bytes[0].is_ascii_uppercase()
-        && bytes[1..].iter().all(|b| b.is_ascii_lowercase())
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 fn capitalize_first(word: &str) -> String {
@@ -223,12 +231,19 @@ pub fn format_learned_candidate(canonical: &str, prefix: &str) -> String {
     if canonical.starts_with('@') || prefix.starts_with('@') {
         return canonical.to_ascii_lowercase();
     }
-    if prefix.len() >= 2 && prefix.bytes().all(|b| b.is_ascii_uppercase()) {
+    if prefix.len() >= 2
+        && prefix
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && prefix.bytes().any(|b| b.is_ascii_uppercase())
+    {
         return canonical.to_ascii_uppercase();
     }
     let prefix_lower = prefix.to_ascii_lowercase();
     if canonical.bytes().any(|b| b.is_ascii_uppercase()) {
-        if prefix.bytes().all(|b| b.is_ascii_lowercase())
+        if prefix
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
             || canonical.starts_with(prefix)
             || (prefix.len() == 1 && prefix.as_bytes()[0].is_ascii_uppercase())
         {
@@ -924,7 +939,7 @@ mod tests {
             &[
                 ("hel".to_string(), "hello".to_string()),
                 ("git".to_string(), "GitHub".to_string()),
-                ("x".to_string(), "bad123".to_string()),
+                ("x".to_string(), "12345".to_string()),
             ],
             500,
         );
@@ -932,6 +947,23 @@ mod tests {
         assert_eq!(store.suggest_learned("hel", 8)[0].text, "hello");
         assert_eq!(store.suggest_learned("git", 8)[0].text, "GitHub");
         assert_eq!(store.promoted_count(), 2);
+    }
+
+    #[test]
+    fn learns_alphanumeric_words_but_rejects_pure_digits() {
+        let mut store = EnglishLearningStore::new(None);
+
+        assert!(!store.record("1234", "1234", true, false, 100));
+        assert!(store.suggest_learned("12", 8).is_empty());
+
+        assert!(store.record("GPT4", "GPT4", false, false, 200));
+        assert!(store.record("GPT4", "GPT4", false, false, 300));
+        assert!(store.record("iOS18", "iOS18", true, false, 400));
+
+        assert_eq!(store.suggest_learned("gpt", 8)[0].text, "GPT4");
+        assert_eq!(store.suggest_learned("gpt4", 8)[0].text, "GPT4");
+        assert_eq!(store.suggest_learned("ios", 8)[0].text, "iOS18");
+        assert_eq!(store.suggest_learned("ios1", 8)[0].text, "iOS18");
     }
 
     #[test]
