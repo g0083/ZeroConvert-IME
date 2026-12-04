@@ -44,6 +44,7 @@
     "auto_commit_live_conversion": "standard",
     "auto_commit_rewind_on_backspace": false,
     "follow_input_scope_mode": false,
+    "shift_alphabet_behavior": "direct_uppercase",
     "experimental_ai_assist": true,
     "experimental_translation": false,
     "copy_translation_popup": true,

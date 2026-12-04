@@ -668,6 +668,14 @@ fn legacy_groups_from_symbol_fullwidth(
     }
 }
 
+#[derive(Debug, Default, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ShiftAlphabetBehavior {
+    #[default]
+    DirectUppercase,
+    TemporaryLatin,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct GeneralConfig {
     #[serde(default)]
@@ -729,6 +737,9 @@ pub struct GeneralConfig {
     /// Follow the focused field's InputScope when input starts.
     #[serde(default)]
     pub follow_input_scope_mode: bool,
+    /// Behavior when pressing Shift + A..Z while in kana mode.
+    #[serde(default)]
+    pub shift_alphabet_behavior: ShiftAlphabetBehavior,
     #[serde(default = "default_copy_translation_popup")]
     pub copy_translation_popup: bool,
     #[serde(default = "default_selection_popup_auto_dismiss_secs")]
@@ -765,6 +776,7 @@ impl Default for GeneralConfig {
             auto_commit_rewind_on_backspace: false,
             theme_color: default_theme_color(),
             follow_input_scope_mode: false,
+            shift_alphabet_behavior: ShiftAlphabetBehavior::default(),
             copy_translation_popup: default_copy_translation_popup(),
             selection_popup_auto_dismiss_secs: default_selection_popup_auto_dismiss_secs(),
         }
@@ -963,8 +975,9 @@ mod tests {
     use super::ConfigWriteGuard;
     use super::{
         AppConfig, AppConfigCache, ConfigError, ConfigFileStamp, DebugConfig, GeneralConfig,
-        LearningConfig, LearningMode, NumpadInputMode, ReconversionKey, ShortcutConfig, ToggleKeyBehavior, WidthMode,
-        CONFIG_VERSION, LIVE_CONVERSION_READING_VERTICAL_ADJUSTMENT_DEFAULT, SETTINGS_FILENAME,
+        LearningConfig, LearningMode, NumpadInputMode, ReconversionKey, ShiftAlphabetBehavior,
+        ShortcutConfig, ToggleKeyBehavior, WidthMode, CONFIG_VERSION,
+        LIVE_CONVERSION_READING_VERTICAL_ADJUSTMENT_DEFAULT, SETTINGS_FILENAME,
     };
     use std::{
         env,
@@ -1320,6 +1333,35 @@ mod tests {
     }
 
     #[test]
+    fn shift_alphabet_behavior_defaults_to_direct_uppercase() {
+        let default_config = GeneralConfig::default();
+        assert_eq!(
+            default_config.shift_alphabet_behavior,
+            ShiftAlphabetBehavior::DirectUppercase
+        );
+
+        let deserialized: GeneralConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            deserialized.shift_alphabet_behavior,
+            ShiftAlphabetBehavior::DirectUppercase
+        );
+
+        let temporary_latin: GeneralConfig =
+            serde_json::from_str(r#"{"shift_alphabet_behavior":"temporary_latin"}"#).unwrap();
+        assert_eq!(
+            temporary_latin.shift_alphabet_behavior,
+            ShiftAlphabetBehavior::TemporaryLatin
+        );
+
+        let direct_uppercase: GeneralConfig =
+            serde_json::from_str(r#"{"shift_alphabet_behavior":"direct_uppercase"}"#).unwrap();
+        assert_eq!(
+            direct_uppercase.shift_alphabet_behavior,
+            ShiftAlphabetBehavior::DirectUppercase
+        );
+    }
+
+    #[test]
     fn settings_without_follow_input_scope_mode_still_load() {
         let legacy = r#"{
             "jev_conversion": true,
@@ -1397,7 +1439,10 @@ mod tests {
         assert!(default_config.ctrl_space_toggle);
         assert!(default_config.alt_backquote_toggle);
         assert!(!default_config.eisu_toggle);
-        assert_eq!(default_config.toggle_key_behavior, ToggleKeyBehavior::LatinMode);
+        assert_eq!(
+            default_config.toggle_key_behavior,
+            ToggleKeyBehavior::LatinMode
+        );
         assert!(!default_config.initial_ime_open);
         assert_eq!(default_config.reconversion_key, ReconversionKey::WinSlash);
 
@@ -1405,7 +1450,10 @@ mod tests {
         assert!(deserialized.ctrl_space_toggle);
         assert!(deserialized.alt_backquote_toggle);
         assert!(!deserialized.eisu_toggle);
-        assert_eq!(deserialized.toggle_key_behavior, ToggleKeyBehavior::LatinMode);
+        assert_eq!(
+            deserialized.toggle_key_behavior,
+            ToggleKeyBehavior::LatinMode
+        );
         assert!(!deserialized.initial_ime_open);
         assert_eq!(deserialized.reconversion_key, ReconversionKey::WinSlash);
     }

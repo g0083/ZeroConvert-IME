@@ -1154,9 +1154,7 @@ fn shrink_result_indicates_server_reset_when_expected_remainder_is_empty() {
 fn shrink_result_indicates_server_reset_when_session_changed() {
     let remaining = candidates(&["ご"], &[""], "ご", &[2]);
     assert!(TextServiceFactory::shrink_result_indicates_server_reset(
-        true,
-        "",
-        &remaining,
+        true, "", &remaining,
     ));
 }
 
@@ -1466,13 +1464,15 @@ fn temporary_latin_after_space_conversion_starts_new_direct_composition() {
         corresponding_count: 6,
         ..Composition::default()
     };
+    let mut app_config = AppConfig::default();
+    app_config.general.shift_alphabet_behavior = shared::ShiftAlphabetBehavior::TemporaryLatin;
 
     let (transition, actions) = TextServiceFactory::plan_actions_for_user_action(
         &composition,
         &UserAction::Input('Ａ'),
         &InputMode::Kana,
         true,
-        &AppConfig::default(),
+        &app_config,
         true,
     )
     .expect("temporary latin should commit preview and start direct composition");
@@ -4097,13 +4097,15 @@ fn temporary_latin_after_finalized_terminal_n_starts_direct_remainder() {
         corresponding_count: 5,
         ..Composition::default()
     };
+    let mut app_config = AppConfig::default();
+    app_config.general.shift_alphabet_behavior = shared::ShiftAlphabetBehavior::TemporaryLatin;
 
     let (transition, actions) = TextServiceFactory::plan_actions_for_user_action(
         &composition,
         &UserAction::Input('Ａ'),
         &InputMode::Kana,
         true,
-        &AppConfig::default(),
+        &app_config,
         true,
     )
     .expect("temporary latin should append direct text");
@@ -4128,13 +4130,15 @@ fn temporary_latin_keeps_direct_append_without_finalized_terminal_n() {
         corresponding_count: 5,
         ..Composition::default()
     };
+    let mut app_config = AppConfig::default();
+    app_config.general.shift_alphabet_behavior = shared::ShiftAlphabetBehavior::TemporaryLatin;
 
     let (_, actions) = TextServiceFactory::plan_actions_for_user_action(
         &composition,
         &UserAction::Input('Ａ'),
         &InputMode::Kana,
         true,
-        &AppConfig::default(),
+        &app_config,
         true,
     )
     .expect("temporary latin should append direct text");
@@ -4158,13 +4162,15 @@ fn temporary_latin_keeps_direct_append_when_raw_input_suffix_remains() {
         corresponding_count: 3,
         ..Composition::default()
     };
+    let mut app_config = AppConfig::default();
+    app_config.general.shift_alphabet_behavior = shared::ShiftAlphabetBehavior::TemporaryLatin;
 
     let (_, actions) = TextServiceFactory::plan_actions_for_user_action(
         &composition,
         &UserAction::Input('Ａ'),
         &InputMode::Kana,
         true,
-        &AppConfig::default(),
+        &app_config,
         true,
     )
     .expect("temporary latin should keep direct append when suffix remains");
@@ -4172,6 +4178,171 @@ fn temporary_latin_keeps_direct_append_when_raw_input_suffix_remains() {
     assert_eq!(
         actions,
         vec![
+            ClientAction::SetTemporaryLatin(true),
+            ClientAction::AppendTextDirect("A".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn shift_alphabet_default_direct_uppercase_in_none_does_not_enter_temporary_latin() {
+    let composition = Composition::default();
+
+    let (transition, actions) = TextServiceFactory::plan_actions_for_user_action(
+        &composition,
+        &UserAction::Input('X'),
+        &InputMode::Kana,
+        true,
+        &AppConfig::default(),
+        true,
+    )
+    .expect("direct uppercase should start composition with direct text");
+
+    assert_eq!(transition, CompositionState::Composing);
+    assert_eq!(
+        actions,
+        vec![
+            ClientAction::StartComposition,
+            ClientAction::AppendTextDirect("X".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn shift_alphabet_default_direct_uppercase_keeps_subsequent_lowercase_in_kana() {
+    let composition = Composition {
+        state: CompositionState::Composing,
+        preview: "わたし".to_string(),
+        raw_input: "watasi".to_string(),
+        raw_hiragana: "わたし".to_string(),
+        corresponding_count: 6,
+        ..Composition::default()
+    };
+
+    let (transition, upper_actions) = TextServiceFactory::plan_actions_for_user_action(
+        &composition,
+        &UserAction::Input('X'),
+        &InputMode::Kana,
+        true,
+        &AppConfig::default(),
+        true,
+    )
+    .expect("direct uppercase should append direct text without temporary latin");
+
+    assert_eq!(transition, CompositionState::Composing);
+    assert_eq!(
+        upper_actions,
+        vec![ClientAction::AppendTextDirect("X".to_string())]
+    );
+
+    let after_upper = Composition {
+        state: CompositionState::Composing,
+        preview: "わたしX".to_string(),
+        raw_input: "watasiX".to_string(),
+        raw_hiragana: "わたしX".to_string(),
+        corresponding_count: 7,
+        temporary_latin: false,
+        ..Composition::default()
+    };
+    let (next_transition, lower_actions) = TextServiceFactory::plan_actions_for_user_action(
+        &after_upper,
+        &UserAction::Input('z'),
+        &InputMode::Kana,
+        false,
+        &AppConfig::default(),
+        false,
+    )
+    .expect("following lowercase should stay in kana romaji mode");
+
+    assert_eq!(next_transition, CompositionState::Composing);
+    assert_eq!(
+        lower_actions,
+        vec![ClientAction::AppendText("z".to_string())]
+    );
+}
+
+#[test]
+fn shift_alphabet_default_direct_uppercase_after_finalized_terminal_n_shrinks_without_temporary_latin(
+) {
+    let composition = Composition {
+        state: CompositionState::Composing,
+        preview: "加減".to_string(),
+        raw_input: "kagen".to_string(),
+        raw_hiragana: "かげん".to_string(),
+        corresponding_count: 5,
+        ..Composition::default()
+    };
+
+    let (transition, actions) = TextServiceFactory::plan_actions_for_user_action(
+        &composition,
+        &UserAction::Input('Ａ'),
+        &InputMode::Kana,
+        true,
+        &AppConfig::default(),
+        true,
+    )
+    .expect("direct uppercase after finalized terminal n should shrink without temporary latin");
+
+    assert_eq!(transition, CompositionState::Composing);
+    assert_eq!(
+        actions,
+        vec![ClientAction::ShrinkTextDirect("A".to_string())]
+    );
+}
+
+#[test]
+fn shift_alphabet_default_direct_uppercase_after_space_conversion_omits_temporary_latin() {
+    let composition = Composition {
+        state: CompositionState::Previewing,
+        preview: "今日は".to_string(),
+        raw_input: "kyouha".to_string(),
+        raw_hiragana: "きょうは".to_string(),
+        corresponding_count: 6,
+        ..Composition::default()
+    };
+
+    let (transition, actions) = TextServiceFactory::plan_actions_for_user_action(
+        &composition,
+        &UserAction::Input('Ａ'),
+        &InputMode::Kana,
+        true,
+        &AppConfig::default(),
+        true,
+    )
+    .expect("direct uppercase after preview should commit preview and append direct text");
+
+    assert_eq!(transition, CompositionState::Composing);
+    assert_eq!(
+        actions,
+        vec![
+            ClientAction::EndComposition,
+            ClientAction::StartComposition,
+            ClientAction::AppendTextDirect("A".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn shift_alphabet_temporary_latin_setting_enters_temporary_latin_from_none() {
+    let composition = Composition::default();
+    let mut app_config = AppConfig::default();
+    app_config.general.shift_alphabet_behavior = shared::ShiftAlphabetBehavior::TemporaryLatin;
+
+    let (transition, actions) = TextServiceFactory::plan_actions_for_user_action(
+        &composition,
+        &UserAction::Input('A'),
+        &InputMode::Kana,
+        true,
+        &app_config,
+        true,
+    )
+    .expect("temporary latin setting should enter temporary latin from none");
+
+    assert_eq!(transition, CompositionState::Composing);
+    assert_eq!(
+        actions,
+        vec![
+            ClientAction::StartComposition,
             ClientAction::SetTemporaryLatin(true),
             ClientAction::AppendTextDirect("A".to_string()),
         ]
