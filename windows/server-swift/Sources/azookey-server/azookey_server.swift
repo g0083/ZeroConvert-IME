@@ -1554,6 +1554,26 @@ struct LearningSelectionStore: Codable, Sendable, ExpressibleByDictionaryLiteral
         return results
     }
 
+    func matchedPrefixes(
+        of fullRuby: String,
+        maxCount: Int = 3
+    ) -> [(ruby: String, records: [Record])] {
+        let normalized = normalizedLearningRuby(fullRuby)
+        guard normalized.count >= 3, maxCount > 0 else { return [] }
+        var matches: [(ruby: String, records: [Record], lastUsedEpochMs: Int64)] = []
+        for ruby in recentRubies where ruby.count >= 2 && ruby.count < normalized.count && normalized.hasPrefix(ruby) {
+            let explicitRecords = (entriesByRuby[ruby] ?? []).filter { $0.explicitCount > 0 }
+            guard let latest = explicitRecords.map(\.lastUsedEpochMs).max() else { continue }
+            matches.append((ruby, explicitRecords, latest))
+        }
+        matches.sort {
+            if $0.ruby.count != $1.ruby.count { return $0.ruby.count > $1.ruby.count }
+            if $0.lastUsedEpochMs != $1.lastUsedEpochMs { return $0.lastUsedEpochMs > $1.lastUsedEpochMs }
+            return $0.ruby < $1.ruby
+        }
+        return matches.prefix(maxCount).map { ($0.ruby, $0.records) }
+    }
+
     private struct Snapshot: Codable {
         let version: Int
         let entriesByRuby: [String: [Record]]
@@ -1689,12 +1709,45 @@ func synthesizeLearnedCandidate(
 
 nonisolated(unsafe) var currentUserDictionaryEntries: [DicdataElement] = []
 
+func findLearnedPrefixSegmentBoundary(
+    in data: [DicdataElement],
+    matchingRuby: String
+) -> Int? {
+    var accumulated = ""
+    for (index, element) in data.enumerated() {
+        accumulated += normalizedLearningRuby(element.ruby)
+        if accumulated == matchingRuby {
+            return index + 1 < data.count ? index + 1 : nil
+        }
+        if accumulated.count >= matchingRuby.count || !matchingRuby.hasPrefix(accumulated) {
+            return nil
+        }
+    }
+    return nil
+}
+
+func prefixComposingCount(
+    in composingText: ComposingText,
+    forSurfaceCount surfaceCount: Int
+) -> ComposingCount? {
+    guard surfaceCount > 0, surfaceCount <= composingText.convertTarget.count else {
+        return nil
+    }
+    let boundaries = composingText.inputIndexToSurfaceIndexMap()
+    guard let inputIndex = boundaries.filter({ $0.value == surfaceCount }).map(\.key).max(),
+          inputIndex > 0 else {
+        return nil
+    }
+    return .inputCount(inputIndex)
+}
+
 func prioritizeLearningSelectionOverrides<Element>(
     _ elements: [Element],
     ruby: String,
     expandedPrefixRubies: [String] = [],
     leftContext: String = "",
     nowEpochMs: Int64 = learningEpochMilliseconds(),
+    prefixComposingCount: ((Int) -> ComposingCount?)? = nil,
     candidate: (Element) -> Candidate,
     synthesizeElement: ((Candidate) -> Element)? = nil
 ) -> [Element] {
@@ -1751,6 +1804,102 @@ func prioritizeLearningSelectionOverrides<Element>(
         for record in secondary {
             if record.explicitCount == 0 && insertionIndex == 0 { continue }
             if place(record, at: insertionIndex) { insertionIndex += 1 }
+        }
+    } else if mayReadLearning, let synthesizeElement, normalizedRuby.count >= 3 {
+        let prefixOverrideMatches = learningSelectionOverrides.matchedPrefixes(
+            of: normalizedRuby, maxCount: 3
+        )
+        if !prefixOverrideMatches.isEmpty {
+            let modelTopIsUserDict = results.first.map {
+                candidate($0).data.contains {
+                    $0.metadata.contains(.isFromUserDictionary) && !$0.metadata.contains(.isKeyboardTypoCorrection)
+                }
+            } ?? false
+            var promotedFullSpans = 0
+            for (storedRuby, records) in prefixOverrideMatches {
+                let ordered = records.map { ($0, $0.matchingContextCount(leftContext)) }.sorted {
+                    if $0.1 != $1.1 { return $0.1 > $1.1 }
+                    if $0.0.lastUsedEpochMs != $1.0.lastUsedEpochMs { return $0.0.lastUsedEpochMs > $1.0.lastUsedEpochMs }
+                    if $0.1 == 0 && $0.0.explicitCount != $1.0.explicitCount {
+                        return $0.0.explicitCount > $1.0.explicitCount
+                    }
+                    return $0.0.output < $1.0.output
+                }
+                guard let (record, contextCount) = ordered.first else { continue }
+                let age = Double(nowEpochMs) - Double(record.lastUsedEpochMs)
+                let recentOverride = leftContext.isEmpty
+                    ? (age <= 86_400_000 || (record.explicitCount >= 2 && age <= 14 * 86_400_000))
+                    : (record.explicitCount >= 3 && age <= 30 * 60_000)
+                let promoteToTop = contextCount > 0 || (recentOverride && !modelTopIsUserDict)
+
+                // (A) Synthesize a full-span candidate by replacing the learned prefix segment.
+                if let baseMatch = results.lazy.compactMap({ element -> (Candidate, Int)? in
+                    let item = candidate(element)
+                    guard learningCandidateRuby(item) == normalizedRuby,
+                          let splitIndex = findLearnedPrefixSegmentBoundary(in: item.data, matchingRuby: storedRuby) else {
+                        return nil
+                    }
+                    return (item, splitIndex)
+                }).first {
+                    let (baseCandidate, splitIndex) = baseMatch
+                    let existingPrefixSurface = baseCandidate.data[..<splitIndex].reduce(into: "") { $0 += $1.word }
+                    if existingPrefixSurface != record.output {
+                        let suffixElements = Array(baseCandidate.data[splitIndex...])
+                        let rewrittenText = record.output + suffixElements.reduce(into: "") { $0 += $1.word }
+                        let targetIndex = promoteToTop ? promotedFullSpans : min(max(promotedFullSpans, 1), results.count)
+                        if let existingIndex = results.firstIndex(where: {
+                            let item = candidate($0)
+                            return learningCandidateRuby(item) == normalizedRuby && learningCandidateOutput(item) == rewrittenText
+                        }) {
+                            if existingIndex > targetIndex {
+                                let moved = results.remove(at: existingIndex)
+                                results.insert(moved, at: targetIndex)
+                                if promoteToTop { promotedFullSpans += 1 }
+                            } else if promoteToTop && existingIndex == targetIndex {
+                                promotedFullSpans += 1
+                            }
+                        } else {
+                            let prefixElement = DicdataElement(
+                                word: record.output,
+                                ruby: storedRuby,
+                                cid: CIDData.一般名詞.cid,
+                                mid: MIDData.一般.mid,
+                                value: -1
+                            )
+                            let rewritten = Candidate(
+                                text: rewrittenText,
+                                value: baseCandidate.value,
+                                composingCount: baseCandidate.composingCount,
+                                lastMid: baseCandidate.lastMid,
+                                data: [prefixElement] + suffixElements
+                            )
+                            results.insert(synthesizeElement(rewritten), at: targetIndex)
+                            if promoteToTop { promotedFullSpans += 1 }
+                        }
+                    }
+                }
+
+                // (B) Also surface the learned phrase itself as a partial clause candidate.
+                if let partialCount = prefixComposingCount?(storedRuby.count) {
+                    let alreadyPresent = results.contains {
+                        let item = candidate($0)
+                        return learningCandidateRuby(item) == storedRuby && learningCandidateOutput(item) == record.output
+                    }
+                    if !alreadyPresent {
+                        let normalizedRubyCount = normalizedRuby.count
+                        let partialInsertIndex = results.lastIndex {
+                            let item = candidate($0)
+                            return item.rubyCount == normalizedRubyCount && learningCandidateRuby(item) == normalizedRuby
+                        }.map { $0 + 1 } ?? min(1, results.count)
+                        let partialCandidate = synthesizeLearnedCandidate(
+                            word: record.output,
+                            ruby: storedRuby,
+                            composingCount: partialCount
+                        )
+                        results.insert(synthesizeElement(partialCandidate), at: partialInsertIndex)
+                    }
+                }
+            }
         }
     }
 
@@ -3174,6 +3323,132 @@ func confidentKeyboardTypoCorrectionForZenzaiMerge(
     }
 
     return nil
+}
+
+private func isAsciiOrFullwidthDigit(_ ch: Character) -> Bool {
+    guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else {
+        return false
+    }
+    return (scalar.value >= 0x30 && scalar.value <= 0x39)
+        || (scalar.value >= 0xFF10 && scalar.value <= 0xFF19)
+}
+
+private func isJapaneseKanaCharacter(_ ch: Character) -> Bool {
+    guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else {
+        return false
+    }
+    return (scalar.value >= 0x3041 && scalar.value <= 0x3096)
+        || (scalar.value >= 0x30A1 && scalar.value <= 0x30FA)
+        || scalar.value == 0x30FC
+}
+
+struct LeadingDigitPrefixSplit {
+    let digitPrefix: String
+    let digitInputCount: Int
+    let suffixComposingText: ComposingText
+    let suffixFullSurfaceCount: Int
+}
+
+func leadingDigitPrefixSplit(
+    for composingText: ComposingText,
+    maxSuffixInputCount: Int = 24
+) -> LeadingDigitPrefixSplit? {
+    let surfaceChars = Array(composingText.convertTarget)
+    var digitCount = 0
+    while digitCount < surfaceChars.count, isAsciiOrFullwidthDigit(surfaceChars[digitCount]) {
+        digitCount += 1
+    }
+    guard digitCount > 0, digitCount <= 8, digitCount < surfaceChars.count else {
+        return nil
+    }
+    guard isJapaneseKanaCharacter(surfaceChars[digitCount]) else {
+        return nil
+    }
+    let boundaries = composingText.inputIndexToSurfaceIndexMap()
+    guard let digitInputCount = boundaries.filter({ $0.value == digitCount }).map(\.key).max(),
+          digitInputCount > 0,
+          digitInputCount < composingText.input.count else {
+        return nil
+    }
+    let remainingElements = Array(composingText.input.dropFirst(digitInputCount).prefix(maxSuffixInputCount))
+    guard !remainingElements.isEmpty else {
+        return nil
+    }
+    var suffixComposingText = ComposingText()
+    suffixComposingText.insertAtCursorPosition(remainingElements)
+    guard !suffixComposingText.convertTarget.isEmpty else {
+        return nil
+    }
+    return LeadingDigitPrefixSplit(
+        digitPrefix: String(surfaceChars.prefix(digitCount)),
+        digitInputCount: digitInputCount,
+        suffixComposingText: suffixComposingText,
+        suffixFullSurfaceCount: surfaceChars.count - digitCount
+    )
+}
+
+func mergeLeadingDigitPrefixSupplementCandidates(
+    baseCandidates: [Candidate],
+    suffixCandidates: [Candidate],
+    split: LeadingDigitPrefixSplit,
+    hiragana: String,
+    maxAdded: Int = 24
+) -> [Candidate] {
+    guard maxAdded > 0, !suffixCandidates.isEmpty else {
+        return baseCandidates
+    }
+    var seenTexts = Set<String>(minimumCapacity: baseCandidates.count + maxAdded)
+    for candidate in baseCandidates {
+        seenTexts.insert(constructCandidateString(candidate: candidate, hiragana: hiragana))
+    }
+    let suffixSurfaceLimit = split.suffixComposingText.convertTarget.count
+    let digitRuby = normalizedLearningRuby(split.digitPrefix)
+    let digitElement = DicdataElement(
+        word: split.digitPrefix,
+        ruby: digitRuby,
+        cid: CIDData.一般名詞.cid,
+        mid: MIDData.一般.mid,
+        value: -1
+    )
+    var added: [Candidate] = []
+    added.reserveCapacity(min(maxAdded, suffixCandidates.count))
+    for candidate in suffixCandidates {
+        guard !candidate.text.isEmpty,
+              candidate.rubyCount > 0,
+              candidate.rubyCount <= suffixSurfaceLimit else {
+            continue
+        }
+        let suffixInputCount = resolveCandidateComposition(
+            composingText: split.suffixComposingText,
+            candidateComposingCount: candidate.composingCount
+        ).correspondingCount
+        guard suffixInputCount > 0 else {
+            continue
+        }
+        let combinedText = split.digitPrefix + candidate.text
+        let prefixedCandidate = Candidate(
+            text: combinedText,
+            value: candidate.value,
+            composingCount: .inputCount(split.digitInputCount + suffixInputCount),
+            lastMid: candidate.lastMid,
+            data: [digitElement] + candidate.data
+        )
+        let displayText = constructCandidateString(candidate: prefixedCandidate, hiragana: hiragana)
+        guard seenTexts.insert(displayText).inserted else {
+            continue
+        }
+        added.append(prefixedCandidate)
+        if added.count >= maxAdded {
+            break
+        }
+    }
+    guard !added.isEmpty else {
+        return baseCandidates
+    }
+    var results = baseCandidates
+    let insertionIndex = results.firstIndex { $0.rubyCount <= split.digitPrefix.count } ?? results.count
+    results.insert(contentsOf: added, at: insertionIndex)
+    return results
 }
 
 func mergeZenzaiMainResultsWithNormalNBest(
@@ -5277,13 +5552,34 @@ func get_composed_text_impl(
         }
     }
     let mergeExactStart = performanceEnabled ? performanceNow() : 0
-    let mergedExactResults = normalNBestConverted.map {
+    var mergedExactResults = normalNBestConverted.map {
         mergeZenzaiMainResultsWithNormalNBest(
             zenzaiResults: zenzaiMainResults,
             normalNBestResults: softAnchorSupplementMainResults ?? $0.mainResults,
             hiragana: previewHiragana
         )
     } ?? zenzaiMainResults
+    if suffixAfterCursor.isEmpty,
+       !hasTrailingRoman,
+       let digitSplit = leadingDigitPrefixSplit(for: previewComposingText) {
+        var digitSupplementOptions = optionsForNormalNBestSupplement(from: options)
+        digitSupplementOptions.N_best = min(digitSupplementOptions.N_best, 10)
+        let suffixConverted = requestNormalNBestSupplementCandidates(
+            converter: useZenzai ? normalNBestSupplementConverter : converter,
+            inputData: digitSplit.suffixComposingText,
+            options: digitSupplementOptions,
+            sessionID: "digit-prefix-supplement",
+            stage: "request_digit_prefix_supplement",
+            operation: "get_composed_text_digit_prefix",
+            diagnosticDetails: diagnosticDetails
+        )
+        mergedExactResults = mergeLeadingDigitPrefixSupplementCandidates(
+            baseCandidates: mergedExactResults,
+            suffixCandidates: suffixConverted.firstClauseResults + suffixConverted.mainResults,
+            split: digitSplit,
+            hiragana: previewHiragana
+        )
+    }
     let mergeExactMs = performanceEnabled ? elapsedPerformanceMilliseconds(since: mergeExactStart) : 0
     let pendingRomanCompletions: [Candidate]
     if completePendingRoman {
@@ -5413,6 +5709,9 @@ func get_composed_text_impl(
         ruby: previewHiragana,
         expandedPrefixRubies: expandedPrefixRubies,
         leftContext: contextString,
+        prefixComposingCount: { surfaceCount in
+            prefixComposingCount(in: previewComposingText, forSurfaceCount: surfaceCount)
+        },
         candidate: { $0 },
         synthesizeElement: { $0 }
     )

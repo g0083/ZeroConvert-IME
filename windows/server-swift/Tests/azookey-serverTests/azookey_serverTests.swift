@@ -987,6 +987,101 @@ private func testCandidate(
     }
 }
 
+@Test func prioritizeLearningSelectionOverridesAppliesLearnedPrefixToLongerSentence() async throws {
+    let baseSentence = Candidate(
+        text: "1元の授業頑張って",
+        value: -10,
+        composingCount: .inputCount(14),
+        lastMid: MIDData.一般.mid,
+        data: [
+            DicdataElement(word: "1", ruby: "1", cid: CIDData.一般名詞.cid, mid: MIDData.一般.mid, value: -1),
+            DicdataElement(word: "元", ruby: "ゲン", cid: CIDData.一般名詞.cid, mid: MIDData.一般.mid, value: -1),
+            DicdataElement(word: "の", ruby: "ノ", cid: CIDData.一般名詞.cid, mid: MIDData.一般.mid, value: -1),
+            DicdataElement(word: "授業", ruby: "ジュギョウ", cid: CIDData.一般名詞.cid, mid: MIDData.一般.mid, value: -1),
+            DicdataElement(word: "頑張って", ruby: "ガンバッテ", cid: CIDData.一般名詞.cid, mid: MIDData.一般.mid, value: -1),
+        ]
+    )
+    let digitOnly = testCandidate(word: "1", ruby: "1", composingCount: .inputCount(1))
+
+    await MainActor.run {
+        let previousLearningType = currentLearningType
+        let previousLearningSelectionOverrides = learningSelectionOverrides
+        let previousPredictiveConversion = config["predictiveConversion"]
+        defer {
+            currentLearningType = previousLearningType
+            learningSelectionOverrides = previousLearningSelectionOverrides
+            config["predictiveConversion"] = previousPredictiveConversion
+        }
+
+        currentLearningType = .inputAndOutput
+        config["predictiveConversion"] = false
+        learningSelectionOverrides = [:]
+        learningSelectionOverrides.record(
+            output: "1限の授業",
+            for: "1ゲンノジュギョウ",
+            explicit: true
+        )
+
+        var composing = ComposingText()
+        composing.insertAtCursorPosition("1げんのじゅぎょうがんばって", inputStyle: .direct)
+        let prioritized = prioritizeLearningSelectionOverrides(
+            [baseSentence, digitOnly],
+            ruby: "1げんのじゅぎょうがんばって",
+            prefixComposingCount: { surfaceCount in
+                prefixComposingCount(in: composing, forSurfaceCount: surfaceCount)
+            },
+            candidate: { $0 },
+            synthesizeElement: { $0 }
+        )
+
+        #expect(prioritized.map(\.text) == ["1限の授業頑張って", "1元の授業頑張って", "1限の授業", "1"])
+        #expect(prioritized[2].composingCount == .inputCount(9))
+    }
+}
+
+@Test func leadingDigitPrefixSplitAndMergeAddsPartialCandidatesBeforeBareDigits() async throws {
+    var composing = ComposingText()
+    composing.insertAtCursorPosition("1げんのじゅぎょうがんばって", inputStyle: .direct)
+
+    let split = leadingDigitPrefixSplit(for: composing)
+    #expect(split != nil)
+    #expect(split?.digitPrefix == "1")
+    #expect(split?.digitInputCount == 1)
+    #expect(split?.suffixComposingText.convertTarget == "げんのじゅぎょうがんばって")
+
+    var pureKana = ComposingText()
+    pureKana.insertAtCursorPosition("げんのじゅぎょうがんばって", inputStyle: .direct)
+    #expect(leadingDigitPrefixSplit(for: pureKana) == nil)
+
+    let fullSentence = testCandidate(
+        word: "1元の授業頑張って",
+        ruby: "1ゲンノジュギョウガンバッテ",
+        composingCount: .inputCount(14)
+    )
+    let existingPartial = testCandidate(
+        word: "1現",
+        ruby: "1ゲン",
+        composingCount: .inputCount(3)
+    )
+    let bareDigit = testCandidate(word: "1", ruby: "1", composingCount: .inputCount(1))
+    let circledDigit = testCandidate(word: "①", ruby: "1", composingCount: .inputCount(1))
+
+    let suffixGen1 = testCandidate(word: "限", ruby: "ゲン", composingCount: .inputCount(2))
+    let suffixGen2 = testCandidate(word: "現", ruby: "ゲン", composingCount: .inputCount(2))
+    let suffixGen3 = testCandidate(word: "原", ruby: "ゲン", composingCount: .inputCount(2))
+
+    let merged = mergeLeadingDigitPrefixSupplementCandidates(
+        baseCandidates: [fullSentence, existingPartial, bareDigit, circledDigit],
+        suffixCandidates: [suffixGen1, suffixGen2, suffixGen3],
+        split: split!,
+        hiragana: "1げんのじゅぎょうがんばって"
+    )
+
+    #expect(merged.map(\.text) == ["1元の授業頑張って", "1現", "1限", "1原", "1", "①"])
+    #expect(merged[2].composingCount == .inputCount(3))
+    #expect(merged[3].composingCount == .inputCount(3))
+}
+
 @Test func prioritizeLearningSelectionOverridesPreservesMultipleLRUOrder() async throws {
     let c1 = testCandidate(word: "効果", ruby: "コウカ", composingCount: .inputCount(3))
     let c2 = testCandidate(word: "硬化", ruby: "コウカ", composingCount: .inputCount(3))
