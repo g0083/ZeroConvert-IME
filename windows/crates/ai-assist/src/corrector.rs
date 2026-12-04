@@ -236,6 +236,7 @@ pub fn suggest_composition_outcome(
         input_mode,
         config,
     )
+    .or_else(|| suggest_composition_heuristic(context, reading, baseline, config))
     .filter(|s| s.surface != baseline && s.surface != reading) else {
         return CorrectionOutcome::None;
     };
@@ -2136,5 +2137,59 @@ mod tests {
             &config,
         );
         assert_eq!(revert, CorrectionOutcome::None);
+
+        // When the native channel worker responds with no candidate (Some(None)),
+        // suggest_composition_outcome must still fall back to deterministic heuristics
+        // without calling the worker a second time (matching legacy suggest_windows_composition).
+        struct EmptyWorker(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+        impl runtime::CompletionBackend for EmptyWorker {
+            fn allow_native_worker(&self) -> bool {
+                true
+            }
+            fn wait_for_native_worker(&self) -> bool {
+                true
+            }
+            fn complete(&self, _: u16, _: &str, _: &Value, _: u64) -> Option<Value> {
+                None
+            }
+            fn keyboard_repair_with_hints(
+                &self,
+                _raw: &str,
+                input: &str,
+                _context: &str,
+                _touch_hints: &str,
+                _input_mode: &str,
+                _timeout_ms: u64,
+            ) -> Option<Option<Value>> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(Some(json!({"observed": input})))
+            }
+        }
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker_config = AiAssistConfig {
+            enabled: true,
+            corrector_port: runtime::PREDICTION_SERVER_PORT,
+            ..Default::default()
+        };
+        runtime::with_backend(Box::new(EmptyWorker(calls.clone())), || {
+            let outcome = suggest_composition_outcome(
+                "",
+                "おつくれさまでした",
+                "おつくれさまでした",
+                "otukuresamadeshita",
+                "",
+                "",
+                None,
+                AutoTypoCorrectionStrength::Standard,
+                &worker_config,
+            );
+            match outcome {
+                CorrectionOutcome::Suggestion { suggestion, .. } => {
+                    assert_eq!(suggestion.surface, "おつかれさまでした");
+                }
+                other => panic!("expected heuristic fallback suggestion, got {other:?}"),
+            }
+        });
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
