@@ -12,6 +12,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -19,6 +21,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,7 +68,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -119,6 +124,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -2541,44 +2547,21 @@ fun MainScreen(
             )
 
             if (keyboardSelected) {
+                val initialTabPage = remember { selectedTabIndex.coerceIn(SettingsTabs.indices) }
                 val pagerState = rememberPagerState(
-                    initialPage = selectedTabIndex.coerceIn(SettingsTabs.indices),
+                    initialPage = initialTabPage,
                     pageCount = { SettingsTabs.size }
                 )
-                var pendingTabTarget by remember { mutableStateOf<Int?>(null) }
-                LaunchedEffect(pagerState.settledPage) {
-                    selectedTabIndex = pagerState.settledPage
-                }
-                val activeTabIndex = (pendingTabTarget ?: pagerState.currentPage)
-                    .coerceIn(SettingsTabs.indices)
-                SettingsTabBar(
-                    tabs = SettingsTabs,
-                    currentIndex = activeTabIndex,
-                    palette = palette,
-                    onSelected = { index ->
-                        val target = index.coerceIn(SettingsTabs.indices)
-                        if (target != activeTabIndex) {
-                            pendingTabTarget = target
-                            coroutineScope.launch {
-                                try {
-                                    pagerState.animateScrollToPage(
-                                        page = target,
-                                        animationSpec = tween(
-                                            durationMillis = settingsTabTransitionDurationMillis(
-                                                fromPage = pagerState.currentPage,
-                                                toPage = target
-                                            ),
-                                            easing = FastOutSlowInEasing
-                                        )
-                                    )
-                                } finally {
-                                    if (pendingTabTarget == target) {
-                                        pendingTabTarget = null
-                                    }
-                                }
-                            }
+                LaunchedEffect(pagerState) {
+                    snapshotFlow { pagerState.settledPage }
+                        .distinctUntilChanged()
+                        .collect { page ->
+                            selectedTabIndex = page
                         }
-                    }
+                }
+                SettingsSyncedTabBar(
+                    pagerState = pagerState,
+                    palette = palette
                 )
                 HorizontalPager(
                     state = pagerState,
@@ -2588,9 +2571,11 @@ fun MainScreen(
                     verticalAlignment = Alignment.Top,
                     flingBehavior = PagerDefaults.flingBehavior(
                         state = pagerState,
-                        pagerSnapDistance = PagerSnapDistance.atMost(1)
+                        pagerSnapDistance = PagerSnapDistance.atMost(1),
+                        snapAnimationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        snapPositionalThreshold = 0.25f
                     ),
-                    beyondBoundsPageCount = 0,
+                    beyondBoundsPageCount = 1,
                     key = { page -> SettingsTabs[page].id }
                 ) { page ->
                     val pageScrollState = rememberScrollState()
@@ -2732,6 +2717,51 @@ fun MainScreen(
         }
         }
     }
+}
+
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SettingsSyncedTabBar(
+    pagerState: PagerState,
+    palette: ZeroConPalette
+) {
+    val scope = rememberCoroutineScope()
+    var pendingTabTarget by remember { mutableStateOf<Int?>(null) }
+    val activeTabIndex by remember(pagerState) {
+        derivedStateOf {
+            (pendingTabTarget ?: pagerState.currentPage).coerceIn(SettingsTabs.indices)
+        }
+    }
+    SettingsTabBar(
+        tabs = SettingsTabs,
+        currentIndex = activeTabIndex,
+        palette = palette,
+        onSelected = { index ->
+            val target = index.coerceIn(SettingsTabs.indices)
+            if (target != activeTabIndex) {
+                pendingTabTarget = target
+                scope.launch {
+                    try {
+                        pagerState.animateScrollToPage(
+                            page = target,
+                            animationSpec = tween(
+                                durationMillis = settingsTabTransitionDurationMillis(
+                                    fromPage = pagerState.currentPage,
+                                    toPage = target
+                                ),
+                                easing = FastOutSlowInEasing
+                            )
+                        )
+                    } finally {
+                        if (pendingTabTarget == target) {
+                            pendingTabTarget = null
+                        }
+                    }
+                }
+            }
+        }
+    )
 }
 
 @Composable
