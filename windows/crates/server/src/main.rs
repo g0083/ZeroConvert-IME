@@ -6015,6 +6015,10 @@ mod english_learning_rpc_tests {
 
     #[test]
     fn snapshot_plan_selects_fast_path_only_for_safe_single_element_tail_append() {
+        use crate::{
+            plan_snapshot_apply, CachedCompositionSnapshot, NormalizedElement, NormalizedPiece,
+            SnapshotApplyPlan, INPUT_STYLE_DIRECT, INPUT_STYLE_FROZEN, INPUT_STYLE_ROMAN2KANA,
+        };
         let elem = |ch: char, style: i32| NormalizedElement {
             piece: NormalizedPiece::Char(ch),
             style,
@@ -6110,6 +6114,10 @@ mod english_learning_rpc_tests {
 
     #[test]
     fn normalize_composition_snapshot_expands_text_and_validates_bounds() {
+        use crate::{
+            normalize_composition_snapshot, NormalizedElement, NormalizedPiece,
+            INPUT_STYLE_DIRECT, INPUT_STYLE_ROMAN2KANA,
+        };
         let snapshot = shared::proto::CompositionSnapshot {
             elements: vec![
                 shared::proto::CompositionElement {
