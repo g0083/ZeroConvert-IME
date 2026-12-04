@@ -33,8 +33,8 @@ impl TranslationCancel {
         self.cancelled.load(Ordering::Relaxed)
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_cancelled_for_test(&self) -> bool {
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub fn is_cancelled_for_test(&self) -> bool {
         self.is_cancelled()
     }
 }

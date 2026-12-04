@@ -797,9 +797,9 @@ impl TextServiceFactory {
     #[inline]
     fn should_shrink_before_direct_append(
         composition: &Composition,
-        direct_shift_alphabet: bool,
+        enter_temporary_latin: bool,
     ) -> bool {
-        direct_shift_alphabet
+        enter_temporary_latin
             && composition.suffix.is_empty()
             && composition.raw_input.ends_with('n')
             && composition.raw_hiragana.ends_with('ん')
@@ -5486,7 +5486,7 @@ impl TextServiceFactory {
                 actions.push(ClientAction::SetTemporaryLatin(true));
             }
             let append_action =
-                if Self::should_shrink_before_direct_append(composition, direct_shift_alphabet) {
+                if Self::should_shrink_before_direct_append(composition, enter_temporary_latin) {
                     ClientAction::ShrinkTextDirect(text.clone())
                 } else {
                     ClientAction::AppendTextDirect(text.clone())

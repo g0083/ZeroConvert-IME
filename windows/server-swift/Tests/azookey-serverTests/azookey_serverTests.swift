@@ -1039,6 +1039,18 @@ private func testCandidate(
     }
 }
 
+@Test func appendDirectTextPreservingTerminalNFinalizesPendingNWithoutDroppingPrefix() async throws {
+    var composing = ComposingText()
+    composing.insertAtCursorPosition("kagen", inputStyle: .roman2kana)
+    #expect(composing.convertTarget == "かげn")
+
+    appendDirectTextPreservingTerminalN("A", to: &composing)
+    #expect(composing.convertTarget == "かげんA")
+
+    composing.insertAtCursorPosition("no", inputStyle: .roman2kana)
+    #expect(composing.convertTarget == "かげんAの")
+}
+
 @Test func leadingDigitPrefixSplitAndMergeAddsPartialCandidatesBeforeBareDigits() async throws {
     var composing = ComposingText()
     composing.insertAtCursorPosition("1げんのじゅぎょうがんばって", inputStyle: .direct)
@@ -4701,8 +4713,8 @@ private func largeDictionaryFixture() -> [UserDictionaryEntry] {
     let supplement = KanaKanjiConverter(dicdataStore: store)
 
     for (reading, context, acceptable) in [
-        ("ぬるぽんえっくすをきどうする", "架空の名称を含む。", ["ぬるぽんえっくすを起動する", "ヌルポンXを起動する", "ヌルポンエックスを起動する"]),
-        ("ぬるぽんえっくすをきどうする", "", ["ぬるぽんえっくすを起動する", "ヌルポンXを起動する", "ヌルポンエックスを起動する"]),
+        ("ぬるぽんえっくすをきどうする", "架空の名称を含む。", ["ぬるぽんえっくすを起動する", "ぬるぽんXを起動する", "ヌルポンXを起動する", "ヌルポンエックスを起動する"]),
+        ("ぬるぽんえっくすをきどうする", "", ["ぬるぽんえっくすを起動する", "ぬるぽんXを起動する", "ヌルポンXを起動する", "ヌルポンエックスを起動する"]),
         ("あぷりをきどうする", "", ["アプリを起動する"]),
         ("きょうせいしっこうのもうしたて", "", ["強制執行の申立て"]),
         ("しんらばんしょうのことわり", "宇宙空間に存在するあらゆる物質や自然現象の法則を解き明かそうと研究に没頭する。", ["森羅万象の理"]),

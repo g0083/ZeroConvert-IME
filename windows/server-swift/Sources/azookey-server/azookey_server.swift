@@ -4471,6 +4471,27 @@ public func append_text(
     return _strdup(composingText.convertTarget)!
 }
 
+func appendDirectTextPreservingTerminalN(
+    _ inputString: String,
+    to target: inout ComposingText
+) {
+    if !inputString.isEmpty,
+       target.isAtEndIndex,
+       target.convertTarget.last == "n",
+       let trailingElement = target.input.last,
+       trailingElement.inputStyle != .direct {
+        switch trailingElement.piece {
+        case .character, .key:
+            target.insertAtCursorPosition([
+                .init(piece: .compositionSeparator, inputStyle: trailingElement.inputStyle)
+            ])
+        case .compositionSeparator:
+            break
+        }
+    }
+    target.insertAtCursorPosition(inputString, inputStyle: .direct)
+}
+
 @_silgen_name("AppendTextDirect")
 public func append_text_direct(
     input: UnsafePointer<CChar>,
@@ -4479,7 +4500,7 @@ public func append_text_direct(
     discardPinnedLearningCandidatesBeforeCompositionEdit()
     let inputString = String(cString: input)
     serverLog("DEBUG", "AppendTextDirect: start inputLength=\(inputString.count)")
-    composingText.insertAtCursorPosition(inputString, inputStyle: .direct)
+    appendDirectTextPreservingTerminalN(inputString, to: &composingText)
 
     cursorPtr.pointee = CInt(composingText.convertTargetCursorPosition)
     serverLog(
