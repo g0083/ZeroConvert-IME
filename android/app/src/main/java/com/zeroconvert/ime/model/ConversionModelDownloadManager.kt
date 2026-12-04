@@ -47,11 +47,15 @@ object ConversionModelDownloadManager {
         return VerifiedModelFile.sha256(file) == spec.sha256
     }
 
-    fun availableBytes(context: Context): Long = try {
-        StatFs(context.filesDir.absolutePath).availableBytes
-    } catch (_: Exception) {
-        -1L
+    internal var availableBytesProvider: (Context) -> Long = { context ->
+        try {
+            StatFs(context.filesDir.absolutePath).availableBytes
+        } catch (_: Exception) {
+            -1L
+        }
     }
+
+    fun availableBytes(context: Context): Long = availableBytesProvider(context)
 
     fun hasSpace(context: Context, spec: ModelManager.BuiltInModelSpec): Boolean {
         val available = availableBytes(context)
@@ -85,7 +89,15 @@ object ConversionModelDownloadManager {
             }
             val part = partFile(context, spec)
             var existing = if (part.isFile) part.length() else 0L
-            if (existing > spec.expectedSize) {
+            if (existing == spec.expectedSize) {
+                if (VerifiedModelFile.sha256(part) == spec.sha256) {
+                    val destination = promoteVerifiedPart(part, modelFile(context, spec), spec)
+                    onProgress(Progress(spec.expectedSize, spec.expectedSize))
+                    return@withContext Result.success(destination)
+                }
+                part.delete()
+                existing = 0L
+            } else if (existing > spec.expectedSize) {
                 part.delete()
                 existing = 0L
             }
@@ -101,6 +113,9 @@ object ConversionModelDownloadManager {
             try {
                 connection.connect()
                 val code = connection.responseCode
+                if (code == 416 && existing > 0L) {
+                    part.delete()
+                }
                 if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
                     return@withContext Result.failure(
                         IllegalStateException("ダウンロードに失敗しました (HTTP $code)")
@@ -143,19 +158,7 @@ object ConversionModelDownloadManager {
                     part.delete()
                     return@withContext Result.failure(IllegalStateException("モデルのSHA-256が一致しません"))
                 }
-                val destination = modelFile(context, spec)
-                if (destination.exists() && !destination.delete()) {
-                    return@withContext Result.failure(IllegalStateException("既存モデルを置き換えられません"))
-                }
-                if (!part.renameTo(destination)) {
-                    // renameTo fails across some filesystems; fall back to a copy, then verify again.
-                    part.copyTo(destination, overwrite = true)
-                    if (VerifiedModelFile.sha256(destination) != spec.sha256) {
-                        destination.delete()
-                        return@withContext Result.failure(IllegalStateException("モデルのSHA-256が一致しません"))
-                    }
-                    part.delete()
-                }
+                val destination = promoteVerifiedPart(part, modelFile(context, spec), spec)
                 onProgress(Progress(spec.expectedSize, spec.expectedSize))
                 Result.success(destination)
             } finally {
@@ -167,6 +170,26 @@ object ConversionModelDownloadManager {
             Log.w(TAG, "Conversion model download failed: ${spec.fileName}", error)
             Result.failure(error)
         }
+    }
+
+    private fun promoteVerifiedPart(
+        part: File,
+        destination: File,
+        spec: ModelManager.BuiltInModelSpec,
+    ): File {
+        if (destination.exists() && !destination.delete()) {
+            throw IllegalStateException("既存モデルを置き換えられません")
+        }
+        if (!part.renameTo(destination)) {
+            // renameTo fails across some filesystems; fall back to a copy, then verify again.
+            part.copyTo(destination, overwrite = true)
+            if (VerifiedModelFile.sha256(destination) != spec.sha256) {
+                destination.delete()
+                throw IllegalStateException("モデルのSHA-256が一致しません")
+            }
+            part.delete()
+        }
+        return destination
     }
 
     /** Length of a partial download, for retry reporting. */
