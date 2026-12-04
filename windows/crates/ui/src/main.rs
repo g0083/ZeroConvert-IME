@@ -2,7 +2,7 @@
 
 use std::{fs, sync::Arc};
 
-use azookey_server::TonicNamedPipeServer;
+use pipe_server::TonicNamedPipeServer;
 use ipc::{WindowAction, WindowController, WindowService};
 use shared::{
     proto::window_service_server::WindowServiceServer, ui_pipe_path,

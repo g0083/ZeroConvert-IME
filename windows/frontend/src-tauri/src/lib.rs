@@ -924,9 +924,9 @@ fn switch_model(state: tauri::State<AppState>, model_id: String) -> Result<Strin
 
 fn benchmark_worker_paths(
     backend: &str,
-    scope: azookey_server::ai_assist::benchmark::ConversionScope,
+    scope: ai_assist::benchmark::ConversionScope,
 ) -> Result<(PathBuf, PathBuf, PathBuf), String> {
-    use azookey_server::ai_assist::benchmark::ConversionScope;
+    use ai_assist::benchmark::ConversionScope;
     benchmark_roots()
         .into_iter()
         .find_map(|root| {
@@ -977,10 +977,10 @@ fn persist_cpu_runtime_tuning(state: &AppState, tuned: shared::cpu_tuning::CpuRu
 #[tauri::command]
 async fn start_benchmark(
     state: tauri::State<'_, AppState>,
-    scope: Option<azookey_server::ai_assist::benchmark::ConversionScope>,
+    scope: Option<ai_assist::benchmark::ConversionScope>,
     backend: Option<String>,
 ) -> Result<Value, String> {
-    use azookey_server::ai_assist::benchmark::{ConversionScope, WindowsTypoOptions};
+    use ai_assist::benchmark::{ConversionScope, WindowsTypoOptions};
     let scope = scope.unwrap_or_default();
     let config = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let model_id = crate::quick_benchmark::active_canonical_model_id(&config);
@@ -1058,7 +1058,7 @@ async fn run_quick_conversion_benchmark(
 #[tauri::command]
 async fn run_benchmark_batch(
     id: u64,
-    cases: Vec<azookey_server::ai_assist::benchmark::Case>,
+    cases: Vec<ai_assist::benchmark::Case>,
 ) -> Result<Vec<Value>, String> {
     tauri::async_runtime::spawn_blocking(move || benchmark_worker::run(id, cases))
         .await

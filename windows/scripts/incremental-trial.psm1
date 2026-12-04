@@ -9,6 +9,8 @@ function Get-TrialInputGroups {
         shared = @('windows/crates/shared')
         macros = @('windows/crates/macros')
         selection_ui = @('windows/crates/selection-ui')
+        ai_assist = @('windows/crates/ai-assist')
+        pipe_server = @('windows/crates/pipe-server')
         server = @('windows/crates/server/src','windows/crates/server/Cargo.toml','windows/crates/server/build.rs')
         keyboard = @('windows/native/keyboard-prior','windows/scripts/build-keyboard-prior.ps1')
         runtime = @('windows/scripts/prepare-modern-llama.py','windows/scripts/converter_patch.py','windows/scripts/modern-llama.ps1','patches/llama.cpp/zerocon-compat-b12125.patch')
@@ -118,7 +120,9 @@ function Get-TrialBuildPlan([string[]]$Changed) {
             { $_ -in @('rust','shared') } { foreach ($part in @('client','server','ui','launcher','frontend')) { $null=$selected.Add($part) } }
             'macros' { $null=$selected.Add('client') }
             'selection_ui' { foreach ($part in @('client','ui')) { $null=$selected.Add($part) } }
-            'server' { foreach ($part in @('server','ui','frontend')) { $null=$selected.Add($part) } }
+            'ai_assist' { foreach ($part in @('server','frontend')) { $null=$selected.Add($part) } }
+            'pipe_server' { foreach ($part in @('server','ui')) { $null=$selected.Add($part) } }
+            'server' { $null=$selected.Add('server') }
             'swift' { $null=$selected.Add('swift') }
             'runtime' { foreach ($part in @('runtime','swift','keyboard','server','launcher')) { $null=$selected.Add($part) } }
             'deployment' { $null=$selected.Add('deployment'); $null=$selected.Add('models') }

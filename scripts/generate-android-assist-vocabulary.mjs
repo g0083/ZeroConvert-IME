@@ -1,8 +1,8 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 const root = new URL('../', import.meta.url);
-const main = await readFile(new URL('windows/crates/server/src/ai_assist/mod.rs', root), 'utf8');
-const variant = await readFile(new URL('windows/crates/server/src/ai_assist/typo_variant.rs', root), 'utf8');
+const main = await readFile(new URL('windows/crates/ai-assist/src/lib.rs', root), 'utf8');
+const variant = await readFile(new URL('windows/crates/ai-assist/src/typo_variant.rs', root), 'utf8');
 function pairs(text, name) {
   const block = text.match(new RegExp(`const ${name}: [\\s\\S]*?= &\\[([\\s\\S]*?)\\];`));
   if (!block) throw new Error(`Cannot find ${name}`);
@@ -11,7 +11,7 @@ function pairs(text, name) {
 }
 const standard = pairs(main, 'STANDARD_VOCAB');
 const proper = pairs(variant, 'PROPER_NOUN_VOCAB');
-const embedded = (await readFile(new URL('windows/crates/server/src/ai_assist/builtin_vocab.tsv', root), 'utf8'))
+const embedded = (await readFile(new URL('windows/crates/ai-assist/src/builtin_vocab.tsv', root), 'utf8'))
   .split(/\r?\n/).filter(line => line.includes('\t')).map(line => line.split('\t').slice(0, 2));
 const index = new Map();
 for (const [reading, surface] of [...standard, ...proper, ...embedded]) {

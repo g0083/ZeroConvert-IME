@@ -220,7 +220,7 @@ val buildAssistPolicyTestHost by tasks.registering(Exec::class) {
     commandLine("cargo", "build", "--locked", "--manifest-path", "engine/rust/Cargo.toml", "--example", "assist_policy")
     inputs.dir(rootProject.file("../engine/rust/src"))
     inputs.dir(rootProject.file("../engine/rust/examples"))
-    inputs.dir(rootProject.file("../windows/crates/server/src/ai_assist"))
+    inputs.dir(rootProject.file("../windows/crates/ai-assist/src"))
     inputs.files(rootProject.file("../windows/crates/shared/src/assist_policy.rs"),
         rootProject.file("../windows/crates/shared/src/conversion_policy.rs"),
         rootProject.file("../windows/crates/shared/src/english_learning.rs"),

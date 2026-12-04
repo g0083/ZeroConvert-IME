@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use azookey_server::{CompositionOwner, PipeClient, TonicNamedPipeServer};
+use pipe_server::{CompositionOwner, PipeClient, TonicNamedPipeServer};
 use tonic::{transport::Server, Request, Response, Status};
 use tonic_reflection::server::Builder as ReflectionBuilder;
 use windows::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, HIGH_PRIORITY_CLASS};
@@ -33,7 +33,6 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-mod ai_assist;
 mod conversion_benchmark_worker;
 use ai_assist::AiAssistConfig;
 
@@ -4804,10 +4803,10 @@ mod path_tests {
     #[test]
     fn correction_does_not_suppress_prediction() {
         use std::sync::atomic::Ordering;
-        let _guard = super::ai_assist::prediction::tests::MODEL_TEST_LOCK
+        let _guard = ai_assist::prediction::test_support::MODEL_TEST_LOCK
             .lock()
             .unwrap();
-        let (config, model) = super::ai_assist::prediction::tests::model_fixture([
+        let (config, model) = ai_assist::prediction::test_support::model_fixture([
             "イタシマス。",
             "おつれさまよろしくお願いいたします。",
         ]);
@@ -4845,10 +4844,10 @@ mod path_tests {
     #[test]
     fn predictive_is_offered_when_no_typo_correction_exists() {
         use std::sync::atomic::Ordering;
-        let _guard = super::ai_assist::prediction::tests::MODEL_TEST_LOCK
+        let _guard = ai_assist::prediction::test_support::MODEL_TEST_LOCK
             .lock()
             .unwrap();
-        let (config, model) = super::ai_assist::prediction::tests::model_fixture([
+        let (config, model) = ai_assist::prediction::test_support::model_fixture([
             "イタシマス。",
             "よろしくいたします。",
         ]);
@@ -4886,7 +4885,7 @@ mod path_tests {
     fn prediction_is_not_offered_for_digit_or_symbol_tail() {
         use std::net::TcpListener;
         use std::sync::atomic::Ordering;
-        let _guard = super::ai_assist::prediction::tests::MODEL_TEST_LOCK
+        let _guard = ai_assist::prediction::test_support::MODEL_TEST_LOCK
             .lock()
             .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4926,7 +4925,7 @@ mod path_tests {
     fn auto_typo_correction_strength_controls_relevance_and_auto_apply() {
         use shared::assist_policy::AutoTypoCorrectionStrength;
         use std::sync::atomic::Ordering;
-        let _guard = super::ai_assist::prediction::tests::MODEL_TEST_LOCK
+        let _guard = ai_assist::prediction::test_support::MODEL_TEST_LOCK
             .lock()
             .unwrap();
         let config = super::AiAssistConfig {
@@ -5031,7 +5030,7 @@ mod path_tests {
 
     #[tokio::test]
     async fn stateless_feedback_and_unsupported_reconversion_preserve_composition_owner() {
-        use azookey_server::{PipeClient, TonicNamedPipeServer};
+        use pipe_server::{PipeClient, TonicNamedPipeServer};
         use futures_core::Stream;
         use shared::proto::{
             azookey_service_server::AzookeyService, ClearTextRequest, SetContextRequest,
@@ -5387,7 +5386,7 @@ mod translation_supersede_tests {
     #[tokio::test]
     async fn newer_translation_request_cancels_the_previous_token() {
         super::TRANSLATION_ENABLED.store(true, Ordering::Relaxed);
-        let first = std::sync::Arc::new(super::ai_assist::translation::TranslationCancel::new());
+        let first = std::sync::Arc::new(ai_assist::translation::TranslationCancel::new());
         {
             let mut current = super::TRANSLATION_CANCEL
                 .lock()
@@ -5485,7 +5484,7 @@ mod english_learning_rpc_tests {
     }
 
     fn authorized_request<T>(
-        client: &std::sync::Arc<azookey_server::PipeClient>,
+        client: &std::sync::Arc<pipe_server::PipeClient>,
         payload: T,
     ) -> tonic::Request<T> {
         let mut request = tonic::Request::new(payload);
@@ -5499,14 +5498,14 @@ mod english_learning_rpc_tests {
     async fn english_learning_rpcs_record_sync_forget_and_respect_learning_mode() {
         let _guard = test_lock();
         assert!(
-            super::ai_assist::english_learning::english_learning_store_path().is_none(),
+            ai_assist::english_learning::english_learning_store_path().is_none(),
             "unit tests must never mutate the user's APPDATA english-learning.json"
         );
         super::SERVER_LEARNING_MODE.store(0, Ordering::Relaxed);
-        let _ = super::ai_assist::english_learning::clear_english_learning();
+        let _ = ai_assist::english_learning::clear_english_learning();
 
         let service = super::MyAzookeyService::default();
-        let client = azookey_server::PipeClient::new_for_test(true);
+        let client = pipe_server::PipeClient::new_for_test(true);
 
         // Record OOV word once directly -> not promoted yet.
         let first = service
@@ -5525,7 +5524,7 @@ mod english_learning_rpc_tests {
             .into_inner();
         assert!(first.saved);
         assert_eq!(
-            super::ai_assist::english_learning::learned_english_count(),
+            ai_assist::english_learning::learned_english_count(),
             0
         );
 
@@ -5546,7 +5545,7 @@ mod english_learning_rpc_tests {
             .into_inner();
         assert!(second.saved);
         assert_eq!(
-            super::ai_assist::english_learning::learned_english_count(),
+            ai_assist::english_learning::learned_english_count(),
             1
         );
 
@@ -5613,7 +5612,7 @@ mod english_learning_rpc_tests {
             .into_inner();
         assert!(forget_res.forgot);
         assert_eq!(
-            super::ai_assist::english_learning::learned_english_count(),
+            ai_assist::english_learning::learned_english_count(),
             0
         );
 
@@ -5662,7 +5661,7 @@ mod english_learning_rpc_tests {
         assert!(!disabled_forget.forgot);
 
         super::SERVER_LEARNING_MODE.store(0, Ordering::Relaxed);
-        let _ = super::ai_assist::english_learning::clear_english_learning();
+        let _ = ai_assist::english_learning::clear_english_learning();
     }
     #[test]
     fn learning_stats_response_preserves_legacy_tags_and_maps_new_fields() {
