@@ -785,6 +785,7 @@ private fun KeyboardTopBars(
     val clipboardHistory = clipboardHistoryOverride ?: imeService.clipboardHistory
     val aiAssistResult = aiAssistResultOverride ?: imeService.aiAssistResultState.value
     val aiAssistAdoption = imeService.aiAssistAdoptionState.value
+    val appliedCorrectionDisplay = imeService.appliedCorrectionDisplayState.value
     val selectionCount = imeService.selectedCharacterCountState.value
     val translation = imeService.translationState.value
     val selectionTranslation = imeService.selectionTranslationState.value
@@ -797,6 +798,7 @@ private fun KeyboardTopBars(
         reading = currentSurface,
         assist = aiAssistResult.takeIf { keyboardMode != KeyboardMode.ENGLISH && !translation.active },
         correctionApplied = aiAssistAdoption != AiAssistAdoption.None,
+        appliedCorrection = appliedCorrectionDisplay,
         palette = palette,
         onAdopt = onAdoptAiAssist,
         onUndo = { imeService.revertAiAssist() },

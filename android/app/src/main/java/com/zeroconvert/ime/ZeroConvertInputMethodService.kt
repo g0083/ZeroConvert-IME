@@ -273,6 +273,16 @@ class ZeroConvertInputMethodService : InputMethodService(),
     val predictiveModelState = mutableStateOf("zerocon")
     val aiAssistResultState = mutableStateOf<com.zeroconvert.ime.assist.AiAssistResult?>(null)
     val aiAssistAdoptionState = mutableStateOf(AiAssistAdoption.None)
+    val appliedCorrectionDisplayState = mutableStateOf<CorrectionSession.AppliedDisplay?>(null)
+
+    private fun setAiAssistAdoption(adoption: AiAssistAdoption) {
+        aiAssistAdoptionState.value = adoption
+        appliedCorrectionDisplayState.value = if (adoption == AiAssistAdoption.None) {
+            null
+        } else {
+            corrections.appliedDisplay
+        }
+    }
     var savedOriginalSurface: String = ""
     var savedOriginalReading: String = ""
     private val corrections = CorrectionSession()
@@ -362,7 +372,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         cancelPendingInference(edited = false)
         clearCandidateList()
         pendingConversionContinuation = null
-        aiAssistAdoptionState.value = AiAssistAdoption.None
+        setAiAssistAdoption(AiAssistAdoption.None)
         lastAutoCommitRewind = null
         canRewindOnNextBackspace = false
         undoHistory.clear()
@@ -852,7 +862,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         savedOriginalReading = ""
         savedOriginalResult = ""
         savedOriginalInferredReading = ""
-        aiAssistAdoptionState.value = AiAssistAdoption.None
+        setAiAssistAdoption(AiAssistAdoption.None)
         aiAssistResultState.value = null
         conversionRange.clear()
         conversionRangeState.value = ""
@@ -977,7 +987,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                 candidatesList.clear()
                 candidatesList.add(Candidate(assist.text, savedOriginalReading))
                 inferenceHistory.clear()
-                aiAssistAdoptionState.value = if (explicit) AiAssistAdoption.Explicit else AiAssistAdoption.Automatic
+                setAiAssistAdoption(if (explicit) AiAssistAdoption.Explicit else AiAssistAdoption.Automatic)
                 pendingConversionContinuation = null
                 triggerDebouncedConversion(
                     composingText.convertTargetBeforeCursor,
@@ -1148,7 +1158,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
 
     private fun syncCorrectionRevertState() {
         corrections.reconcileWithInput(composingText)
-        aiAssistAdoptionState.value = corrections.adoption
+        setAiAssistAdoption(corrections.adoption)
     }
 
     fun revertAiAssist() {
@@ -1188,7 +1198,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
             displayedConversionTicket = null
         }
         inferenceHistory.clear()
-        aiAssistAdoptionState.value = AiAssistAdoption.None
+        setAiAssistAdoption(AiAssistAdoption.None)
         aiAssistResultState.value = null
         pendingConversionContinuation = null
         if (!immediate && composingText.convertTargetBeforeCursor.isNotEmpty()) {
@@ -1225,7 +1235,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         candidatesList.clear()
         displayedConversionTicket = null
         inferenceHistory.clear()
-        aiAssistAdoptionState.value = AiAssistAdoption.None
+        setAiAssistAdoption(AiAssistAdoption.None)
         aiAssistResultState.value = null
         pendingConversionContinuation = null
         if (revertedReading.isNotEmpty()) {
@@ -2227,7 +2237,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
             conversionRange.clear()
             conversionRangeState.value = ""
             corrections.edited()
-            aiAssistAdoptionState.value = corrections.adoption
+            setAiAssistAdoption(corrections.adoption)
         }
     }
 
@@ -3478,7 +3488,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                 canRewindOnNextBackspace = false
                 lastAutoCommitRewind = null
                 corrections.clear()
-                aiAssistAdoptionState.value = AiAssistAdoption.None
+                setAiAssistAdoption(AiAssistAdoption.None)
                 composingText.restoreFrom(entry.previousComposing)
                 japaneseTouchBiases.clear()
                 japaneseTouchBiases.addAll(entry.touchBiases)
@@ -4815,7 +4825,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         hasSelectionInEditor = false
         selectionAvailableState.value = false
         clearSelectionCharacterCount()
-        aiAssistAdoptionState.value = AiAssistAdoption.None
+        setAiAssistAdoption(AiAssistAdoption.None)
         savedOriginalCandidates = emptyList()
         savedOriginalSurface = ""
         savedOriginalReading = ""
