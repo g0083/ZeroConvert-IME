@@ -8,6 +8,9 @@ pub mod ai_assist;
 
 pub mod bridge;
 
+#[path = "../../../windows/crates/shared/src/composing_buffer.rs"]
+pub mod composing_buffer;
+
 #[path = "../../../windows/crates/shared/src/conversion_policy.rs"]
 pub mod conversion_policy;
 

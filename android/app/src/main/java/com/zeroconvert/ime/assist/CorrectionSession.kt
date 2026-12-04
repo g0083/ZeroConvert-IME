@@ -253,10 +253,7 @@ class CorrectionSession(private val policy: AssistPolicyTransport = SharedAssist
             return previous.originalPreview
         }
         val (rebuilt, nextCursor) = differential!!
-        input.input.clear()
-        input.input.addAll(rebuilt)
-        input.convertTarget = ComposingText.getConvertTarget(rebuilt)
-        input.convertTargetCursorPosition = nextCursor.coerceIn(0, input.convertTarget.length)
+        input.replaceElements(rebuilt, nextCursor)
         return input.convertTarget
     }
 

@@ -26,6 +26,7 @@ message ComposingText {
 enum InputStyle {
   ROMAN2KANA = 0;
   DIRECT = 1;
+  FROZEN = 2;
 }
 
 // Request message for AppendText.
@@ -63,9 +64,28 @@ message CompositionOperation {
   int32 cursor_offset = 4;
 }
 
+message CompositionElement {
+  oneof piece {
+    string text = 1;
+    bool separator = 2;
+  }
+  InputStyle input_style = 3;
+}
+
+message CompositionSnapshot {
+  repeated CompositionElement elements = 1;
+  // Absolute convertTarget cursor position in scalar characters. Unset means end.
+  optional int32 cursor = 2;
+}
+
 message ReplaceCompositionRequest {
   repeated CompositionOperation operations = 1;
   uint64 request_id = 2;
+  // When set, replaces or incrementally advances composition from the unified element snapshot.
+  optional CompositionSnapshot snapshot = 3;
+  // Optional live-conversion continuation context, matching AppendTextRequest.
+  string conversion_continuation_reading = 4;
+  string conversion_continuation_surface = 5;
 }
 
 message ReplaceCompositionResponse {

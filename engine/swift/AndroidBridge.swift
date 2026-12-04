@@ -297,29 +297,28 @@ private func appendJsonString(_ value: String, to out: inout String) {
     guard embeddedInitialized else { return "{\"error\":\"engine not initialized\"}" }
     guard let elements = request["elements"] as? [[String: Any]],
           elements.count <= 4096 else { return "{\"error\":\"invalid conversion request\"}" }
-    var input: [ComposingText.InputElement] = []
+    var parsedElements: [CompositionElementInput] = []
+    parsedElements.reserveCapacity(elements.count)
     for element in elements {
-        let style: InputStyle
+        let style: CompositionElementStyle
         switch element["style"] as? String {
-        case "ROMAN2KANA": style = .roman2kana
-        case "FROZEN": style = .mapped(id: .empty)
+        case "ROMAN2KANA": style = .roman2Kana
+        case "FROZEN": style = .frozen
         default: style = .direct
         }
         if element["separator"] as? Bool == true {
-            input.append(.init(piece: .compositionSeparator, inputStyle: style))
+            parsedElements.append(.init(piece: .separator, style: style))
         } else {
-            for character in (element["text"] as? String ?? "") {
-                input.append(.init(character: character, inputStyle: style))
-            }
+            parsedElements.append(.init(piece: .text(element["text"] as? String ?? ""), style: style))
         }
     }
-    var snapshot = ComposingText()
-    snapshot.insertAtCursorPosition(input)
+    let snapshot = buildComposingText(
+        from: parsedElements,
+        cursorUtf16: request["cursorUtf16"] as? Int,
+        roman2KanaStyle: .roman2kana
+    )
     let reading = snapshot.convertTarget
     let cursorUtf16 = request["cursorUtf16"] as? Int ?? reading.utf16.count
-    let cursorIndex = String.Index(utf16Offset: max(0, min(cursorUtf16, reading.utf16.count)), in: reading)
-    let cursor = reading.distance(from: reading.startIndex, to: cursorIndex)
-    _ = snapshot.moveCursorFromCursorPosition(count: cursor - reading.count)
     // A local input implementation must never silently disagree with the engine.
     guard request["expectedReading"] as? String == reading else {
         var errorJson = "{\"error\":\"composition mismatch\",\"reading\":"

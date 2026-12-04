@@ -28,6 +28,7 @@ EXPORTS
     RemoveText
     ResetLearningMemory
     SelectJevCandidate
+    SetCompositionElements
     SetContext
     SetConversionContinuation
     SetRequestId
