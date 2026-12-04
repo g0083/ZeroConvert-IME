@@ -1833,14 +1833,16 @@ func prioritizeLearningSelectionOverrides<Element>(
                 let promoteToTop = contextCount > 0 || (recentOverride && !modelTopIsUserDict)
 
                 // (A) Synthesize a full-span candidate by replacing the learned prefix segment.
-                if let baseMatch = results.lazy.compactMap({ element -> (Candidate, Int)? in
+                var baseMatch: (Candidate, Int)? = nil
+                for element in results {
                     let item = candidate(element)
-                    guard learningCandidateRuby(item) == normalizedRuby,
-                          let splitIndex = findLearnedPrefixSegmentBoundary(in: item.data, matchingRuby: storedRuby) else {
-                        return nil
+                    if learningCandidateRuby(item) == normalizedRuby,
+                       let splitIndex = findLearnedPrefixSegmentBoundary(in: item.data, matchingRuby: storedRuby) {
+                        baseMatch = (item, splitIndex)
+                        break
                     }
-                    return (item, splitIndex)
-                }).first {
+                }
+                if let baseMatch {
                     let (baseCandidate, splitIndex) = baseMatch
                     let existingPrefixSurface = baseCandidate.data[..<splitIndex].reduce(into: "") { $0 += $1.word }
                     if existingPrefixSurface != record.output {
