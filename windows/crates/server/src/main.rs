@@ -1576,7 +1576,8 @@ enum SnapshotApplyPlan {
     Rebuild,
 }
 
-static LAST_COMPOSITION_SNAPSHOT: Mutex<Option<CachedCompositionSnapshot>> = Mutex::new(None);
+static LAST_COMPOSITION_SNAPSHOT: std::sync::Mutex<Option<CachedCompositionSnapshot>> =
+    std::sync::Mutex::new(None);
 
 fn invalidate_composition_snapshot_cache() {
     if let Ok(mut cache) = LAST_COMPOSITION_SNAPSHOT.lock() {
