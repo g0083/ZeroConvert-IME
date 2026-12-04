@@ -777,3 +777,70 @@ private func callSelectPostComposition(
         }
     }
 }
+
+
+@Test func postCompositionReplacementJoinBaseHandlesContextualExpansionSafely() throws {
+    let prefix = DicdataElement(word: "東京", ruby: "トウキョウ", cid: CIDData.地名一般.cid, mid: MIDData.一般.mid, value: -1.0)
+    let tail = DicdataElement(word: "駅", ruby: "エキ", cid: CIDData.一般名詞.cid, mid: MIDData.一般.mid, value: -1.0)
+    let replacement = DicdataElement(word: "東京駅前", ruby: "トウキョウエキマエ", cid: CIDData.一般名詞.cid, mid: MIDData.一般.mid, value: -1.0)
+
+    let leftSide = Candidate(
+        text: "駅",
+        value: -1.0,
+        composingCount: .surfaceCount(2),
+        lastMid: tail.mid,
+        data: [tail],
+        isLearningTarget: true
+    )
+    let effectiveLeft = Candidate(
+        text: "東京駅",
+        value: -2.0,
+        composingCount: .surfaceCount(7),
+        lastMid: tail.mid,
+        data: [prefix, tail],
+        isLearningTarget: true
+    )
+
+    // Replacement spanning both prefix and tail (targetData.count == 2 > leftSide.data.count == 1)
+    let contextualReplacement = PostCompositionPredictionCandidate(
+        text: "前",
+        value: -1.0,
+        type: .replacement(targetData: [prefix, tail], replacementData: [replacement])
+    )
+    let joinBase = try #require(resolvePostCompositionJoinBase(
+        for: contextualReplacement,
+        leftSideCandidate: leftSide,
+        effectiveLeftCandidate: effectiveLeft
+    ))
+    #expect(joinBase.text == "東京駅")
+    let joined = contextualReplacement.join(to: joinBase)
+    #expect(joined.text == "東京駅前")
+
+    // Replacement targeting only tail fits leftSideCandidate directly
+    let tailReplacement = PostCompositionPredictionCandidate(
+        text: "前",
+        value: -1.0,
+        type: .replacement(targetData: [tail], replacementData: [
+            DicdataElement(word: "駅前", ruby: "エキマエ", cid: CIDData.一般名詞.cid, mid: MIDData.一般.mid, value: -1.0)
+        ])
+    )
+    let directBase = try #require(resolvePostCompositionJoinBase(
+        for: tailReplacement,
+        leftSideCandidate: leftSide,
+        effectiveLeftCandidate: effectiveLeft
+    ))
+    #expect(directBase.text == "駅")
+    #expect(tailReplacement.join(to: directBase).text == "駅前")
+
+    // Oversized replacement exceeding both candidates is rejected instead of trapping
+    let oversizedReplacement = PostCompositionPredictionCandidate(
+        text: "前",
+        value: -1.0,
+        type: .replacement(targetData: [prefix, tail, tail], replacementData: [replacement])
+    )
+    #expect(resolvePostCompositionJoinBase(
+        for: oversizedReplacement,
+        leftSideCandidate: leftSide,
+        effectiveLeftCandidate: effectiveLeft
+    ) == nil)
+}
