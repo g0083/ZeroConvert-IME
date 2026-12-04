@@ -328,7 +328,10 @@ fn append_ai_assist_candidates_with_refinement(
 // Do not queue obsolete cloud work or hold the composition mutation lock.
 static JEV_REQUEST_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 static PREDICTION_REQUEST_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+const INPUT_STYLE_ROMAN2KANA: i32 = 0;
 const INPUT_STYLE_DIRECT: i32 = 1;
+const INPUT_STYLE_FROZEN: i32 = 2;
+const MAX_COMPOSITION_SNAPSHOT_ELEMENTS: usize = 4096;
 const SERVER_LOG_FILE_NAME: &str = "server.log";
 const SERVER_PERFORMANCE_LOG_FILE_NAME: &str = "server-performance.tsv";
 const SERVER_CRASH_TRACE_FILE_NAME: &str = "server-crash-trace.json";
@@ -712,6 +715,14 @@ unsafe extern "C" {
     fn SetConversionContinuation(reading: *const c_char, surface: *const c_char) -> bool;
     fn AppendText(input: *const c_char, cursorPtr: *mut c_int) -> *mut c_char;
     fn AppendTextDirect(input: *const c_char, cursorPtr: *mut c_int) -> *mut c_char;
+    fn SetCompositionElements(
+        codepoints: *const u32,
+        isSeparator: *const bool,
+        styles: *const c_int,
+        count: c_int,
+        cursorPosition: c_int,
+        cursorPtr: *mut c_int,
+    ) -> *mut c_char;
     fn RemoveText(cursorPtr: *mut c_int) -> *mut c_char;
     fn DeleteForwardText(cursorPtr: *mut c_int) -> *mut c_char;
     fn MoveCursor(offset: c_int, cursorPtr: *mut c_int) -> *mut c_char;
@@ -1539,7 +1550,210 @@ fn retained_prepared_snapshot_count(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NormalizedPiece {
+    Char(char),
+    Separator,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedElement {
+    piece: NormalizedPiece,
+    style: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CachedCompositionSnapshot {
+    elements: Vec<NormalizedElement>,
+    is_at_end: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SnapshotApplyPlan {
+    Clear,
+    IncrementalRoman2Kana(char),
+    IncrementalDirect(char),
+    Rebuild,
+}
+
+static LAST_COMPOSITION_SNAPSHOT: Mutex<Option<CachedCompositionSnapshot>> = Mutex::new(None);
+
+fn invalidate_composition_snapshot_cache() {
+    if let Ok(mut cache) = LAST_COMPOSITION_SNAPSHOT.lock() {
+        *cache = None;
+    }
+}
+
+fn current_composition_snapshot_cache() -> Option<CachedCompositionSnapshot> {
+    LAST_COMPOSITION_SNAPSHOT
+        .lock()
+        .ok()
+        .and_then(|cache| cache.clone())
+}
+
+fn store_composition_snapshot_cache(snapshot: CachedCompositionSnapshot) {
+    if let Ok(mut cache) = LAST_COMPOSITION_SNAPSHOT.lock() {
+        *cache = Some(snapshot);
+    }
+}
+
+fn normalize_composition_snapshot(
+    snapshot: &shared::proto::CompositionSnapshot,
+) -> Result<(Vec<NormalizedElement>, Option<i32>), Status> {
+    if let Some(cursor) = snapshot.cursor {
+        if cursor < 0 {
+            return Err(Status::invalid_argument(
+                "composition snapshot cursor must be non-negative",
+            ));
+        }
+    }
+    let mut normalized = Vec::with_capacity(snapshot.elements.len());
+    for element in &snapshot.elements {
+        match element.input_style {
+            INPUT_STYLE_ROMAN2KANA | INPUT_STYLE_DIRECT | INPUT_STYLE_FROZEN => {}
+            _ => {
+                return Err(Status::invalid_argument(
+                    "unknown composition element input_style",
+                ));
+            }
+        }
+        match element.piece.as_ref() {
+            Some(shared::proto::composition_element::Piece::Separator(true)) => {
+                if normalized.len() >= MAX_COMPOSITION_SNAPSHOT_ELEMENTS {
+                    return Err(Status::invalid_argument(
+                        "composition snapshot exceeds maximum element count",
+                    ));
+                }
+                normalized.push(NormalizedElement {
+                    piece: NormalizedPiece::Separator,
+                    style: element.input_style,
+                });
+            }
+            Some(shared::proto::composition_element::Piece::Separator(false)) => {}
+            Some(shared::proto::composition_element::Piece::Text(text)) => {
+                for ch in text.chars() {
+                    if normalized.len() >= MAX_COMPOSITION_SNAPSHOT_ELEMENTS {
+                        return Err(Status::invalid_argument(
+                            "composition snapshot exceeds maximum element count",
+                        ));
+                    }
+                    normalized.push(NormalizedElement {
+                        piece: NormalizedPiece::Char(ch),
+                        style: element.input_style,
+                    });
+                }
+            }
+            None => {
+                return Err(Status::invalid_argument(
+                    "composition element is missing piece",
+                ));
+            }
+        }
+    }
+    Ok((normalized, snapshot.cursor))
+}
+
+fn plan_snapshot_apply(
+    previous: Option<&CachedCompositionSnapshot>,
+    next_elements: &[NormalizedElement],
+    requested_cursor: Option<i32>,
+) -> SnapshotApplyPlan {
+    if next_elements.is_empty() {
+        return SnapshotApplyPlan::Clear;
+    }
+    let Some(prev) = previous else {
+        return SnapshotApplyPlan::Rebuild;
+    };
+    if !prev.is_at_end || requested_cursor.is_some() {
+        return SnapshotApplyPlan::Rebuild;
+    }
+    if next_elements.len() != prev.elements.len() + 1 {
+        return SnapshotApplyPlan::Rebuild;
+    }
+    if next_elements[..prev.elements.len()] != prev.elements[..] {
+        return SnapshotApplyPlan::Rebuild;
+    }
+    let tail = &next_elements[prev.elements.len()];
+    match (&tail.piece, tail.style) {
+        (NormalizedPiece::Char(ch), INPUT_STYLE_ROMAN2KANA) => {
+            SnapshotApplyPlan::IncrementalRoman2Kana(*ch)
+        }
+        (NormalizedPiece::Char(ch), INPUT_STYLE_DIRECT) => {
+            // AppendTextDirect implicitly inserts a separator after terminal ROMAN2KANA 'n'/'N'.
+            // Fall back to full rebuild so the Swift state matches the explicit snapshot elements.
+            let prev_ends_with_roman_n = matches!(
+                prev.elements.last(),
+                Some(NormalizedElement {
+                    piece: NormalizedPiece::Char('n' | 'N'),
+                    style: INPUT_STYLE_ROMAN2KANA,
+                })
+            );
+            if prev_ends_with_roman_n {
+                SnapshotApplyPlan::Rebuild
+            } else {
+                SnapshotApplyPlan::IncrementalDirect(*ch)
+            }
+        }
+        _ => SnapshotApplyPlan::Rebuild,
+    }
+}
+
+fn set_composition_elements(
+    elements: &[NormalizedElement],
+    cursor: Option<i32>,
+) -> Result<RawComposingText, String> {
+    invalidate_composition_snapshot_cache();
+    let count = c_int::try_from(elements.len())
+        .map_err(|_| "SetCompositionElements element count overflow".to_string())?;
+    let mut codepoints = Vec::with_capacity(elements.len());
+    let mut is_separator = Vec::with_capacity(elements.len());
+    let mut styles = Vec::with_capacity(elements.len());
+    for element in elements {
+        match element.piece {
+            NormalizedPiece::Char(ch) => {
+                codepoints.push(ch as u32);
+                is_separator.push(false);
+            }
+            NormalizedPiece::Separator => {
+                codepoints.push(0);
+                is_separator.push(true);
+            }
+        }
+        styles.push(element.style as c_int);
+    }
+    let cursor_arg = cursor.unwrap_or(-1) as c_int;
+    unsafe {
+        let mut out_cursor: c_int = 0;
+        let result = SetCompositionElements(
+            if codepoints.is_empty() {
+                std::ptr::null()
+            } else {
+                codepoints.as_ptr()
+            },
+            if is_separator.is_empty() {
+                std::ptr::null()
+            } else {
+                is_separator.as_ptr()
+            },
+            if styles.is_empty() {
+                std::ptr::null()
+            } else {
+                styles.as_ptr()
+            },
+            count,
+            cursor_arg,
+            &mut out_cursor,
+        );
+        let text = ffi_text_result("SetCompositionElements", result)?;
+        Ok(RawComposingText {
+            text,
+            cursor: out_cursor,
+        })
+    }
+}
+
 fn add_text(input: &str) -> Result<RawComposingText, String> {
+    invalidate_composition_snapshot_cache();
     let input = cstring_from_input("AppendText.input", input)?;
 
     unsafe {
@@ -1552,6 +1766,7 @@ fn add_text(input: &str) -> Result<RawComposingText, String> {
 }
 
 fn add_text_direct(input: &str) -> Result<RawComposingText, String> {
+    invalidate_composition_snapshot_cache();
     let input = cstring_from_input("AppendTextDirect.input", input)?;
 
     unsafe {
@@ -1583,6 +1798,7 @@ fn decode_reconversion_readings(encoded: &str) -> Result<Vec<String>, String> {
 }
 
 fn move_cursor(offset: i32) -> Result<RawComposingText, String> {
+    invalidate_composition_snapshot_cache();
     unsafe {
         let mut cursor: c_int = 0;
         let result = MoveCursor(offset, &mut cursor);
@@ -1650,6 +1866,7 @@ fn adjust_clause_boundary(
         let mut applied: c_int = 0;
         let mut adjusted_input_count: c_int = current_input_count;
         let mut cursor_offset: c_int = 0;
+        invalidate_composition_snapshot_cache();
         let result = AdjustClauseBoundary(
             current_input_count,
             direction,
@@ -1687,6 +1904,7 @@ fn rollback_clause_boundary(
 }
 
 fn remove_text() -> Result<RawComposingText, String> {
+    invalidate_composition_snapshot_cache();
     unsafe {
         let mut cursor: c_int = 0;
         let result = RemoveText(&mut cursor);
@@ -1697,6 +1915,7 @@ fn remove_text() -> Result<RawComposingText, String> {
 }
 
 fn delete_forward_text() -> Result<RawComposingText, String> {
+    invalidate_composition_snapshot_cache();
     unsafe {
         let mut cursor: c_int = 0;
         let result = DeleteForwardText(&mut cursor);
@@ -1707,6 +1926,7 @@ fn delete_forward_text() -> Result<RawComposingText, String> {
 }
 
 fn clear_text() {
+    invalidate_composition_snapshot_cache();
     unsafe {
         ClearText();
     }
@@ -2128,6 +2348,7 @@ fn promote_full_composition_top_candidate(suggestions: &mut [Suggestion], hiraga
 }
 
 fn shrink_text(offset: i32) -> Result<RawComposingText, String> {
+    invalidate_composition_snapshot_cache();
     clear_conversion_continuation();
     unsafe {
         let result = ShrinkText(offset);
@@ -2158,6 +2379,7 @@ impl Drop for CompositionSnapshotRollback {
     fn drop(&mut self) {
         if self.armed {
             unsafe {
+                invalidate_composition_snapshot_cache();
                 PopComposingTextSnapshot(0);
             }
         }
@@ -2744,58 +2966,148 @@ impl AzookeyService for MyAzookeyService {
         let handler_start = Instant::now();
         let operations = request.operations;
         let operation_count = operations.len();
+        let snapshot = request.snapshot;
+        let conversion_continuation_reading = request.conversion_continuation_reading;
+        let conversion_continuation_surface = request.conversion_continuation_surface;
+        let validated_snapshot = snapshot
+            .as_ref()
+            .map(normalize_composition_snapshot)
+            .transpose()?;
 
-        let (composing_text, composed_text, raw_input, is_at_end) = run_ffi(move || {
-            set_request_id(request_id);
-            // This is an absolute-state operation: clear the old converter state and
-            // replay the complete client-observed mutation log. It is safe to repeat after a
-            // timeout whose server-side completion is unknown.
-            clear_text();
-            let mut composing_text = RawComposingText {
-                text: String::new(),
-                cursor: 0,
-            };
-            for operation in &operations {
-                match CompositionOperationKind::try_from(operation.kind)
-                    .map_err(|_| Status::invalid_argument("unknown composition operation"))?
-                {
-                    CompositionOperationKind::Append => {
-                        composing_text = if operation.input_style == INPUT_STYLE_DIRECT {
-                            add_text_direct(&operation.text)
-                                .map_err(|error| status_from_error("replace_composition", error))?
-                        } else {
-                            add_text(&operation.text)
-                                .map_err(|error| status_from_error("replace_composition", error))?
+        let (composing_text, composed_text, raw_input, is_at_end, apply_mode) =
+            run_ffi(move || {
+                set_request_id(request_id);
+                let (mut composing_text, apply_mode, next_cache) =
+                    if let Some((normalized, requested_cursor)) = validated_snapshot {
+                        match (
+                            conversion_continuation_reading.is_empty(),
+                            conversion_continuation_surface.is_empty(),
+                        ) {
+                            (false, false) => {
+                                install_conversion_continuation(
+                                    &conversion_continuation_reading,
+                                    &conversion_continuation_surface,
+                                );
+                            }
+                            (true, true) => {}
+                            _ => clear_conversion_continuation(),
+                        }
+                        let previous = current_composition_snapshot_cache();
+                        let plan =
+                            plan_snapshot_apply(previous.as_ref(), &normalized, requested_cursor);
+                        let (composing_text, mode_label) = match plan {
+                            SnapshotApplyPlan::Clear => {
+                                clear_text();
+                                (
+                                    RawComposingText {
+                                        text: String::new(),
+                                        cursor: 0,
+                                    },
+                                    "snapshot_clear",
+                                )
+                            }
+                            SnapshotApplyPlan::IncrementalRoman2Kana(ch) => {
+                                let mut buf = [0u8; 4];
+                                let text = ch.encode_utf8(&mut buf);
+                                (
+                                    add_text(text).map_err(|error| {
+                                        status_from_error("replace_composition", error)
+                                    })?,
+                                    "snapshot_fast_roman2kana",
+                                )
+                            }
+                            SnapshotApplyPlan::IncrementalDirect(ch) => {
+                                let mut buf = [0u8; 4];
+                                let text = ch.encode_utf8(&mut buf);
+                                (
+                                    add_text_direct(text).map_err(|error| {
+                                        status_from_error("replace_composition", error)
+                                    })?,
+                                    "snapshot_fast_direct",
+                                )
+                            }
+                            SnapshotApplyPlan::Rebuild => (
+                                set_composition_elements(&normalized, requested_cursor).map_err(
+                                    |error| status_from_error("replace_composition", error),
+                                )?,
+                                "snapshot_rebuild",
+                            ),
                         };
-                    }
-                    CompositionOperationKind::Remove => {
-                        composing_text = remove_text()
-                            .map_err(|error| status_from_error("replace_composition", error))?;
-                    }
-                    CompositionOperationKind::DeleteForward => {
-                        composing_text = delete_forward_text()
-                            .map_err(|error| status_from_error("replace_composition", error))?;
-                    }
-                    CompositionOperationKind::MoveCursor => {
-                        composing_text = move_cursor(operation.cursor_offset)
-                            .map_err(|error| status_from_error("replace_composition", error))?;
-                    }
-                }
-            }
+                        (composing_text, mode_label, Some(normalized))
+                    } else {
+                        // Legacy absolute-state operation: clear the old converter state and
+                        // replay the complete client-observed mutation log.
+                        clear_text();
+                        let mut composing_text = RawComposingText {
+                            text: String::new(),
+                            cursor: 0,
+                        };
+                        for operation in &operations {
+                            match CompositionOperationKind::try_from(operation.kind).map_err(
+                                |_| Status::invalid_argument("unknown composition operation"),
+                            )? {
+                                CompositionOperationKind::Append => {
+                                    composing_text = if operation.input_style == INPUT_STYLE_DIRECT
+                                    {
+                                        add_text_direct(&operation.text).map_err(|error| {
+                                            status_from_error("replace_composition", error)
+                                        })?
+                                    } else {
+                                        add_text(&operation.text).map_err(|error| {
+                                            status_from_error("replace_composition", error)
+                                        })?
+                                    };
+                                }
+                                CompositionOperationKind::Remove => {
+                                    composing_text = remove_text().map_err(|error| {
+                                        status_from_error("replace_composition", error)
+                                    })?;
+                                }
+                                CompositionOperationKind::DeleteForward => {
+                                    composing_text = delete_forward_text().map_err(|error| {
+                                        status_from_error("replace_composition", error)
+                                    })?;
+                                }
+                                CompositionOperationKind::MoveCursor => {
+                                    composing_text =
+                                        move_cursor(operation.cursor_offset).map_err(|error| {
+                                            status_from_error("replace_composition", error)
+                                        })?;
+                                }
+                            }
+                        }
+                        (composing_text, "legacy_operations", None)
+                    };
 
-            let (composed_text, raw_input, is_at_end) =
-                compose_after_cursor_aware_mutation(&mut composing_text, request_id)
-                    .map_err(|error| status_from_error("replace_composition", error))?;
-            update_active_composition_state(&composing_text.text);
-            Ok::<_, Status>((composing_text, composed_text, raw_input, is_at_end))
-        })
-        .await??;
+                let (composed_text, raw_input, is_at_end) =
+                    compose_after_cursor_aware_mutation(&mut composing_text, request_id)
+                        .map_err(|error| status_from_error("replace_composition", error))?;
+                if !is_at_end || composing_text.text.is_empty() {
+                    clear_conversion_continuation();
+                }
+                if let Some(elements) = next_cache {
+                    store_composition_snapshot_cache(CachedCompositionSnapshot {
+                        elements,
+                        is_at_end,
+                    });
+                }
+                update_active_composition_state(&composing_text.text);
+                Ok::<_, Status>((
+                    composing_text,
+                    composed_text,
+                    raw_input,
+                    is_at_end,
+                    apply_mode,
+                ))
+            })
+            .await??;
         performance_event_lazy!(
             request_id,
             "replace_composition",
             "total",
             elapsed_ms(handler_start),
-            "status=success;operations={};hiragana_len={};suggestions={}",
+            "status=success;mode={};operations={};hiragana_len={};suggestions={}",
+            apply_mode,
             operation_count,
             composing_text.text.chars().count(),
             composed_text.suggestions.len()
@@ -3361,6 +3673,7 @@ impl AzookeyService for MyAzookeyService {
                         PushComposingTextSnapshot(selected_candidate_id)
                     }
                     CompositionSnapshotOperation::Pop => {
+                        invalidate_composition_snapshot_cache();
                         PopComposingTextSnapshot(selected_candidate_id)
                     }
                 }
@@ -3650,6 +3963,7 @@ impl AzookeyService for MyAzookeyService {
             );
             for _ in retained_snapshot_count..snapshot_count {
                 unsafe {
+                    invalidate_composition_snapshot_cache();
                     PopComposingTextSnapshot(0);
                 }
             }
@@ -3767,6 +4081,7 @@ impl AzookeyService for MyAzookeyService {
             let _log_paths = reload_server_logging_from_settings();
             set_request_id(request_id);
             let load_config_start = Instant::now();
+            invalidate_composition_snapshot_cache();
             unsafe { LoadConfig() };
             let has_active_composition = query_active_composition_state();
             performance_event_lazy!(
@@ -5695,5 +6010,159 @@ mod english_learning_rpc_tests {
         assert!(super::parse_token_logit_margins("6:4200,3:1850").is_empty());
         assert!(super::parse_token_logit_margins("3:bad").is_empty());
         assert!(super::parse_token_logit_margins("invalid").is_empty());
+    }
+
+    #[test]
+    fn snapshot_plan_selects_fast_path_only_for_safe_single_element_tail_append() {
+        let elem = |ch: char, style: i32| NormalizedElement {
+            piece: NormalizedPiece::Char(ch),
+            style,
+        };
+        let sep = |style: i32| NormalizedElement {
+            piece: NormalizedPiece::Separator,
+            style,
+        };
+
+        assert_eq!(
+            plan_snapshot_apply(None, &[], None),
+            SnapshotApplyPlan::Clear
+        );
+
+        let a = vec![elem('a', INPUT_STYLE_ROMAN2KANA)];
+        assert_eq!(
+            plan_snapshot_apply(None, &a, None),
+            SnapshotApplyPlan::Rebuild
+        );
+
+        let prev_a = CachedCompositionSnapshot {
+            elements: a.clone(),
+            is_at_end: true,
+        };
+        let an = vec![
+            elem('a', INPUT_STYLE_ROMAN2KANA),
+            elem('n', INPUT_STYLE_ROMAN2KANA),
+        ];
+        assert_eq!(
+            plan_snapshot_apply(Some(&prev_a), &an, None),
+            SnapshotApplyPlan::IncrementalRoman2Kana('n')
+        );
+
+        // Explicit cursor forces rebuild even when elements append by 1.
+        assert_eq!(
+            plan_snapshot_apply(Some(&prev_a), &an, Some(2)),
+            SnapshotApplyPlan::Rebuild
+        );
+
+        // Same snapshot resend forces rebuild for recovery safety.
+        assert_eq!(
+            plan_snapshot_apply(Some(&prev_a), &a, None),
+            SnapshotApplyPlan::Rebuild
+        );
+
+        // Terminal ROMAN2KANA 'n' followed by DIRECT char must rebuild so implicit separator does not diverge.
+        let prev_an = CachedCompositionSnapshot {
+            elements: an.clone(),
+            is_at_end: true,
+        };
+        let an_direct_a = vec![
+            elem('a', INPUT_STYLE_ROMAN2KANA),
+            elem('n', INPUT_STYLE_ROMAN2KANA),
+            elem('A', INPUT_STYLE_DIRECT),
+        ];
+        assert_eq!(
+            plan_snapshot_apply(Some(&prev_an), &an_direct_a, None),
+            SnapshotApplyPlan::Rebuild
+        );
+
+        // Explicit separator + DIRECT 'A' is +2 elements -> rebuild.
+        let an_sep_a = vec![
+            elem('a', INPUT_STYLE_ROMAN2KANA),
+            elem('n', INPUT_STYLE_ROMAN2KANA),
+            sep(INPUT_STYLE_ROMAN2KANA),
+            elem('A', INPUT_STYLE_DIRECT),
+        ];
+        assert_eq!(
+            plan_snapshot_apply(Some(&prev_an), &an_sep_a, None),
+            SnapshotApplyPlan::Rebuild
+        );
+
+        // Subsequent DIRECT char after DIRECT 'A' uses IncrementalDirect fast path.
+        let prev_an_sep_a = CachedCompositionSnapshot {
+            elements: an_sep_a.clone(),
+            is_at_end: true,
+        };
+        let mut an_sep_ab = an_sep_a;
+        an_sep_ab.push(elem('B', INPUT_STYLE_DIRECT));
+        assert_eq!(
+            plan_snapshot_apply(Some(&prev_an_sep_a), &an_sep_ab, None),
+            SnapshotApplyPlan::IncrementalDirect('B')
+        );
+
+        // FROZEN tail forces rebuild.
+        let mut prev_plus_frozen = a;
+        prev_plus_frozen.push(elem('あ', INPUT_STYLE_FROZEN));
+        assert_eq!(
+            plan_snapshot_apply(Some(&prev_a), &prev_plus_frozen, None),
+            SnapshotApplyPlan::Rebuild
+        );
+    }
+
+    #[test]
+    fn normalize_composition_snapshot_expands_text_and_validates_bounds() {
+        let snapshot = shared::proto::CompositionSnapshot {
+            elements: vec![
+                shared::proto::CompositionElement {
+                    piece: Some(shared::proto::composition_element::Piece::Text("an".into())),
+                    input_style: INPUT_STYLE_ROMAN2KANA,
+                },
+                shared::proto::CompositionElement {
+                    piece: Some(shared::proto::composition_element::Piece::Separator(true)),
+                    input_style: INPUT_STYLE_ROMAN2KANA,
+                },
+                shared::proto::CompositionElement {
+                    piece: Some(shared::proto::composition_element::Piece::Text("A".into())),
+                    input_style: INPUT_STYLE_DIRECT,
+                },
+            ],
+            cursor: None,
+        };
+        let (normalized, cursor) = normalize_composition_snapshot(&snapshot).unwrap();
+        assert_eq!(cursor, None);
+        assert_eq!(
+            normalized,
+            vec![
+                NormalizedElement {
+                    piece: NormalizedPiece::Char('a'),
+                    style: INPUT_STYLE_ROMAN2KANA,
+                },
+                NormalizedElement {
+                    piece: NormalizedPiece::Char('n'),
+                    style: INPUT_STYLE_ROMAN2KANA,
+                },
+                NormalizedElement {
+                    piece: NormalizedPiece::Separator,
+                    style: INPUT_STYLE_ROMAN2KANA,
+                },
+                NormalizedElement {
+                    piece: NormalizedPiece::Char('A'),
+                    style: INPUT_STYLE_DIRECT,
+                },
+            ]
+        );
+
+        let negative_cursor = shared::proto::CompositionSnapshot {
+            elements: vec![],
+            cursor: Some(-1),
+        };
+        assert!(normalize_composition_snapshot(&negative_cursor).is_err());
+
+        let bad_style = shared::proto::CompositionSnapshot {
+            elements: vec![shared::proto::CompositionElement {
+                piece: Some(shared::proto::composition_element::Piece::Text("a".into())),
+                input_style: 99,
+            }],
+            cursor: None,
+        };
+        assert!(normalize_composition_snapshot(&bad_style).is_err());
     }
 }

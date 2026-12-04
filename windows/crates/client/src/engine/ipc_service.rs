@@ -2177,6 +2177,7 @@ impl IPCService {
         let mut request = tonic::Request::new(shared::proto::ReplaceCompositionRequest {
             operations,
             request_id,
+            ..Default::default()
         });
         request.set_timeout(INPUT_RPC_DEADLINE);
         let response = Self::block_on_server_rpc(
