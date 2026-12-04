@@ -1,5 +1,5 @@
 //! Reversible correction and cancellable snapshot assistance on the TSF thread.
-use super::super::ipc_service::{AssistOutcome, InputLedgerSnapshot};
+use super::super::ipc_service::{AssistOutcome, CompositionOperation, InputLedgerSnapshot};
 use super::*;
 use std::{
     cell::{Cell, RefCell},
@@ -46,6 +46,28 @@ pub(super) struct AppliedCorrection {
 }
 
 impl AppliedCorrection {
+    pub(super) fn is_reading_only(&self) -> bool {
+        is_reading_only_correction(&self.converter_input)
+    }
+
+    /// Returns the pre-correction text for the applied-correction diff pill.
+    /// Reading-only corrections display the original reading (matching Android);
+    /// surface-level replacements display the pre-correction converted surface.
+    pub(super) fn display_source(&self) -> String {
+        if self.is_reading_only() {
+            return self.source.clone();
+        }
+        self.baseline_surface()
+    }
+
+    /// Returns the post-correction text for the applied-correction diff pill.
+    pub(super) fn display_replacement(&self) -> &str {
+        if self.is_reading_only() {
+            return &self.converter_input;
+        }
+        &self.surface
+    }
+
     /// Returns the pre-correction displayed surface for focused diff UI,
     /// falling back to the original baseline candidate or raw reading.
     pub(super) fn baseline_surface(&self) -> String {
@@ -862,7 +884,7 @@ impl TextServiceFactory {
             }
         }
         let mut ipc = IMEState::ipc_service()?.context("No IPC service")?;
-        let ledger = ipc.input_ledger_snapshot();
+        let current_ledger = ipc.input_ledger_snapshot();
         let source = original.candidates.hiragana.clone();
         let repaired_reading = original
             .candidates
@@ -872,31 +894,60 @@ impl TextServiceFactory {
             .cloned()
             .or_else(|| is_reading_only_correction(surface).then(|| surface.to_owned()));
         let converter_input = repaired_reading.as_deref().unwrap_or(surface).to_owned();
-        let refinement_origin = original.typo.applied.as_deref().and_then(|prev| {
-            let (origin_reading, origin_raw_input, applied_prefix) = build_auto_refinement_inputs(
+        let chained_origin = original.typo.applied.as_deref().and_then(|prev| {
+            let trailing_hira = original
+                .candidates
+                .hiragana
+                .strip_prefix(&prev.applied_hiragana)?;
+            let origin_reading = format!("{}{}", prev.source, trailing_hira);
+            let trailing_ops =
+                current_ledger.trailing_operations_after_direct_prefix(&prev.converter_input);
+            let origin_ledger = match trailing_ops.as_deref() {
+                Some(ops) if prev.ledger.is_complete() => prev.ledger.with_appended_operations(ops),
+                _ => prev.ledger.clone(),
+            };
+            let refinement = build_auto_refinement_inputs(
                 prev,
                 &original.raw_input,
                 &original.candidates.hiragana,
-            )?;
-            (!converter_input.starts_with(&applied_prefix))
-                .then_some((origin_reading, origin_raw_input))
+            );
+            let origin_raw_input = refinement
+                .as_ref()
+                .map(|(_, raw, _)| raw.clone())
+                .unwrap_or_default();
+            let is_refinement = refinement
+                .as_ref()
+                .is_some_and(|(_, _, applied_prefix)| !converter_input.starts_with(applied_prefix));
+            Some((
+                origin_reading,
+                origin_raw_input,
+                origin_ledger,
+                is_refinement,
+            ))
         });
         let pending_romaji = shared::conversion_policy::raw_input_has_pending_romaji_tail(
             &original.raw_input,
             &source,
         );
         let mut correction = original.typo.correction.clone();
-        let (applied_source, applied_source_raw, is_refined) =
-            if let Some((origin_reading, origin_raw_input)) = refinement_origin {
-                if !correction.refine(&origin_reading, surface, explicit, pending_romaji) {
+        let (applied_source, applied_source_raw, ledger, is_refined) =
+            if let Some((origin_reading, origin_raw_input, origin_ledger, is_refinement)) =
+                chained_origin
+            {
+                let accepted = if is_refinement {
+                    correction.refine(&origin_reading, surface, explicit, pending_romaji)
+                } else {
+                    correction.apply(&source, surface, explicit, pending_romaji)
+                };
+                if !accepted {
                     return Ok(());
                 }
-                (origin_reading, origin_raw_input, true)
+                (origin_reading, origin_raw_input, origin_ledger, true)
             } else {
                 if !correction.apply(&source, surface, explicit, pending_romaji) {
                     return Ok(());
                 }
-                (source, original.raw_input.clone(), false)
+                (source, original.raw_input.clone(), current_ledger, false)
             };
         let mut candidates = match ipc.replace_with_direct_surface(&converter_input) {
             Ok(candidates) => candidates,
@@ -994,9 +1045,15 @@ impl TextServiceFactory {
         ipc: &mut crate::engine::ipc_service::IPCService,
         applied: &AppliedCorrection,
         correction: shared::assist_policy::CorrectionState,
+        trailing_operations: Option<&[CompositionOperation]>,
         trailing: &str,
     ) -> Result<()> {
-        let candidates = match ipc.replace_with_reverted_prefix(&applied.source, trailing) {
+        let candidates = match ipc.replace_with_reverted_ledger(
+            &applied.ledger,
+            &applied.source,
+            trailing_operations,
+            trailing,
+        ) {
             Ok(candidates) => candidates,
             Err(error) => {
                 tracing::debug!(
@@ -1090,7 +1147,16 @@ impl TextServiceFactory {
             return Ok(());
         }
         let mut ipc = IMEState::ipc_service()?.context("No IPC service")?;
-        self.apply_reverted_prefix_to_composition(&mut ipc, &applied, correction, &trailing_raw)
+        let trailing_ops = ipc
+            .input_ledger_snapshot()
+            .trailing_operations_after_direct_prefix(&applied.converter_input);
+        self.apply_reverted_prefix_to_composition(
+            &mut ipc,
+            &applied,
+            correction,
+            trailing_ops.as_deref(),
+            &trailing_raw,
+        )
     }
 
     pub(super) fn undo_typo_correction(&self) -> Result<()> {
@@ -1107,13 +1173,21 @@ impl TextServiceFactory {
         }) else {
             return Ok(());
         };
+        let mut ipc = IMEState::ipc_service()?.context("No IPC service")?;
+        let trailing_ops = if applied.edited_after_apply {
+            ipc.input_ledger_snapshot()
+                .trailing_operations_after_direct_prefix(&applied.converter_input)
+        } else {
+            None
+        };
         let trailing_raw = if applied.edited_after_apply {
             let tail = current_raw_input
                 .strip_prefix(&applied.converter_input)
                 .or_else(|| current_raw_hiragana.strip_prefix(&applied.applied_hiragana));
-            match tail {
-                Some(t) => Some(t.to_string()),
-                None => {
+            match (trailing_ops.as_ref(), tail) {
+                (_, Some(t)) => Some(t.to_string()),
+                (Some(_), None) => Some(String::new()),
+                (None, None) => {
                     let service = self.borrow()?;
                     let mut state = service.borrow_mut_composition()?;
                     state.typo.applied = None;
@@ -1133,7 +1207,6 @@ impl TextServiceFactory {
                 correction.rejected_surface.clone().unwrap_or_default(),
             )
         });
-        let mut ipc = IMEState::ipc_service()?.context("No IPC service")?;
         let record_undo_if_allowed = |ipc: &crate::engine::ipc_service::IPCService| {
             if let Some((reading, surface)) = undone_auto_pair.as_ref() {
                 if !reading.is_empty()
@@ -1150,10 +1223,18 @@ impl TextServiceFactory {
                 }
             }
         };
-        if applied.refined || trailing_raw.as_deref().is_some_and(|t| !t.is_empty()) {
+        if applied.refined
+            || trailing_ops.as_ref().is_some_and(|ops| !ops.is_empty())
+            || trailing_raw.as_deref().is_some_and(|t| !t.is_empty())
+        {
             let trailing = trailing_raw.as_deref().unwrap_or("");
-            let res = self
-                .apply_reverted_prefix_to_composition(&mut ipc, &applied, correction, trailing);
+            let res = self.apply_reverted_prefix_to_composition(
+                &mut ipc,
+                &applied,
+                correction,
+                trailing_ops.as_deref(),
+                trailing,
+            );
             if res.is_ok() {
                 record_undo_if_allowed(&ipc);
             }
@@ -1166,30 +1247,48 @@ impl TextServiceFactory {
                 return Ok(());
             }
         };
-        let baseline = format!("{}{}", applied.original.preview, applied.original.suffix);
-        select_surface(&mut candidates, &baseline);
-        let cursor_position = ipc
-            .latest_composition_sync()
-            .cursor
-            .or(applied.original.cursor_position);
+        let (preview_text, suffix_text, selected_count, selected_index) =
+            if let Some(selected) = Self::select_candidate(&candidates, 0) {
+                (
+                    selected.text,
+                    selected.sub_text,
+                    selected.corresponding_count,
+                    selected.index,
+                )
+            } else {
+                let baseline = format!("{}{}", applied.original.preview, applied.original.suffix);
+                select_surface(&mut candidates, &baseline);
+                (
+                    baseline,
+                    String::new(),
+                    candidates.corresponding_count[0],
+                    0,
+                )
+            };
+        let sync = ipc.latest_composition_sync();
+        let cursor_position = sync.cursor.or(applied.original.cursor_position);
         record_undo_if_allowed(&ipc);
         let mut restored = applied.original.clone();
         restored.typo.correction = correction;
         restored.state = CompositionState::Composing;
-        restored.preview = baseline.clone();
-        restored.suffix.clear();
+        restored.preview = preview_text.clone();
+        restored.suffix = suffix_text.clone();
+        if let Some(synced_raw_input) = sync.raw_input {
+            restored.raw_input = synced_raw_input;
+        }
+        restored.raw_hiragana = candidates.hiragana.clone();
         restored.candidates = candidates.clone();
-        restored.selection_index = 0;
-        restored.corresponding_count = candidates.corresponding_count[0];
+        restored.selection_index = selected_index;
+        restored.corresponding_count = selected_count;
         restored.cursor_position = cursor_position;
         *self.borrow()?.borrow_mut_composition()? = restored;
         IMEState::set_ipc_service(ipc.clone())?;
-        self.set_text(&baseline, "")?;
+        self.set_text(&preview_text, &suffix_text)?;
         let config = self.input_config_snapshot()?;
         self.sync_candidate_window_after_text_update(
             &mut ipc,
             &candidates,
-            0,
+            selected_index,
             config.app_config(),
             &CompositionState::Composing,
             cursor_position,
@@ -1906,7 +2005,8 @@ mod tests {
         assert_eq!(proposal["assist"]["replacement"], "明日の会議のおかえり");
 
         let ipc = IPCService::recovery_for_test(false);
-        let applied = AppliedCorrection {
+        // Surface-level replacement (non-reading converter_input) compares converted surfaces.
+        let surface_applied = AppliedCorrection {
             original: Composition {
                 preview: "明日の会議のおkせり".into(),
                 suffix: "です".into(),
@@ -1919,18 +2019,18 @@ mod tests {
             source: "あしたのかいぎのおkせりです".into(),
             source_raw_input: String::new(),
             surface: "明日の会議のおかえりです".into(),
-            converter_input: "あしたのかいぎのおkせりです".into(),
-            applied_hiragana: "あしたのかいぎのおkせりです".into(),
+            converter_input: "明日の会議のおかえりです".into(),
+            applied_hiragana: "明日の会議のおかえりです".into(),
             edited_after_apply: false,
         };
         let applied_candidates = Candidates {
-            hiragana: "あしたのかいぎのおkせりです".into(),
+            hiragana: "あしたのかいぎのおかえりです".into(),
             ..Default::default()
         };
         let applied_json = TextServiceFactory::build_assist_reading_json(
             &applied_candidates,
             None,
-            Some(&applied),
+            Some(&surface_applied),
             None,
             "",
             None,
@@ -1941,6 +2041,51 @@ mod tests {
         assert_eq!(parsed["assist"]["status"], "applied");
         assert_eq!(parsed["assist"]["source"], "明日の会議のおkせりです");
         assert_eq!(parsed["assist"]["replacement"], "明日の会議のおかえりです");
+
+        // Reading-only correction displays raw reading -> repaired reading (matching Android),
+        // rather than showing the pre-correction converted surface as the source.
+        let reading_applied = AppliedCorrection {
+            original: Composition {
+                preview: "ANAを採用".into(),
+                suffix: String::new(),
+                candidates: Candidates {
+                    texts: vec!["ANAを採用".into()],
+                    sub_texts: vec![String::new()],
+                    hiragana: "あんAをさいよ".into(),
+                    corresponding_count: vec![7],
+                    candidate_ids: vec![1],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ledger: ipc.input_ledger_snapshot(),
+            explicit: false,
+            refined: false,
+            source: "あんAをさいよ".into(),
+            source_raw_input: "annAwosaiyo".into(),
+            surface: "穴を採用".into(),
+            converter_input: "あなをさいよう".into(),
+            applied_hiragana: "あなをさいよう".into(),
+            edited_after_apply: false,
+        };
+        let reading_candidates = Candidates {
+            hiragana: "あなをさいよう".into(),
+            ..Default::default()
+        };
+        let reading_json = TextServiceFactory::build_assist_reading_json(
+            &reading_candidates,
+            None,
+            Some(&reading_applied),
+            None,
+            "",
+            None,
+        )
+        .expect("reading applied assist json");
+        let reading_parsed: serde_json::Value = serde_json::from_str(&reading_json).unwrap();
+        assert_eq!(reading_parsed["reading"], "あんAをさいよ");
+        assert_eq!(reading_parsed["assist"]["status"], "applied");
+        assert_eq!(reading_parsed["assist"]["source"], "あんAをさいよ");
+        assert_eq!(reading_parsed["assist"]["replacement"], "あなをさいよう");
     }
 
     #[test]

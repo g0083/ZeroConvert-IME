@@ -395,7 +395,7 @@ struct InputLedger {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum CompositionOperation {
+pub(crate) enum CompositionOperation {
     Append { text: String, input_style: i32 },
     Remove,
     DeleteForward,
@@ -427,6 +427,46 @@ pub(crate) struct ReconversionResult {
 
 #[derive(Debug, Clone)]
 pub(crate) struct InputLedgerSnapshot(InputLedger);
+
+impl InputLedgerSnapshot {
+    pub(crate) fn is_complete(&self) -> bool {
+        self.0.complete
+    }
+
+    /// Extracts append-only operations recorded after a direct-surface replacement
+    /// (`prefix`), preserving each trailing operation's original `input_style`
+    /// (e.g. `INPUT_STYLE_DIRECT` uppercase letters vs `INPUT_STYLE_ROMAN2KANA`).
+    pub(crate) fn trailing_operations_after_direct_prefix(
+        &self,
+        prefix: &str,
+    ) -> Option<Vec<CompositionOperation>> {
+        if !self.0.complete {
+            return None;
+        }
+        let (first, rest) = self.0.operations.split_first()?;
+        let CompositionOperation::Append { text, input_style } = first else {
+            return None;
+        };
+        if *input_style != INPUT_STYLE_DIRECT || text != prefix {
+            return None;
+        }
+        if !rest
+            .iter()
+            .all(|op| matches!(op, CompositionOperation::Append { .. }))
+        {
+            return None;
+        }
+        Some(rest.to_vec())
+    }
+
+    pub(crate) fn with_appended_operations(&self, trailing: &[CompositionOperation]) -> Self {
+        let mut next = self.0.clone();
+        if next.complete {
+            next.operations.extend(trailing.iter().cloned());
+        }
+        Self(next)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IpcDeadlineExceeded {
@@ -826,27 +866,50 @@ impl IPCService {
         self.send_replace_composition(&ledger, current_or_next_request_id())
     }
 
-    pub(crate) fn replace_with_reverted_prefix(
+    pub(crate) fn replace_with_reverted_ledger(
         &mut self,
-        prefix_direct: &str,
-        trailing_raw: &str,
+        origin_ledger: &InputLedgerSnapshot,
+        fallback_prefix_direct: &str,
+        trailing_operations: Option<&[CompositionOperation]>,
+        fallback_trailing_raw: &str,
     ) -> Result<Candidates> {
-        let mut operations = Vec::with_capacity(2);
-        if !prefix_direct.is_empty() {
-            operations.push(CompositionOperation::Append {
-                text: prefix_direct.to_owned(),
-                input_style: INPUT_STYLE_DIRECT,
-            });
-        }
-        if !trailing_raw.is_empty() {
-            operations.push(CompositionOperation::Append {
-                text: trailing_raw.to_owned(),
-                input_style: INPUT_STYLE_ROMAN2KANA,
-            });
-        }
-        let ledger = InputLedger {
-            operations,
-            complete: true,
+        let ledger = if let Some(trailing_ops) = trailing_operations {
+            if origin_ledger.is_complete() {
+                origin_ledger.with_appended_operations(trailing_ops).0
+            } else {
+                let mut operations = Vec::with_capacity(1 + trailing_ops.len());
+                if !fallback_prefix_direct.is_empty() {
+                    operations.push(CompositionOperation::Append {
+                        text: fallback_prefix_direct.to_owned(),
+                        input_style: INPUT_STYLE_DIRECT,
+                    });
+                }
+                operations.extend(trailing_ops.iter().cloned());
+                InputLedger {
+                    operations,
+                    complete: true,
+                }
+            }
+        } else if fallback_trailing_raw.is_empty() && origin_ledger.is_complete() {
+            origin_ledger.0.clone()
+        } else {
+            let mut operations = Vec::with_capacity(2);
+            if !fallback_prefix_direct.is_empty() {
+                operations.push(CompositionOperation::Append {
+                    text: fallback_prefix_direct.to_owned(),
+                    input_style: INPUT_STYLE_DIRECT,
+                });
+            }
+            if !fallback_trailing_raw.is_empty() {
+                operations.push(CompositionOperation::Append {
+                    text: fallback_trailing_raw.to_owned(),
+                    input_style: INPUT_STYLE_ROMAN2KANA,
+                });
+            }
+            InputLedger {
+                operations,
+                complete: true,
+            }
         };
         self.send_replace_composition(&ledger, current_or_next_request_id())
     }
@@ -4771,5 +4834,91 @@ mod tests {
             ]
         );
         server.abort();
+    }
+
+    #[test]
+    fn input_ledger_snapshot_preserves_direct_style_in_trailing_operations() {
+        let origin = super::InputLedgerSnapshot(InputLedger {
+            operations: vec![
+                CompositionOperation::Append {
+                    text: "ann".to_string(),
+                    input_style: INPUT_STYLE_ROMAN2KANA,
+                },
+                CompositionOperation::Append {
+                    text: "A".to_string(),
+                    input_style: INPUT_STYLE_DIRECT,
+                },
+                CompositionOperation::Append {
+                    text: "wosaiyo".to_string(),
+                    input_style: INPUT_STYLE_ROMAN2KANA,
+                },
+            ],
+            complete: true,
+        });
+        let after_apply_and_typing = super::InputLedgerSnapshot(InputLedger {
+            operations: vec![
+                CompositionOperation::Append {
+                    text: "あなをさいよ".to_string(),
+                    input_style: INPUT_STYLE_DIRECT,
+                },
+                CompositionOperation::Append {
+                    text: "u".to_string(),
+                    input_style: INPUT_STYLE_ROMAN2KANA,
+                },
+                CompositionOperation::Append {
+                    text: "B".to_string(),
+                    input_style: INPUT_STYLE_DIRECT,
+                },
+                CompositionOperation::Append {
+                    text: "suru".to_string(),
+                    input_style: INPUT_STYLE_ROMAN2KANA,
+                },
+            ],
+            complete: true,
+        });
+        let trailing = after_apply_and_typing
+            .trailing_operations_after_direct_prefix("あなをさいよ")
+            .expect("trailing ops should be extracted");
+        assert_eq!(trailing.len(), 3);
+        assert_eq!(
+            trailing[1],
+            CompositionOperation::Append {
+                text: "B".to_string(),
+                input_style: INPUT_STYLE_DIRECT,
+            }
+        );
+
+        let reverted = origin.with_appended_operations(&trailing);
+        assert!(reverted.is_complete());
+        assert_eq!(reverted.0.operations.len(), 6);
+        assert_eq!(
+            reverted.0.operations[1],
+            CompositionOperation::Append {
+                text: "A".to_string(),
+                input_style: INPUT_STYLE_DIRECT,
+            }
+        );
+        assert_eq!(
+            reverted.0.operations[4],
+            CompositionOperation::Append {
+                text: "B".to_string(),
+                input_style: INPUT_STYLE_DIRECT,
+            }
+        );
+
+        // Non-append edits invalidate prefix-based trailing extraction.
+        let with_remove = super::InputLedgerSnapshot(InputLedger {
+            operations: vec![
+                CompositionOperation::Append {
+                    text: "あなをさいよ".to_string(),
+                    input_style: INPUT_STYLE_DIRECT,
+                },
+                CompositionOperation::Remove,
+            ],
+            complete: true,
+        });
+        assert!(with_remove
+            .trailing_operations_after_direct_prefix("あなをさいよ")
+            .is_none());
     }
 }

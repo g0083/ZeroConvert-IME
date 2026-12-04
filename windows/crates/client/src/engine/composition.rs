@@ -2207,8 +2207,8 @@ impl TextServiceFactory {
                     "cursor": Self::resolved_reading_cursor(&applied.source, cursor_position),
                     "assist": {
                         "status": "applied",
-                        "source": applied.baseline_surface(),
-                        "replacement": applied.surface,
+                        "source": applied.display_source(),
+                        "replacement": applied.display_replacement(),
                     }
                 })
                 .to_string(),
@@ -2257,8 +2257,8 @@ impl TextServiceFactory {
                 "cursor": Self::resolved_reading_cursor(base_reading, cursor_position),
                 "assist": {
                     "status": "applied",
-                    "source": applied.baseline_surface(),
-                    "replacement": applied.surface,
+                    "source": applied.display_source(),
+                    "replacement": applied.display_replacement(),
                 }
             })
             .to_string()
@@ -7942,6 +7942,26 @@ impl TextServiceFactory {
     /// if Enter had been pressed with that selection. Returns false when there
     /// is no active composition to adopt into.
     #[tracing::instrument]
+    pub fn handle_external_typo_undo(&self) -> Result<bool> {
+        self.flush_pending_append()?;
+        let has_applied = {
+            let text_service = self.borrow()?;
+            let composition = text_service.borrow_composition()?;
+            composition.state != CompositionState::None && composition.typo.applied.is_some()
+        };
+        if !has_applied {
+            return Ok(false);
+        }
+        if !Self::ensure_ipc_service_for_key_event("external_typo_undo") {
+            return Ok(false);
+        }
+        if self.has_deferred_input()? {
+            self.flush_deferred_user_actions()?;
+        }
+        self.undo_typo_correction()?;
+        Ok(true)
+    }
+
     pub fn handle_external_candidate_selection(&self, index: i32) -> Result<bool> {
         self.flush_pending_append()?;
         let composition = {

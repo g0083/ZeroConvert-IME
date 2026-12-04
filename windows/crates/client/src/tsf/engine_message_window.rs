@@ -93,6 +93,12 @@ pub(crate) fn ensure_engine_message_window(instance: ITfTextInputProcessor) -> R
             MSGFLT_ALLOW,
             None,
         );
+        let _ = ChangeWindowMessageFilterEx(
+            hwnd,
+            shared::ENGINE_TYPO_UNDO_MESSAGE,
+            MSGFLT_ALLOW,
+            None,
+        );
 
         hwnd
     };
@@ -168,6 +174,19 @@ fn dispatch_candidate_learning_deletion(index: i32) {
     });
 }
 
+fn dispatch_typo_undo() {
+    ENGINE_TARGET.with(|cell| {
+        let target = cell.borrow();
+        let Some(target) = target.as_ref() else {
+            return;
+        };
+        let factory: &TextServiceFactory = unsafe { target.instance.as_impl() };
+        if let Err(error) = factory.handle_external_typo_undo() {
+            tracing::warn!(?error, "Applied typo correction click undo failed");
+        }
+    });
+}
+
 fn dispatch_async_append_complete() {
     let instance = ENGINE_TARGET.with(|cell| {
         cell.borrow()
@@ -200,6 +219,11 @@ unsafe extern "system" fn engine_message_window_proc(
         if index >= 0 {
             dispatch_candidate_learning_deletion(index);
         }
+        return LRESULT(0);
+    }
+
+    if msg == shared::ENGINE_TYPO_UNDO_MESSAGE {
+        dispatch_typo_undo();
         return LRESULT(0);
     }
 
