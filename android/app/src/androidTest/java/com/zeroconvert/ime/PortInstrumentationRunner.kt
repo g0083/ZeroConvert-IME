@@ -1,4 +1,4 @@
-package com.zeroconvert.ime
+﻿package com.zeroconvert.ime
 
 import android.app.Instrumentation
 import android.app.Activity
@@ -34,6 +34,7 @@ class PortInstrumentationRunner : Instrumentation() {
     private var pendingRomajiOnly = false
     private var learningDeletionOnly = false
     private var privateModeOnly = false
+    private var composingBufferAbOnly = false
     private var performanceArguments: Bundle? = null
     private fun findNode(matches: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
         if (android.os.Build.VERSION.SDK_INT >= 33) uiAutomation.clearCache()
@@ -168,6 +169,7 @@ class PortInstrumentationRunner : Instrumentation() {
         pendingRomajiOnly = arguments?.getString("pendingRomajiOnly") == "true"
         learningDeletionOnly = arguments?.getString("learningDeletionOnly") == "true"
         privateModeOnly = arguments?.getString("privateModeOnly") == "true"
+        composingBufferAbOnly = arguments?.getString("composingBufferAbOnly") == "true"
         performanceArguments = arguments?.takeIf {
             it.getString("enginePerformance") == "true" || it.getString("sharedBenchmarks") == "true"
         }
@@ -175,6 +177,11 @@ class PortInstrumentationRunner : Instrumentation() {
     }
     override fun onStart() {
 
+        if (composingBufferAbOnly) {
+            val result = ComposingBufferAbRegression(this).run()
+            finish(result.first, result.second)
+            return
+        }
         if (pendingRomajiOnly) {
             val result = LearningPolicy.withoutWrites { PendingRomajiRegression(this).run() }
             finish(result.first, result.second)
@@ -1368,6 +1375,7 @@ class PortInstrumentationRunner : Instrumentation() {
         }
     }
 }
+
 
 
 
