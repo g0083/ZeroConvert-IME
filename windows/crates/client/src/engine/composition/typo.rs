@@ -1,6 +1,7 @@
 //! Reversible correction and cancellable snapshot assistance on the TSF thread.
-use super::super::ipc_service::{AssistOutcome, CompositionOperation, InputLedgerSnapshot};
+use super::super::ipc_service::{AssistOutcome, InputLedgerSnapshot};
 use super::*;
+use shared::composing_buffer::InputElement;
 use std::{
     cell::{Cell, RefCell},
     sync::mpsc,
@@ -885,9 +886,9 @@ impl TextServiceFactory {
                 .strip_prefix(&prev.applied_hiragana)?;
             let origin_reading = format!("{}{}", prev.source, trailing_hira);
             let trailing_ops =
-                current_ledger.trailing_operations_after_direct_prefix(&prev.converter_input);
+                current_ledger.trailing_elements_after_direct_prefix(&prev.converter_input);
             let origin_ledger = match trailing_ops.as_deref() {
-                Some(ops) if prev.ledger.is_complete() => prev.ledger.with_appended_operations(ops),
+                Some(ops) if prev.ledger.is_complete() => prev.ledger.with_appended_elements(ops),
                 _ => prev.ledger.clone(),
             };
             let refinement = build_auto_refinement_inputs(
@@ -1029,7 +1030,7 @@ impl TextServiceFactory {
         ipc: &mut crate::engine::ipc_service::IPCService,
         applied: &AppliedCorrection,
         correction: shared::assist_policy::CorrectionState,
-        trailing_operations: Option<&[CompositionOperation]>,
+        trailing_operations: Option<&[InputElement]>,
         trailing: &str,
     ) -> Result<()> {
         let candidates = match ipc.replace_with_reverted_ledger(
@@ -1133,7 +1134,7 @@ impl TextServiceFactory {
         let mut ipc = IMEState::ipc_service()?.context("No IPC service")?;
         let trailing_ops = ipc
             .input_ledger_snapshot()
-            .trailing_operations_after_direct_prefix(&applied.converter_input);
+            .trailing_elements_after_direct_prefix(&applied.converter_input);
         self.apply_reverted_prefix_to_composition(
             &mut ipc,
             &applied,
@@ -1160,7 +1161,7 @@ impl TextServiceFactory {
         let mut ipc = IMEState::ipc_service()?.context("No IPC service")?;
         let trailing_ops = if applied.edited_after_apply {
             ipc.input_ledger_snapshot()
-                .trailing_operations_after_direct_prefix(&applied.converter_input)
+                .trailing_elements_after_direct_prefix(&applied.converter_input)
         } else {
             None
         };

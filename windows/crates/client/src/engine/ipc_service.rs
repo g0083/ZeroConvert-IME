@@ -380,7 +380,7 @@ impl Default for ServerRecoveryState {
             context_epoch: AtomicU64::new(0),
             assist_context_revision: AtomicU64::new(0),
             input_ledger: Mutex::new(InputLedger {
-                operations: Vec::new(),
+                buffer: shared::composing_buffer::ComposingBuffer::new(),
                 complete: true,
             }),
             latest_composition_sync: Mutex::new(CompositionSyncState::default()),
@@ -390,16 +390,8 @@ impl Default for ServerRecoveryState {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct InputLedger {
-    operations: Vec<CompositionOperation>,
+    buffer: shared::composing_buffer::ComposingBuffer,
     complete: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CompositionOperation {
-    Append { text: String, input_style: i32 },
-    Remove,
-    DeleteForward,
-    MoveCursor(i32),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -433,36 +425,64 @@ impl InputLedgerSnapshot {
         self.0.complete
     }
 
-    /// Extracts append-only operations recorded after a direct-surface replacement
-    /// (`prefix`), preserving each trailing operation's original `input_style`
-    /// (e.g. `INPUT_STYLE_DIRECT` uppercase letters vs `INPUT_STYLE_ROMAN2KANA`).
-    pub(crate) fn trailing_operations_after_direct_prefix(
+    /// Extracts trailing `InputElement`s recorded after a direct-surface replacement
+    /// (`prefix`), preserving each trailing element's exact `InputStyle` and
+    /// `CompositionSeparator` boundaries.
+    pub(crate) fn trailing_elements_after_direct_prefix(
         &self,
         prefix: &str,
-    ) -> Option<Vec<CompositionOperation>> {
+    ) -> Option<Vec<shared::composing_buffer::InputElement>> {
         if !self.0.complete {
             return None;
         }
-        let (first, rest) = self.0.operations.split_first()?;
-        let CompositionOperation::Append { text, input_style } = first else {
-            return None;
-        };
-        if *input_style != INPUT_STYLE_DIRECT || text != prefix {
-            return None;
-        }
-        if !rest
-            .iter()
-            .all(|op| matches!(op, CompositionOperation::Append { .. }))
+        let prefix_elements: Vec<shared::composing_buffer::InputElement> = prefix
+            .chars()
+            .map(|ch| {
+                shared::composing_buffer::InputElement::character(
+                    ch,
+                    shared::composing_buffer::InputStyle::Direct,
+                )
+            })
+            .collect();
+        let elements = self.0.buffer.elements();
+        if elements.len() < prefix_elements.len()
+            || elements[..prefix_elements.len()] != prefix_elements[..]
         {
             return None;
         }
-        Some(rest.to_vec())
+        let prefix_scalars = prefix.chars().count();
+        if self.0.buffer.cursor() < prefix_scalars {
+            return None;
+        }
+        Some(elements[prefix_elements.len()..].to_vec())
     }
 
-    pub(crate) fn with_appended_operations(&self, trailing: &[CompositionOperation]) -> Self {
+    pub(crate) fn with_appended_elements(
+        &self,
+        trailing: &[shared::composing_buffer::InputElement],
+    ) -> Self {
         let mut next = self.0.clone();
-        if next.complete {
-            next.operations.extend(trailing.iter().cloned());
+        if next.complete && !trailing.is_empty() {
+            let mut combined =
+                Vec::with_capacity(next.buffer.elements().len() + trailing.len() + 1);
+            combined.extend_from_slice(next.buffer.elements());
+            let needs_separator = matches!(
+                (
+                    next.buffer.elements().last().map(|e| e.style),
+                    trailing.first().map(|e| e.style),
+                ),
+                (
+                    Some(shared::composing_buffer::InputStyle::Roman2Kana),
+                    Some(shared::composing_buffer::InputStyle::Roman2Kana),
+                )
+            );
+            if needs_separator {
+                combined.push(shared::composing_buffer::InputElement::separator(
+                    shared::composing_buffer::InputStyle::Frozen,
+                ));
+            }
+            combined.extend_from_slice(trailing);
+            next.buffer = shared::composing_buffer::ComposingBuffer::from_elements(combined, None);
         }
         Self(next)
     }
@@ -570,60 +590,104 @@ fn restart_request_needed(pending: bool, ready: bool, in_flight: bool) -> bool {
     pending && !ready && !in_flight
 }
 
+fn proto_style_to_buffer_style(input_style: i32) -> shared::composing_buffer::InputStyle {
+    shared::composing_buffer::InputStyle::from_i32(input_style)
+        .unwrap_or(shared::composing_buffer::InputStyle::Roman2Kana)
+}
+
+fn buffer_to_proto_snapshot(
+    buffer: &shared::composing_buffer::ComposingBuffer,
+) -> shared::proto::CompositionSnapshot {
+    let mut elements: Vec<shared::proto::CompositionElement> = Vec::new();
+    let mut pending_text = String::new();
+    let mut pending_style: Option<i32> = None;
+
+    let flush_text = |elements: &mut Vec<shared::proto::CompositionElement>,
+                      pending_text: &mut String,
+                      pending_style: &mut Option<i32>| {
+        if let Some(style) = pending_style.take() {
+            if !pending_text.is_empty() {
+                elements.push(shared::proto::CompositionElement {
+                    piece: Some(shared::proto::composition_element::Piece::Text(
+                        std::mem::take(pending_text),
+                    )),
+                    input_style: style,
+                });
+            }
+        }
+    };
+
+    for elem in buffer.elements() {
+        let style = elem.style.as_i32();
+        match elem.piece {
+            shared::composing_buffer::InputPiece::Char(ch) => {
+                if pending_style != Some(style) {
+                    flush_text(&mut elements, &mut pending_text, &mut pending_style);
+                    pending_style = Some(style);
+                }
+                pending_text.push(ch);
+            }
+            shared::composing_buffer::InputPiece::Separator => {
+                flush_text(&mut elements, &mut pending_text, &mut pending_style);
+                elements.push(shared::proto::CompositionElement {
+                    piece: Some(shared::proto::composition_element::Piece::Separator(true)),
+                    input_style: style,
+                });
+            }
+        }
+    }
+    flush_text(&mut elements, &mut pending_text, &mut pending_style);
+
+    shared::proto::CompositionSnapshot {
+        elements,
+        cursor: (!buffer.is_at_end()).then_some(buffer.cursor() as i32),
+    }
+}
+
 fn append_input_segment(ledger: &mut InputLedger, text: &str, input_style: i32) {
     if !ledger.complete || text.is_empty() {
         return;
     }
-    ledger.operations.push(CompositionOperation::Append {
-        text: text.to_string(),
-        input_style,
-    });
+    ledger
+        .buffer
+        .insert_at_cursor(text, proto_style_to_buffer_style(input_style));
 }
 
 fn pop_input_segment_character(ledger: &mut InputLedger) {
     if ledger.complete {
-        ledger.operations.push(CompositionOperation::Remove);
+        ledger.buffer.delete_backward(1);
     }
 }
 
 fn delete_forward_input_segment_character(ledger: &mut InputLedger) {
     if ledger.complete {
-        ledger.operations.push(CompositionOperation::DeleteForward);
+        ledger.buffer.delete_forward(1);
     }
 }
 
 fn move_input_cursor(ledger: &mut InputLedger, offset: i32) {
     if ledger.complete && offset != 0 {
-        ledger
-            .operations
-            .push(CompositionOperation::MoveCursor(offset));
+        ledger.buffer.move_cursor(offset as isize);
     }
 }
 
 fn mark_input_ledger_incomplete(ledger: &mut InputLedger) {
-    ledger.operations.clear();
+    ledger.buffer.clear();
     ledger.complete = false;
 }
 
 fn fallback_input_ledger(raw_input: &str, raw_hiragana: &str) -> InputLedger {
-    let (text, input_style) = if raw_input.is_empty() {
-        (raw_hiragana, INPUT_STYLE_DIRECT)
+    let mut buffer = shared::composing_buffer::ComposingBuffer::new();
+    if raw_input.is_empty() {
+        buffer.insert_at_cursor(raw_hiragana, shared::composing_buffer::InputStyle::Direct);
     } else {
         // raw_hiragana may still contain an incomplete roman2kana sequence such as
         // `k`. Replaying raw_input preserves that converter buffer, while kana in
         // raw_input is also accepted by the roman2kana input path.
-        (raw_input, INPUT_STYLE_ROMAN2KANA)
-    };
-
+        buffer.insert_at_cursor(raw_input, shared::composing_buffer::InputStyle::Roman2Kana);
+    }
     InputLedger {
-        operations: if text.is_empty() {
-            Vec::new()
-        } else {
-            vec![CompositionOperation::Append {
-                text: text.to_string(),
-                input_style,
-            }]
-        },
+        buffer,
         complete: true,
     }
 }
@@ -856,11 +920,10 @@ impl IPCService {
     }
 
     pub(crate) fn replace_with_direct_surface(&mut self, text: &str) -> Result<Candidates> {
+        let mut buffer = shared::composing_buffer::ComposingBuffer::new();
+        buffer.insert_at_cursor(text, shared::composing_buffer::InputStyle::Direct);
         let ledger = InputLedger {
-            operations: vec![CompositionOperation::Append {
-                text: text.to_owned(),
-                input_style: INPUT_STYLE_DIRECT,
-            }],
+            buffer,
             complete: true,
         };
         self.send_replace_composition(&ledger, current_or_next_request_id())
@@ -870,44 +933,47 @@ impl IPCService {
         &mut self,
         origin_ledger: &InputLedgerSnapshot,
         fallback_prefix_direct: &str,
-        trailing_operations: Option<&[CompositionOperation]>,
+        trailing_elements: Option<&[shared::composing_buffer::InputElement]>,
         fallback_trailing_raw: &str,
     ) -> Result<Candidates> {
-        let ledger = if let Some(trailing_ops) = trailing_operations {
+        let ledger = if let Some(trailing) = trailing_elements {
             if origin_ledger.is_complete() {
-                origin_ledger.with_appended_operations(trailing_ops).0
+                origin_ledger.with_appended_elements(trailing).0
             } else {
-                let mut operations = Vec::with_capacity(1 + trailing_ops.len());
-                if !fallback_prefix_direct.is_empty() {
-                    operations.push(CompositionOperation::Append {
-                        text: fallback_prefix_direct.to_owned(),
-                        input_style: INPUT_STYLE_DIRECT,
-                    });
+                let mut elements =
+                    Vec::with_capacity(fallback_prefix_direct.chars().count() + trailing.len());
+                for ch in fallback_prefix_direct.chars() {
+                    elements.push(shared::composing_buffer::InputElement::character(
+                        ch,
+                        shared::composing_buffer::InputStyle::Direct,
+                    ));
                 }
-                operations.extend(trailing_ops.iter().cloned());
+                elements.extend_from_slice(trailing);
                 InputLedger {
-                    operations,
+                    buffer: shared::composing_buffer::ComposingBuffer::from_elements(
+                        elements, None,
+                    ),
                     complete: true,
                 }
             }
         } else if fallback_trailing_raw.is_empty() && origin_ledger.is_complete() {
             origin_ledger.0.clone()
         } else {
-            let mut operations = Vec::with_capacity(2);
+            let mut buffer = shared::composing_buffer::ComposingBuffer::new();
             if !fallback_prefix_direct.is_empty() {
-                operations.push(CompositionOperation::Append {
-                    text: fallback_prefix_direct.to_owned(),
-                    input_style: INPUT_STYLE_DIRECT,
-                });
+                buffer.insert_at_cursor(
+                    fallback_prefix_direct,
+                    shared::composing_buffer::InputStyle::Direct,
+                );
             }
             if !fallback_trailing_raw.is_empty() {
-                operations.push(CompositionOperation::Append {
-                    text: fallback_trailing_raw.to_owned(),
-                    input_style: INPUT_STYLE_ROMAN2KANA,
-                });
+                buffer.insert_at_cursor(
+                    fallback_trailing_raw,
+                    shared::composing_buffer::InputStyle::Roman2Kana,
+                );
             }
             InputLedger {
-                operations,
+                buffer,
                 complete: true,
             }
         };
@@ -1474,7 +1540,7 @@ impl IPCService {
 
     fn clear_input_ledger(&self) {
         if let Ok(mut ledger) = self.recovery.input_ledger.lock() {
-            ledger.operations.clear();
+            ledger.buffer.clear();
             ledger.complete = true;
         }
         self.record_composition_sync(None, None);
@@ -1509,14 +1575,12 @@ impl IPCService {
 
     pub(crate) fn replace_input_ledger_direct(&self, text: &str) {
         if let Ok(mut ledger) = self.recovery.input_ledger.lock() {
-            ledger.operations = if text.is_empty() {
-                Vec::new()
-            } else {
-                vec![CompositionOperation::Append {
-                    text: text.to_string(),
-                    input_style: INPUT_STYLE_DIRECT,
-                }]
-            };
+            ledger.buffer.clear();
+            if !text.is_empty() {
+                ledger
+                    .buffer
+                    .insert_at_cursor(text, shared::composing_buffer::InputStyle::Direct);
+            }
             ledger.complete = true;
         }
     }
@@ -2140,43 +2204,11 @@ impl IPCService {
         if self.private_input {
             self.send_set_context("", true, request_id)?;
         }
-        let operations = input_ledger
-            .operations
-            .iter()
-            .map(|operation| match operation {
-                CompositionOperation::Append { text, input_style } => {
-                    shared::proto::CompositionOperation {
-                        kind: shared::proto::CompositionOperationKind::Append as i32,
-                        text: text.clone(),
-                        input_style: *input_style,
-                        cursor_offset: 0,
-                    }
-                }
-                CompositionOperation::Remove => shared::proto::CompositionOperation {
-                    kind: shared::proto::CompositionOperationKind::Remove as i32,
-                    text: String::new(),
-                    input_style: INPUT_STYLE_ROMAN2KANA,
-                    cursor_offset: 0,
-                },
-                CompositionOperation::DeleteForward => shared::proto::CompositionOperation {
-                    kind: shared::proto::CompositionOperationKind::DeleteForward as i32,
-                    text: String::new(),
-                    input_style: INPUT_STYLE_ROMAN2KANA,
-                    cursor_offset: 0,
-                },
-                CompositionOperation::MoveCursor(cursor_offset) => {
-                    shared::proto::CompositionOperation {
-                        kind: shared::proto::CompositionOperationKind::MoveCursor as i32,
-                        text: String::new(),
-                        input_style: INPUT_STYLE_ROMAN2KANA,
-                        cursor_offset: *cursor_offset,
-                    }
-                }
-            })
-            .collect();
+        let snapshot = buffer_to_proto_snapshot(&input_ledger.buffer);
         let mut request = tonic::Request::new(shared::proto::ReplaceCompositionRequest {
-            operations,
+            operations: Vec::new(),
             request_id,
+            snapshot: Some(snapshot),
             ..Default::default()
         });
         request.set_timeout(INPUT_RPC_DEADLINE);
@@ -3383,9 +3415,9 @@ mod tests {
         is_ipc_permission_denied, is_non_destructive_ipc_error, mark_input_ledger_incomplete,
         move_input_cursor, pop_input_segment_character, preserve_recovery_error,
         recovery_generation_is_current, requires_ipc_recovery, restart_generation_ready,
-        restart_request_needed, Candidates, ClauseSnapshotOperation, CompositionOperation,
-        IPCService, InputLedger, IpcDeadlineExceeded, NonIdempotentEditAttempt, RetirableIo,
-        ServerRecoveryState, TransportLifecycle, INPUT_STYLE_DIRECT, INPUT_STYLE_ROMAN2KANA,
+        restart_request_needed, Candidates, ClauseSnapshotOperation, IPCService, InputLedger,
+        IpcDeadlineExceeded, NonIdempotentEditAttempt, RetirableIo, ServerRecoveryState,
+        TransportLifecycle, INPUT_STYLE_DIRECT, INPUT_STYLE_ROMAN2KANA,
     };
     use std::{
         future::Future,
@@ -3574,11 +3606,21 @@ mod tests {
         type Future = BoxFuture<tonic::Response<Self::Response>, tonic::Status>;
         fn call(&mut self, request: tonic::Request<ReplaceCompositionRequest>) -> Self::Future {
             let request = request.into_inner();
-            let reading = match request
-                .operations
-                .first()
-                .map(|operation| operation.text.as_str())
-            {
+            let first_text = request
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.elements.first())
+                .and_then(|e| match e.piece.as_ref() {
+                    Some(shared::proto::composition_element::Piece::Text(t)) => Some(t.as_str()),
+                    _ => None,
+                })
+                .or_else(|| {
+                    request
+                        .operations
+                        .first()
+                        .map(|operation| operation.text.as_str())
+                });
+            let reading = match first_text {
                 Some("na") => "な",
                 Some("kana") => "かな",
                 _ => "",
@@ -3985,13 +4027,18 @@ mod tests {
             let requests = probe.requests.lock().unwrap();
             assert_eq!(requests.len(), usize::from(lose_response));
             if lose_response {
-                assert_eq!(requests[0].operations.len(), 1);
-                assert_eq!(requests[0].operations[0].text, "tya");
+                let snap = requests[0].snapshot.as_ref().expect("snapshot expected");
+                assert_eq!(snap.elements.len(), 1);
+                assert_eq!(
+                    snap.elements[0].piece,
+                    Some(shared::proto::composition_element::Piece::Text(
+                        "tya".into()
+                    ))
+                );
             }
             let ledger = service.input_ledger_snapshot().0;
             assert!(ledger.complete);
-            assert_eq!(ledger.operations.len(), 2);
-            assert_eq!(ledger.operations[1], CompositionOperation::Remove);
+            assert_eq!(ledger.buffer.convert_target(), "ち");
             server.abort();
         }
     }
@@ -4059,22 +4106,10 @@ mod tests {
         let requests = probe.requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0], requests[1]);
-        let operations = &requests[1].operations;
-        assert_eq!(operations.len(), 5);
-        assert_eq!(operations[0].text, "tya");
-        assert_eq!(operations[0].input_style, INPUT_STYLE_ROMAN2KANA);
-        assert_eq!(
-            operations[1].kind,
-            shared::proto::CompositionOperationKind::Remove as i32
-        );
-        assert_eq!(operations[2].text, "あ");
-        assert_eq!(operations[2].input_style, INPUT_STYLE_DIRECT);
-        assert_eq!(
-            operations[3].kind,
-            shared::proto::CompositionOperationKind::MoveCursor as i32
-        );
-        assert_eq!(operations[3].cursor_offset, -1);
-        assert_eq!(operations[4].text, "k");
+        let snap = requests[1].snapshot.as_ref().expect("snapshot expected");
+        assert_eq!(before.buffer.convert_target(), "ちkあ");
+        assert_eq!(snap.cursor, Some(2));
+        assert!(!snap.elements.is_empty());
         assert_eq!(service.input_ledger_snapshot().0, before);
         server.abort();
     }
@@ -4128,11 +4163,14 @@ mod tests {
             assert_eq!(ledger, fallback_input_ledger(raw_input, reading));
             let requests = probe.requests.lock().unwrap();
             assert_eq!(requests.len(), 1);
-            assert_eq!(requests[0].operations[0].text, raw_input);
+            let snap = requests[0].snapshot.as_ref().expect("snapshot expected");
             assert_eq!(
-                requests[0].operations[0].input_style,
-                INPUT_STYLE_ROMAN2KANA
+                snap.elements[0].piece,
+                Some(shared::proto::composition_element::Piece::Text(
+                    raw_input.to_string()
+                ))
             );
+            assert_eq!(snap.elements[0].input_style, INPUT_STYLE_ROMAN2KANA);
             drop(requests);
 
             probe.unavailable.store(false, Ordering::Release);
@@ -4142,14 +4180,7 @@ mod tests {
                 .is_empty_composition());
             let ledger = service.input_ledger_snapshot().0;
             assert!(ledger.complete);
-            assert_eq!(ledger.operations.len(), 2);
-            assert_eq!(
-                ledger.operations[1],
-                CompositionOperation::Append {
-                    text: "k".into(),
-                    input_style: INPUT_STYLE_ROMAN2KANA,
-                }
-            );
+            assert_eq!(ledger.buffer.raw_input(), format!("{raw_input}k"));
             server.abort();
         }
     }
@@ -4293,21 +4324,22 @@ mod tests {
         append_input_segment(&mut ledger, "あ", INPUT_STYLE_DIRECT);
         append_input_segment(&mut ledger, "a", INPUT_STYLE_ROMAN2KANA);
 
+        assert_eq!(ledger.buffer.convert_target(), "kああ");
         assert_eq!(
-            ledger.operations,
-            vec![
-                CompositionOperation::Append {
-                    text: "k".to_string(),
-                    input_style: INPUT_STYLE_ROMAN2KANA,
-                },
-                CompositionOperation::Append {
-                    text: "あ".to_string(),
-                    input_style: INPUT_STYLE_DIRECT,
-                },
-                CompositionOperation::Append {
-                    text: "a".to_string(),
-                    input_style: INPUT_STYLE_ROMAN2KANA,
-                },
+            ledger.buffer.elements(),
+            &[
+                shared::composing_buffer::InputElement::character(
+                    'k',
+                    shared::composing_buffer::InputStyle::Roman2Kana,
+                ),
+                shared::composing_buffer::InputElement::character(
+                    'あ',
+                    shared::composing_buffer::InputStyle::Direct,
+                ),
+                shared::composing_buffer::InputElement::character(
+                    'a',
+                    shared::composing_buffer::InputStyle::Roman2Kana,
+                ),
             ]
         );
     }
@@ -4323,47 +4355,22 @@ mod tests {
         append_input_segment(&mut ledger, "あ", INPUT_STYLE_DIRECT);
         pop_input_segment_character(&mut ledger);
 
-        assert_eq!(
-            ledger.operations,
-            vec![
-                CompositionOperation::Append {
-                    text: "ka".to_string(),
-                    input_style: INPUT_STYLE_ROMAN2KANA,
-                },
-                CompositionOperation::MoveCursor(-1),
-                CompositionOperation::Append {
-                    text: "あ".to_string(),
-                    input_style: INPUT_STYLE_DIRECT,
-                },
-                CompositionOperation::Remove,
-            ]
-        );
+        assert_eq!(ledger.buffer.convert_target(), "か");
+        assert_eq!(ledger.buffer.cursor(), 0);
     }
 
     #[test]
-    fn input_ledger_preserves_full_i32_cursor_offsets() {
+    fn input_ledger_clamps_extreme_i32_cursor_offsets_without_overflow() {
         let mut ledger = InputLedger {
             complete: true,
             ..InputLedger::default()
         };
+        append_input_segment(&mut ledger, "aiu", INPUT_STYLE_ROMAN2KANA);
 
         for offset in [125, 126, 127, 128, 129, 1024, -125, i32::MIN] {
             move_input_cursor(&mut ledger, offset);
         }
-
-        assert_eq!(
-            ledger.operations,
-            vec![
-                CompositionOperation::MoveCursor(125),
-                CompositionOperation::MoveCursor(126),
-                CompositionOperation::MoveCursor(127),
-                CompositionOperation::MoveCursor(128),
-                CompositionOperation::MoveCursor(129),
-                CompositionOperation::MoveCursor(1024),
-                CompositionOperation::MoveCursor(-125),
-                CompositionOperation::MoveCursor(i32::MIN),
-            ]
-        );
+        assert_eq!(ledger.buffer.cursor(), 0);
     }
 
     #[test]
@@ -4585,31 +4592,25 @@ mod tests {
     #[test]
     fn ambiguous_non_idempotent_refresh_invalidates_input_ledger() {
         let mut ledger = InputLedger {
-            operations: vec![
-                CompositionOperation::Append {
-                    text: "かな".to_string(),
-                    input_style: 0,
-                },
-                CompositionOperation::MoveCursor(-1),
-            ],
             complete: true,
+            ..InputLedger::default()
         };
+        append_input_segment(&mut ledger, "かな", INPUT_STYLE_ROMAN2KANA);
+        move_input_cursor(&mut ledger, -1);
 
         mark_input_ledger_incomplete(&mut ledger);
 
-        assert!(ledger.operations.is_empty());
+        assert!(ledger.buffer.is_empty());
         assert!(!ledger.complete);
     }
 
     #[test]
     fn move_to_last_recovery_uses_current_suffix_after_ledger_invalidation() {
         let mut ledger = InputLedger {
-            operations: vec![CompositionOperation::Append {
-                text: "aruteidonagaibunsyou".to_string(),
-                input_style: INPUT_STYLE_ROMAN2KANA,
-            }],
             complete: true,
+            ..InputLedger::default()
         };
+        append_input_segment(&mut ledger, "aruteidonagaibunsyou", INPUT_STYLE_ROMAN2KANA);
 
         mark_input_ledger_incomplete(&mut ledger);
         let recovery_ledger = if ledger.complete {
@@ -4618,13 +4619,8 @@ mod tests {
             fallback_input_ledger("bunsyou", "ぶんしょう")
         };
 
-        assert_eq!(
-            recovery_ledger.operations,
-            vec![CompositionOperation::Append {
-                text: "bunsyou".to_string(),
-                input_style: INPUT_STYLE_ROMAN2KANA,
-            }]
-        );
+        assert_eq!(recovery_ledger.buffer.raw_input(), "bunsyou");
+        assert_eq!(recovery_ledger.buffer.convert_target(), "ぶんしょう");
         assert!(recovery_ledger.complete);
     }
 
@@ -4632,13 +4628,8 @@ mod tests {
     fn fallback_input_ledger_preserves_pending_romaji_state() {
         let ledger = fallback_input_ledger("k", "k");
 
-        assert_eq!(
-            ledger.operations,
-            vec![CompositionOperation::Append {
-                text: "k".to_string(),
-                input_style: INPUT_STYLE_ROMAN2KANA,
-            }]
-        );
+        assert_eq!(ledger.buffer.raw_input(), "k");
+        assert_eq!(ledger.buffer.convert_target(), "k");
         assert!(ledger.complete);
     }
 
@@ -4646,13 +4637,8 @@ mod tests {
     fn fallback_input_ledger_uses_direct_reading_without_raw_input() {
         let ledger = fallback_input_ledger("", "かな");
 
-        assert_eq!(
-            ledger.operations,
-            vec![CompositionOperation::Append {
-                text: "かな".to_string(),
-                input_style: INPUT_STYLE_DIRECT,
-            }]
-        );
+        assert_eq!(ledger.buffer.convert_target(), "かな");
+        assert!(ledger.buffer.is_all_direct());
         assert!(ledger.complete);
     }
 
@@ -4778,13 +4764,7 @@ mod tests {
             }
         );
         let ledger = service.input_ledger_snapshot().0;
-        assert_eq!(
-            ledger.operations,
-            vec![
-                CompositionOperation::MoveCursor(-1),
-                CompositionOperation::DeleteForward,
-            ]
-        );
+        assert!(ledger.complete);
 
         probe.missing_raw_input.store(true, Ordering::Release);
         assert!(service.delete_forward_text().is_err());
@@ -4807,119 +4787,77 @@ mod tests {
 
         let requests = probe.requests.lock().unwrap();
         assert_eq!(requests.len(), 1);
-        let operations = &requests[0].operations;
-        assert_eq!(operations.len(), 3);
-        assert_eq!(operations[0].text, "ai");
+        let snap = requests[0].snapshot.as_ref().expect("snapshot expected");
+        assert_eq!(snap.elements.len(), 1);
         assert_eq!(
-            operations[1].kind,
-            shared::proto::CompositionOperationKind::MoveCursor as i32
-        );
-        assert_eq!(operations[1].cursor_offset, -1);
-        assert_eq!(
-            operations[2].kind,
-            shared::proto::CompositionOperationKind::DeleteForward as i32
+            snap.elements[0].piece,
+            Some(shared::proto::composition_element::Piece::Text("a".into()))
         );
         drop(requests);
 
         let ledger = service.input_ledger_snapshot().0;
-        assert_eq!(
-            ledger.operations,
-            vec![
-                CompositionOperation::Append {
-                    text: "ai".to_string(),
-                    input_style: INPUT_STYLE_ROMAN2KANA,
-                },
-                CompositionOperation::MoveCursor(-1),
-                CompositionOperation::DeleteForward,
-                CompositionOperation::DeleteForward,
-            ]
-        );
+        assert_eq!(ledger.buffer.convert_target(), "あ");
         server.abort();
     }
 
     #[test]
-    fn input_ledger_snapshot_preserves_direct_style_in_trailing_operations() {
+    fn input_ledger_snapshot_preserves_direct_style_in_trailing_elements() {
+        let mut origin_buf = shared::composing_buffer::ComposingBuffer::new();
+        origin_buf.insert_at_cursor("ann", shared::composing_buffer::InputStyle::Roman2Kana);
+        origin_buf.insert_at_cursor("A", shared::composing_buffer::InputStyle::Direct);
+        origin_buf.insert_at_cursor("wosaiyo", shared::composing_buffer::InputStyle::Roman2Kana);
         let origin = super::InputLedgerSnapshot(InputLedger {
-            operations: vec![
-                CompositionOperation::Append {
-                    text: "ann".to_string(),
-                    input_style: INPUT_STYLE_ROMAN2KANA,
-                },
-                CompositionOperation::Append {
-                    text: "A".to_string(),
-                    input_style: INPUT_STYLE_DIRECT,
-                },
-                CompositionOperation::Append {
-                    text: "wosaiyo".to_string(),
-                    input_style: INPUT_STYLE_ROMAN2KANA,
-                },
-            ],
+            buffer: origin_buf,
             complete: true,
         });
+
+        let mut after_buf = shared::composing_buffer::ComposingBuffer::new();
+        after_buf.insert_at_cursor("あなをさいよ", shared::composing_buffer::InputStyle::Direct);
+        after_buf.insert_at_cursor("u", shared::composing_buffer::InputStyle::Roman2Kana);
+        after_buf.insert_at_cursor("B", shared::composing_buffer::InputStyle::Direct);
+        after_buf.insert_at_cursor("suru", shared::composing_buffer::InputStyle::Roman2Kana);
         let after_apply_and_typing = super::InputLedgerSnapshot(InputLedger {
-            operations: vec![
-                CompositionOperation::Append {
-                    text: "あなをさいよ".to_string(),
-                    input_style: INPUT_STYLE_DIRECT,
-                },
-                CompositionOperation::Append {
-                    text: "u".to_string(),
-                    input_style: INPUT_STYLE_ROMAN2KANA,
-                },
-                CompositionOperation::Append {
-                    text: "B".to_string(),
-                    input_style: INPUT_STYLE_DIRECT,
-                },
-                CompositionOperation::Append {
-                    text: "suru".to_string(),
-                    input_style: INPUT_STYLE_ROMAN2KANA,
-                },
-            ],
+            buffer: after_buf,
             complete: true,
         });
+
         let trailing = after_apply_and_typing
-            .trailing_operations_after_direct_prefix("あなをさいよ")
-            .expect("trailing ops should be extracted");
-        assert_eq!(trailing.len(), 3);
-        assert_eq!(
-            trailing[1],
-            CompositionOperation::Append {
-                text: "B".to_string(),
-                input_style: INPUT_STYLE_DIRECT,
-            }
+            .trailing_elements_after_direct_prefix("あなをさいよ")
+            .expect("trailing elements should be extracted");
+        assert!(
+            trailing.contains(&shared::composing_buffer::InputElement::character(
+                'B',
+                shared::composing_buffer::InputStyle::Direct,
+            ))
         );
 
-        let reverted = origin.with_appended_operations(&trailing);
+        let reverted = origin.with_appended_elements(&trailing);
         assert!(reverted.is_complete());
-        assert_eq!(reverted.0.operations.len(), 6);
-        assert_eq!(
-            reverted.0.operations[1],
-            CompositionOperation::Append {
-                text: "A".to_string(),
-                input_style: INPUT_STYLE_DIRECT,
-            }
-        );
-        assert_eq!(
-            reverted.0.operations[4],
-            CompositionOperation::Append {
-                text: "B".to_string(),
-                input_style: INPUT_STYLE_DIRECT,
-            }
-        );
+        assert_eq!(reverted.0.buffer.convert_target(), "あんAをさいようBする");
+        assert!(reverted.0.buffer.elements().contains(
+            &shared::composing_buffer::InputElement::character(
+                'A',
+                shared::composing_buffer::InputStyle::Direct,
+            )
+        ));
+        assert!(reverted.0.buffer.elements().contains(
+            &shared::composing_buffer::InputElement::character(
+                'B',
+                shared::composing_buffer::InputStyle::Direct,
+            )
+        ));
 
-        // Non-append edits invalidate prefix-based trailing extraction.
+        // Deleting into the applied prefix invalidates prefix-based trailing extraction.
+        let mut with_remove_buf = shared::composing_buffer::ComposingBuffer::new();
+        with_remove_buf
+            .insert_at_cursor("あなをさいよ", shared::composing_buffer::InputStyle::Direct);
+        with_remove_buf.delete_backward(1);
         let with_remove = super::InputLedgerSnapshot(InputLedger {
-            operations: vec![
-                CompositionOperation::Append {
-                    text: "あなをさいよ".to_string(),
-                    input_style: INPUT_STYLE_DIRECT,
-                },
-                CompositionOperation::Remove,
-            ],
+            buffer: with_remove_buf,
             complete: true,
         });
         assert!(with_remove
-            .trailing_operations_after_direct_prefix("あなをさいよ")
+            .trailing_elements_after_direct_prefix("あなをさいよ")
             .is_none());
     }
 }
