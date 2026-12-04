@@ -318,6 +318,7 @@ private func appendJsonString(_ value: String, to out: inout String) {
         roman2KanaStyle: .roman2kana
     )
     let reading = snapshot.convertTarget
+    let cursorUtf16 = request["cursorUtf16"] as? Int ?? reading.utf16.count
     // A local input implementation must never silently disagree with the engine.
     guard request["expectedReading"] as? String == reading else {
         var errorJson = "{\"error\":\"composition mismatch\",\"reading\":"

@@ -196,7 +196,7 @@ async fn live_server_snapshot_reconstructs_terminal_n_separator_and_fast_path() 
         composition_element::Piece, ClearTextRequest, CompositionElement, CompositionSnapshot,
         InputStyle,
     };
-    let mut client = connect().await;
+    let mut client = client().await;
     client
         .clear_text(ClearTextRequest::default())
         .await
