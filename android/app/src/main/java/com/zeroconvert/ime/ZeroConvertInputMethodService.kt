@@ -170,6 +170,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         const val KEY_CLIPBOARD_RETENTION_HOURS = "clipboard_retention_hours"
         const val KEY_CLIPBOARD_SUGGESTION_MINUTES = "clipboard_suggestion_minutes"
         const val KEY_SCREENSHOT_CAPTURE = "screenshot_capture_enabled"
+        const val KEY_DIAGNOSTIC_LOGGING = "diagnostic_logging_enabled" // boolean, default false
         const val KEY_EMOJI_RECENT = "emoji_recent" // newline separated, most recent first
         private const val EMOJI_CATALOG_ASSET = "emoji_catalog.tsv"
 
@@ -1875,6 +1876,10 @@ class ZeroConvertInputMethodService : InputMethodService(),
         } else {
             unregisterScreenshotObserver()
         }
+        com.zeroconvert.ime.engine.WindowsEngine.setDiagnosticLoggingEnabled(
+            applicationContext,
+            prefs.getBoolean(KEY_DIAGNOSTIC_LOGGING, false)
+        )
         translationEnabledState.value = prefs.getBoolean(KEY_TRANSLATION_ENABLED, false)
         translationKeepLoadedState.value = prefs.getBoolean(KEY_TRANSLATION_KEEP_LOADED, false)
         translationTargetState.value = prefs.getString(KEY_TRANSLATION_TARGET, TranslationText.AUTO)

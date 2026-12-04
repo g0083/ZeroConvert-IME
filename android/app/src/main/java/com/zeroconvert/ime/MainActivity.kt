@@ -405,6 +405,12 @@ fun MainScreen(
     var screenshotCapture by remember {
         mutableStateOf(imePrefs.getBoolean(ZeroConvertInputMethodService.KEY_SCREENSHOT_CAPTURE, true))
     }
+    var diagnosticLoggingEnabled by remember {
+        mutableStateOf(imePrefs.getBoolean(ZeroConvertInputMethodService.KEY_DIAGNOSTIC_LOGGING, false))
+    }
+    var diagnosticLogBytes by remember {
+        mutableStateOf(com.zeroconvert.ime.engine.WindowsEngine.diagnosticLogSizeBytes(context))
+    }
     var translationEnabled by remember {
         mutableStateOf(imePrefs.getBoolean(ZeroConvertInputMethodService.KEY_TRANSLATION_ENABLED, false))
     }
@@ -1537,6 +1543,50 @@ fun MainScreen(
                         .apply()
                 }
             )
+        }
+        SettingsSection("診断ログ", palette) {
+            SettingsSwitchRow(
+                title = "診断ログを記録",
+                description = "不具合調査用にエンジン動作ログとクラッシュ直前トレースを端末内へ保存します（パスワード入力時は記録されません）。",
+                checked = diagnosticLoggingEnabled,
+                palette = palette,
+                onCheckedChange = { checked ->
+                    diagnosticLoggingEnabled = checked
+                    imePrefs.edit()
+                        .putBoolean(ZeroConvertInputMethodService.KEY_DIAGNOSTIC_LOGGING, checked)
+                        .apply()
+                    com.zeroconvert.ime.engine.WindowsEngine.setDiagnosticLoggingEnabled(context, checked)
+                    diagnosticLogBytes = com.zeroconvert.ime.engine.WindowsEngine.diagnosticLogSizeBytes(context)
+                }
+            )
+            SettingsDivider(palette)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (diagnosticLogBytes == 0L) {
+                        "保存済みログ: なし"
+                    } else {
+                        "保存済みログ: ${"%.1f".format(diagnosticLogBytes / 1024.0)} KB"
+                    },
+                    color = palette.textSecondary,
+                    fontSize = 12.sp
+                )
+                SettingsSecondaryButton(
+                    text = "ログを削除",
+                    palette = palette,
+                    onClick = {
+                        com.zeroconvert.ime.engine.WindowsEngine.clearDiagnosticLogs(context)
+                        diagnosticLogBytes = com.zeroconvert.ime.engine.WindowsEngine.diagnosticLogSizeBytes(context)
+                    },
+                    modifier = Modifier.height(36.dp),
+                    enabled = diagnosticLogBytes > 0L
+                )
+            }
         }
     }
 

@@ -52,6 +52,95 @@ private final class EmbeddedPerformance: @unchecked Sendable {
 }
 private let embeddedPerformance = EmbeddedPerformance()
 
+// Opt-in diagnostic file logger & crash trace writer for Android (default OFF).
+// Private/password fields are already suppressed by `privateInputActive` in azookey_server.swift.
+private final class EmbeddedDiagnosticLogger: @unchecked Sendable {
+    private let lock = NSLock()
+    private var enabled = false
+    private var logDir: String = ""
+    private let maxBytes: UInt64 = 2 * 1024 * 1024
+
+    func configure(enabled: Bool, logDir: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.enabled = enabled
+        if let dir = logDir, !dir.isEmpty {
+            self.logDir = dir
+        }
+        if self.enabled, !self.logDir.isEmpty {
+            try? FileManager.default.createDirectory(
+                atPath: self.logDir,
+                withIntermediateDirectories: true
+            )
+        }
+    }
+
+    func isEnabled() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return enabled && !logDir.isEmpty
+    }
+
+    func writeLog(_ level: UnsafePointer<CChar>?, _ message: UnsafePointer<CChar>?) {
+        guard let message else { return }
+        let levelStr = level.map { String(cString: $0) } ?? "INFO"
+        let msgStr = String(cString: message)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        let line = "[\(nowMs)] [SWIFT/\(levelStr)] \(msgStr)\n"
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard enabled, !logDir.isEmpty else { return }
+        let path = (logDir as NSString).appendingPathComponent("engine.log")
+        let fm = FileManager.default
+        if let attrs = try? fm.attributesOfItem(atPath: path),
+           let size = attrs[.size] as? UInt64,
+           size >= maxBytes {
+            let rotated = (logDir as NSString).appendingPathComponent("engine.log.1")
+            try? fm.removeItem(atPath: rotated)
+            try? fm.moveItem(atPath: path, toPath: rotated)
+        }
+        guard let data = line.data(using: .utf8) else { return }
+        if fm.fileExists(atPath: path), let handle = FileHandle(forWritingAtPath: path) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+            try? handle.close()
+        } else {
+            try? fm.createDirectory(atPath: logDir, withIntermediateDirectories: true)
+            try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+        }
+    }
+
+    func writeCrashTrace(
+        _ operation: UnsafePointer<CChar>?,
+        _ stage: UnsafePointer<CChar>?,
+        _ state: UnsafePointer<CChar>?,
+        _ details: UnsafePointer<CChar>?
+    ) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        let payload: [String: Any] = [
+            "timestamp_ms": nowMs,
+            "component": "swift",
+            "operation": operation.map { String(cString: $0) } ?? "",
+            "stage": stage.map { String(cString: $0) } ?? "",
+            "state": state.map { String(cString: $0) } ?? "",
+            "details": details.map { String(cString: $0) } ?? "",
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else {
+            return
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        guard enabled, !logDir.isEmpty else { return }
+        let path = (logDir as NSString).appendingPathComponent("crash-trace.json")
+        try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
+        try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+    }
+
+    func flush() {}
+}
+private let embeddedDiagnosticLogger = EmbeddedDiagnosticLogger()
+
 private func appendJsonString(_ value: String, to out: inout String) {
     out.append("\"")
     if value.utf8.allSatisfy({ $0 >= 0x20 && $0 != 0x22 && $0 != 0x5C }) {
@@ -99,8 +188,22 @@ private func appendJsonString(_ value: String, to out: inout String) {
             return ["error": "missing runtime paths"]
         }
         config["embeddedModelPath"] = model
-        set_server_log_callbacks(nil, nil, { embeddedPerformance.isEnabled() }, nil,
-            { _, _, stage, elapsed, _ in embeddedPerformance.record(stage, elapsed) }, nil, nil, nil)
+        if let logEnabled = request["diagnosticLogging"] as? Bool {
+            embeddedDiagnosticLogger.configure(
+                enabled: logEnabled,
+                logDir: request["logDir"] as? String
+            )
+        }
+        set_server_log_callbacks(
+            { embeddedDiagnosticLogger.isEnabled() },
+            nil,
+            { embeddedPerformance.isEnabled() },
+            { level, message in embeddedDiagnosticLogger.writeLog(level, message) },
+            { _, _, stage, elapsed, _ in embeddedPerformance.record(stage, elapsed) },
+            { embeddedDiagnosticLogger.flush() },
+            { embeddedDiagnosticLogger.isEnabled() },
+            { op, stage, state, details in embeddedDiagnosticLogger.writeCrashTrace(op, stage, state, details) }
+        )
         postCompositionCancellationCheck = { zerocon_conversion_cancelled() }
         if !embeddedInitialized {
             root.withCString { initialize(path: $0, use_zenzai: true) }
@@ -108,6 +211,14 @@ private func appendJsonString(_ value: String, to out: inout String) {
         } else { load_config() }
         config["embeddedModelPath"] = model
         return ["ready": true]
+    }
+    if op == "setDiagnosticLogging" {
+        let logEnabled = (request["enabled"] as? Bool) ?? false
+        embeddedDiagnosticLogger.configure(
+            enabled: logEnabled,
+            logDir: request["logDir"] as? String
+        )
+        return ["enabled": embeddedDiagnosticLogger.isEnabled()]
     }
     if op == "applyRuntimeTuning" {
         let decodeThreads = (request["decodeThreads"] as? NSNumber)?.int32Value
