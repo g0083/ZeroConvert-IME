@@ -1039,6 +1039,18 @@ private func testCandidate(
     }
 }
 
+@Test func appendDirectTextPreservingTerminalNFinalizesPendingNWithoutDroppingPrefix() async throws {
+    var composing = ComposingText()
+    composing.insertAtCursorPosition("kagen", inputStyle: .roman2kana)
+    #expect(composing.convertTarget == "かげn")
+
+    appendDirectTextPreservingTerminalN("A", to: &composing)
+    #expect(composing.convertTarget == "かげんA")
+
+    composing.insertAtCursorPosition("no", inputStyle: .roman2kana)
+    #expect(composing.convertTarget == "かげんAの")
+}
+
 @Test func leadingDigitPrefixSplitAndMergeAddsPartialCandidatesBeforeBareDigits() async throws {
     var composing = ComposingText()
     composing.insertAtCursorPosition("1げんのじゅぎょうがんばって", inputStyle: .direct)

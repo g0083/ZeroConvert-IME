@@ -4262,8 +4262,7 @@ fn shift_alphabet_default_direct_uppercase_keeps_subsequent_lowercase_in_kana() 
 }
 
 #[test]
-fn shift_alphabet_default_direct_uppercase_after_finalized_terminal_n_shrinks_without_temporary_latin(
-) {
+fn shift_alphabet_default_direct_uppercase_after_terminal_n_appends_without_committing_prefix() {
     let composition = Composition {
         state: CompositionState::Composing,
         preview: "加減".to_string(),
@@ -4281,12 +4280,12 @@ fn shift_alphabet_default_direct_uppercase_after_finalized_terminal_n_shrinks_wi
         &AppConfig::default(),
         true,
     )
-    .expect("direct uppercase after finalized terminal n should shrink without temporary latin");
+    .expect("direct uppercase after terminal n should append directly without committing prefix");
 
     assert_eq!(transition, CompositionState::Composing);
     assert_eq!(
         actions,
-        vec![ClientAction::ShrinkTextDirect("A".to_string())]
+        vec![ClientAction::AppendTextDirect("A".to_string())]
     );
 }
 
