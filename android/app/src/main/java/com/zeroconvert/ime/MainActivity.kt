@@ -11,8 +11,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -150,6 +157,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MainScreen(
     modelStatus: String,
@@ -186,10 +194,6 @@ fun MainScreen(
 
     var testText by remember { mutableStateOf("") }
     val scrollState = rememberScrollState()
-    val tabScrollState = rememberScrollState()
-    LaunchedEffect(selectedTabIndex) {
-        tabScrollState.scrollTo(0)
-    }
 
     fun isKeyboardEnabled(): Boolean =
         (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
@@ -2537,34 +2541,77 @@ fun MainScreen(
             )
 
             if (keyboardSelected) {
-                val safeTabIndex = selectedTabIndex.coerceIn(SettingsTabs.indices)
-                val currentTab = SettingsTabs[safeTabIndex]
+                val pagerState = rememberPagerState(
+                    initialPage = selectedTabIndex.coerceIn(SettingsTabs.indices),
+                    pageCount = { SettingsTabs.size }
+                )
+                var pendingTabTarget by remember { mutableStateOf<Int?>(null) }
+                LaunchedEffect(pagerState.settledPage) {
+                    selectedTabIndex = pagerState.settledPage
+                }
+                val activeTabIndex = (pendingTabTarget ?: pagerState.currentPage)
+                    .coerceIn(SettingsTabs.indices)
                 SettingsTabBar(
                     tabs = SettingsTabs,
-                    currentIndex = safeTabIndex,
+                    currentIndex = activeTabIndex,
                     palette = palette,
                     onSelected = { index ->
-                        selectedTabIndex = index.coerceIn(SettingsTabs.indices)
+                        val target = index.coerceIn(SettingsTabs.indices)
+                        if (target != activeTabIndex) {
+                            pendingTabTarget = target
+                            coroutineScope.launch {
+                                try {
+                                    pagerState.animateScrollToPage(
+                                        page = target,
+                                        animationSpec = tween(
+                                            durationMillis = settingsTabTransitionDurationMillis(
+                                                fromPage = pagerState.currentPage,
+                                                toPage = target
+                                            ),
+                                            easing = FastOutSlowInEasing
+                                        )
+                                    )
+                                } finally {
+                                    if (pendingTabTarget == target) {
+                                        pendingTabTarget = null
+                                    }
+                                }
+                            }
+                        }
                     }
                 )
-                Column(
+                HorizontalPager(
+                    state = pagerState,
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(tabScrollState)
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    when (currentTab.id) {
-                        "input" -> InputTabContent()
-                        "appearance" -> AppearanceTabContent()
-                        "conversion" -> ConversionTabContent()
-                        "data" -> DataTabContent()
-                        "translation" -> TranslationTabContent()
-                        "benchmark" -> BenchmarkTabContent()
-                        "about" -> AboutTabContent()
+                        .fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    flingBehavior = PagerDefaults.flingBehavior(
+                        state = pagerState,
+                        pagerSnapDistance = PagerSnapDistance.atMost(1)
+                    ),
+                    beyondBoundsPageCount = 0,
+                    key = { page -> SettingsTabs[page].id }
+                ) { page ->
+                    val pageScrollState = rememberScrollState()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(pageScrollState)
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        when (SettingsTabs[page].id) {
+                            "input" -> InputTabContent()
+                            "appearance" -> AppearanceTabContent()
+                            "conversion" -> ConversionTabContent()
+                            "data" -> DataTabContent()
+                            "translation" -> TranslationTabContent()
+                            "benchmark" -> BenchmarkTabContent()
+                            "about" -> AboutTabContent()
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
                     }
-                    Spacer(modifier = Modifier.height(16.dp))
                 }
             } else {
                 Column(

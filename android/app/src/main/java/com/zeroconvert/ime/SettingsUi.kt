@@ -1,11 +1,14 @@
 package com.zeroconvert.ime
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.animateScrollBy
+import kotlin.math.abs
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -543,6 +546,32 @@ fun SettingsCategoryHeader(
     }
 }
 
+/**
+ * タブ切り替え時の横スライド遷移時間（ms）。
+ * 隣接ページはきびきび動き、離れたページでも間延びしないよう上限を設ける。
+ */
+internal fun settingsTabTransitionDurationMillis(fromPage: Int, toPage: Int): Int {
+    val distance = abs(toPage - fromPage)
+    if (distance == 0) return 0
+    return (260 + (distance - 1) * 35).coerceAtMost(380)
+}
+
+/**
+ * 選択タブがタブバーの可視範囲に収まっていない場合だけ、最小限のスクロール量（px）を返す。
+ * すでに完全に見えている場合は 0 を返し、手動スクロール位置を勝手に動かさない。
+ */
+internal fun computeTabRevealScrollDelta(
+    itemOffset: Int,
+    itemSize: Int,
+    viewportStart: Int,
+    viewportEnd: Int
+): Int {
+    if (itemOffset < viewportStart) return itemOffset - viewportStart
+    val itemEnd = itemOffset + itemSize
+    if (itemEnd > viewportEnd) return itemEnd - viewportEnd
+    return 0
+}
+
 @Composable
 fun SettingsTabBar(
     tabs: List<SettingsTab>,
@@ -551,8 +580,27 @@ fun SettingsTabBar(
     onSelected: (index: Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // 上部の横スライドタブ。ユーザーが手動でスクロールした位置を維持し、タップ時に勝手に先頭へ移動しない。
+    // 上部の横スライドタブ。すでに見えているタブでは手動スクロール位置を維持し、
+    // スワイプ等で画面外のタブへ移ったときだけ最小限スクロールして表示する。
     val listState = rememberLazyListState()
+    LaunchedEffect(currentIndex) {
+        if (currentIndex !in tabs.indices) return@LaunchedEffect
+        val layoutInfo = listState.layoutInfo
+        val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == currentIndex }
+        if (visibleItem != null) {
+            val delta = computeTabRevealScrollDelta(
+                itemOffset = visibleItem.offset,
+                itemSize = visibleItem.size,
+                viewportStart = layoutInfo.viewportStartOffset,
+                viewportEnd = layoutInfo.viewportEndOffset
+            )
+            if (delta != 0) {
+                listState.animateScrollBy(delta.toFloat())
+            }
+        } else {
+            listState.animateScrollToItem(currentIndex)
+        }
+    }
     LazyRow(
         state = listState,
         modifier = modifier
@@ -563,11 +611,26 @@ fun SettingsTabBar(
         items(tabs, key = { it.id }) { tab ->
             val index = tabs.indexOf(tab)
             val selected = index == currentIndex
+            val containerColor by animateColorAsState(
+                targetValue = if (selected) palette.primaryAccent else palette.surface,
+                animationSpec = tween(durationMillis = 200),
+                label = "settingsTabContainer"
+            )
+            val borderColor by animateColorAsState(
+                targetValue = if (selected) palette.primaryAccent else palette.borderSubtle,
+                animationSpec = tween(durationMillis = 200),
+                label = "settingsTabBorder"
+            )
+            val contentColor by animateColorAsState(
+                targetValue = if (selected) palette.onAccent else palette.textSecondary,
+                animationSpec = tween(durationMillis = 200),
+                label = "settingsTabContent"
+            )
             Surface(
                 modifier = Modifier.selectable(selected = selected, role = Role.Tab) { onSelected(index) },
                 shape = RoundedCornerShape(8.dp),
-                color = if (selected) palette.primaryAccent else palette.surface,
-                border = BorderStroke(1.dp, if (selected) palette.primaryAccent else palette.borderSubtle)
+                color = containerColor,
+                border = BorderStroke(1.dp, borderColor)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -577,12 +640,12 @@ fun SettingsTabBar(
                     Icon(
                         imageVector = tab.icon,
                         contentDescription = null,
-                        tint = if (selected) palette.onAccent else palette.textSecondary,
+                        tint = contentColor,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = tab.label,
-                        color = if (selected) palette.onAccent else palette.textSecondary,
+                        color = contentColor,
                         fontSize = 13.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1
