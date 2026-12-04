@@ -171,10 +171,18 @@ pub struct Acceptance {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UndoneCorrection {
+    pub reading: String,
+    pub surface: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CorrectionState {
     accepted: Vec<Acceptance>,
     protected: Vec<String>,
+    #[serde(default)]
+    undone: Vec<UndoneCorrection>,
     pub rejected_reading: Option<String>,
     pub rejected_surface: Option<String>,
     pub hold_auto_commit: bool,
@@ -330,8 +338,22 @@ impl CorrectionState {
         self.accepted = undo.accepted;
         self.protected = undo.protected;
         self.hold_auto_commit = undo.hold_auto_commit;
-        self.rejected_reading = (!undo.reading.is_empty()).then_some(undo.reading);
-        self.rejected_surface = Some(undo.surface);
+        let rejected_reading = (!undo.reading.is_empty()).then_some(undo.reading);
+        let rejected_surface = undo.surface;
+        if !rejected_surface.is_empty() {
+            let entry = UndoneCorrection {
+                reading: rejected_reading.clone().unwrap_or_default(),
+                surface: rejected_surface.clone(),
+            };
+            if !self.undone.contains(&entry) {
+                self.undone.push(entry);
+                if self.undone.len() > 8 {
+                    self.undone.remove(0);
+                }
+            }
+        }
+        self.rejected_reading = rejected_reading;
+        self.rejected_surface = Some(rejected_surface);
         true
     }
 
@@ -350,27 +372,75 @@ impl CorrectionState {
         self.undo = None;
     }
 
-    /// Suppresses exact matches and boomerang re-corrections of a differentially reverted prefix.
-    pub fn is_rejected(&self, input: &str, candidate: &str) -> bool {
-        let Some(rejected_surface) = self.rejected_surface.as_deref() else {
+    fn trim_common_suffix<'a>(left: &'a str, right: &'a str) -> (&'a str, &'a str) {
+        let mut left_end = left.len();
+        let mut right_end = right.len();
+        let mut left_chars = left.chars().rev();
+        let mut right_chars = right.chars().rev();
+        while let (Some(lc), Some(rc)) = (left_chars.next(), right_chars.next()) {
+            if lc != rc {
+                break;
+            }
+            let next_left = left_end - lc.len_utf8();
+            let next_right = right_end - rc.len_utf8();
+            if next_left == 0 || next_right == 0 {
+                break;
+            }
+            left_end = next_left;
+            right_end = next_right;
+        }
+        (&left[..left_end], &right[..right_end])
+    }
+
+    fn matches_rejection(
+        orig_reading: Option<&str>,
+        rejected_surface: &str,
+        input: &str,
+        candidate: &str,
+    ) -> bool {
+        if rejected_surface.is_empty() {
             return false;
-        };
+        }
         if candidate == rejected_surface {
             return true;
         }
-        if let Some(orig) = self.rejected_reading.as_deref() {
-            if !orig.is_empty() && !rejected_surface.is_empty() {
+        if let Some(orig) = orig_reading {
+            if !orig.is_empty() {
+                let (core_orig, core_surface) = Self::trim_common_suffix(orig, rejected_surface);
                 if let (Some(in_tail), Some(cand_tail)) = (
-                    input.strip_prefix(orig),
-                    candidate.strip_prefix(rejected_surface),
+                    input.strip_prefix(core_orig),
+                    candidate.strip_prefix(core_surface),
                 ) {
-                    if !in_tail.is_empty() && in_tail == cand_tail {
+                    if in_tail == cand_tail {
                         return true;
                     }
                 }
             }
         }
         false
+    }
+
+    /// Suppresses exact matches, boomerang re-corrections, and same-position
+    /// re-proposals of corrections explicitly undone earlier in the same composition.
+    pub fn is_rejected(&self, input: &str, candidate: &str) -> bool {
+        if let Some(rejected_surface) = self.rejected_surface.as_deref() {
+            if Self::matches_rejection(
+                self.rejected_reading.as_deref(),
+                rejected_surface,
+                input,
+                candidate,
+            ) {
+                return true;
+            }
+        }
+        self.undone.iter().any(|entry| {
+            Self::matches_rejection(
+                (!entry.reading.is_empty()).then_some(entry.reading.as_str()),
+                &entry.surface,
+                input,
+                candidate,
+            )
+        })
     }
 
     pub fn acceptances_for_commit(&self, displayed: &str) -> Vec<Acceptance> {
@@ -398,6 +468,9 @@ impl CorrectionState {
         self.protected
             .retain(|surface| !displayed.contains(surface));
         self.undo = None;
+        self.undone.clear();
+        self.rejected_reading = None;
+        self.rejected_surface = None;
         self.hold_auto_commit = false;
         result
     }
@@ -779,5 +852,88 @@ mod tests {
         .unwrap();
         assert_eq!(reverted["result"], true);
         assert!(reverted["state"]["undo"].is_null());
+    }
+
+    #[test]
+    fn explicit_undo_is_remembered_across_edits_in_same_composition_and_cleared_on_commit() {
+        let mut state = CorrectionState::default();
+        assert!(state.apply("きょおは", "きょうは", false, false));
+        assert!(state.revert());
+
+        // Subsequent typing in the same sentence must not re-apply the undone span.
+        state.edited();
+        assert!(state.is_rejected("きょおは", "きょうは"));
+        assert!(state.is_rejected("きょおはい", "きょうはい"));
+        assert!(state.is_rejected("きょおはいいてんき", "きょうはいいてんき"));
+        // Editing the shared suffix after the undone span still blocks the same span.
+        assert!(state.is_rejected("きょおも", "きょうも"));
+        // A different correction later in the same sentence is still allowed.
+        assert!(!state.is_rejected("きょおはあしだ", "きょおはあした"));
+        assert!(!state.is_rejected("きょおはいいてんき", "きょうは良いてんき"));
+
+        // Accepting or undoing a later correction preserves the earlier undone memory.
+        assert!(state.apply("きょおはあしだ", "きょおはあした", false, false));
+        state.edited();
+        assert!(state.is_rejected("きょおはあしたのよてい", "きょうはあしたのよてい"));
+        assert!(state.revert());
+        state.edited();
+        assert!(state.is_rejected("きょおはいいてんき", "きょうはいいてんき"));
+        assert!(state.is_rejected("きょおはあしだのよてい", "きょおはあしたのよてい"));
+
+        // Committing the sentence clears remembered undos for the next sentence.
+        let _ = state.committed("きょおはあしだのよてい");
+        assert!(!state.is_rejected("きょおは", "きょうは"));
+        assert!(!state.is_rejected("きょおはあしだ", "きょおはあした"));
+
+        // Verify JNI dispatch preserves undone memory across edited() until committed().
+        let applied = dispatch(
+            &serde_json::json!({
+                "op": "apply",
+                "state": {},
+                "reading": "きょおは",
+                "surface": "きょうは",
+                "explicit": false,
+                "pendingRomaji": false,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let reverted =
+            dispatch(&serde_json::json!({"op": "revert", "state": applied["state"]}).to_string())
+                .unwrap();
+        let edited =
+            dispatch(&serde_json::json!({"op": "edited", "state": reverted["state"]}).to_string())
+                .unwrap();
+        let still_rejected = dispatch(
+            &serde_json::json!({
+                "op": "isRejected",
+                "state": edited["state"],
+                "reading": "きょおはいいてんき",
+                "surface": "きょうはいいてんき",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(still_rejected["result"], true);
+        let committed = dispatch(
+            &serde_json::json!({
+                "op": "committed",
+                "state": edited["state"],
+                "surface": "きょおはいいてんき",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let after_commit = dispatch(
+            &serde_json::json!({
+                "op": "isRejected",
+                "state": committed["state"],
+                "reading": "きょおは",
+                "surface": "きょうは",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(after_commit["result"], false);
     }
 }
