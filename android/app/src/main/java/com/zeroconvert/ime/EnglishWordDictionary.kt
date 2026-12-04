@@ -267,7 +267,7 @@ object EnglishWordDictionary {
         if (isEmailDomain && !isEmailDomainPrefix(prefix)) return emptyList()
         val p = prefix.lowercase(Locale.ROOT)
         val capitalize = !isEmailDomain && prefix.isNotEmpty() && prefix[0].isUpperCase()
-        val allCaps = !isEmailDomain && prefix.length >= 2 && prefix.all { !it.isLetter() || it.isUpperCase() }
+        val allCaps = !isEmailDomain && prefix.length >= 2 && prefix.any { it.isLetter() } && prefix.all { !it.isLetter() || it.isUpperCase() }
         val result = mutableListOf<Candidate>()
 
         val readLearning = LearningPolicy.canRead

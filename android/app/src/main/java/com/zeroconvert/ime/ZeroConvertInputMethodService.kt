@@ -4395,10 +4395,14 @@ class ZeroConvertInputMethodService : InputMethodService(),
         val isDomainContinuation = englishComposing.startsWith("@") &&
             EnglishWordDictionary.isEmailDomainContinuationChar(ch) &&
             englishComposing.length < 64
+        val isWordDigitContinuation = englishComposing.isNotEmpty() &&
+            !englishComposing.startsWith("@") &&
+            ch in '0'..'9' &&
+            englishComposing.length < 64
         if (isAtTrigger) {
             if (!composingText.isEmpty) confirmCurrent()
             if (englishComposing.isNotEmpty()) commitEnglishBuffer(useTopCandidate = false)
-        } else if (!ch.isLetter() && !isDomainContinuation) {
+        } else if (!ch.isLetter() && !isDomainContinuation && !isWordDigitContinuation) {
             if (englishComposing.isEmpty() &&
                 SymbolCandidateCatalog.shouldComposeSymbol(ch, composingText.convertTargetBeforeCursor)
             ) {

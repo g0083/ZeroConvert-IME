@@ -221,7 +221,10 @@ pub(super) fn candidates_with_store(
                 0
             });
         }
-    } else if (2..=64).contains(&prefix.len()) && prefix.bytes().all(|b| b.is_ascii_alphabetic()) {
+    } else if (2..=64).contains(&prefix.len())
+        && prefix.bytes().all(|b| b.is_ascii_alphanumeric())
+        && prefix.bytes().any(|b| b.is_ascii_alphabetic())
+    {
         let lower = prefix.to_ascii_lowercase();
         let static_words: Vec<&str> = catalog()
             .map(|catalog| catalog.prefix_best(&lower, LIMIT + 8))
@@ -315,8 +318,7 @@ impl TextServiceFactory {
                 Some((CompositionState::Composing, actions))
             }
             UserAction::Number { value, .. }
-                if composing_email_domain
-                    && c.raw_input.len() < shared::english_learning::MAX_WORD_LEN =>
+                if active && c.raw_input.len() < shared::english_learning::MAX_WORD_LEN =>
             {
                 let digit = char::from_digit(*value as u32, 10).unwrap_or('0');
                 Some((
@@ -483,6 +485,16 @@ mod tests {
         }
         assert_eq!(candidates("x").texts, ["x"]);
         assert_eq!(candidates("123").texts, ["123"]);
+        let mut store = EnglishLearningStore::new(None);
+        assert!(store.record("GPT4", "GPT4", true, false, 100));
+        assert_eq!(
+            candidates_with_store("gp", &store, true).texts[..2],
+            ["gp", "GPT4"]
+        );
+        assert_eq!(
+            candidates_with_store("gpt4", &store, true).texts[..2],
+            ["gpt4", "GPT4"]
+        );
         assert!(candidates("").is_empty_composition());
         let catalog = catalog().expect("test catalog");
         assert!(catalog.contains("hello"));
@@ -786,6 +798,34 @@ mod tests {
         assert_eq!(projection.state, CompositionState::Composing);
         assert_eq!(projection.raw_input, "@");
         assert!(projection.reliable);
+
+        // Digits continue an active English word composition (e.g. `GPT` + `4` -> `GPT4`),
+        // while bare digits with no active composition still pass straight through.
+        assert_eq!(
+            TextServiceFactory::plan_english_action(
+                &Composition::default(),
+                &UserAction::Number {
+                    value: 4,
+                    is_numpad: false,
+                },
+                false,
+            ),
+            None
+        );
+        assert_eq!(
+            TextServiceFactory::plan_english_action(
+                &active_word,
+                &UserAction::Number {
+                    value: 4,
+                    is_numpad: false,
+                },
+                false,
+            ),
+            Some((
+                CompositionState::Composing,
+                vec![ClientAction::AppendTextDirect("4".into())],
+            ))
+        );
 
         // Dots, hyphens, underscores, and digits continue an active `@domain` composition,
         // whereas spaces or punctuation commit it.
