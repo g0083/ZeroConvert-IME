@@ -50,10 +50,22 @@ if ($UseLatestPackage) {
     }
     $PackageDirectory = Get-LatestPackageDirectory $repoRoot
 }
+$preparedFresh = $false
 if (-not $PackageDirectory) {
     $PackageDirectory = & (Join-Path $PSScriptRoot 'prepare-distribution.ps1') -DependencyDirectory $DependencyDirectory -SkipBuild:$SkipBuild -SwiftRuntimeDirectory $SwiftRuntimeDirectory
+    $preparedFresh = $true
 }
-$package = Read-PreparedPackage $PackageDirectory
+if ($preparedFresh) {
+    # prepare-distribution.ps1 just verified the complete package via Read-PreparedPackage.
+    $directoryPath = (Resolve-Path -LiteralPath $PackageDirectory).ProviderPath
+    $payload = Get-ArtifactPath $directoryPath 'payload'
+    $record = Get-Content -Encoding UTF8 -Raw -LiteralPath (Get-ArtifactPath $directoryPath 'package.json') | ConvertFrom-Json
+    $manifest = Get-Content -Encoding UTF8 -Raw -LiteralPath (Get-ArtifactPath $payload 'package-manifest.json') | ConvertFrom-Json
+    $info = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $payload 'build-info.json') | ConvertFrom-Json
+    $package = [pscustomobject]@{ Directory = $directoryPath; Payload = $payload; Manifest = $manifest; Record = $record; Build = $info }
+} else {
+    $package = Read-PreparedPackage $PackageDirectory
+}
 $packageRoot = $package.Directory
 $payloadRoot = $package.Payload
 $info = $package.Build
@@ -68,7 +80,10 @@ Write-ArtifactJson (Join-Path $outputRoot 'package-source.json') @{ packageDirec
     Write-Host "Output: $outputRoot"
     & $compiler '/Qp' '/DLocalZeroConPackage=1' "/DPayloadDir=$payloadRoot" "/DBuildMetadataFile=$packageRoot\AppVersion.iss" "/DTermsFile=$packageRoot\USE-TERMS.txt" "/O$outputRoot" "/F$outputName" (Join-Path $windowsRoot 'installer\Installer.iss')
     if ($LASTEXITCODE -ne 0) { throw "Installer compiler failed: $LASTEXITCODE" }
-    $null = Read-PreparedPackage $packageRoot
+    if ((Get-ArtifactHash (Get-ArtifactPath $payloadRoot 'package-manifest.json')) -ne $package.Record.manifestSha256 -or
+        (Get-ArtifactHash (Get-ArtifactPath $packageRoot 'AppVersion.iss')) -ne $package.Record.installerMetadataSha256) {
+        throw 'Prepared package metadata changed during installer build.'
+    }
     $installer = Join-Path $outputRoot "$outputName.exe"
     Assert-File $installer
     if ($info.channel -ne 'validation' -or $info.installerGeneration -lt 1) { throw 'Invalid local package identity.' }
