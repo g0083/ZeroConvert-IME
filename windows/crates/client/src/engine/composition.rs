@@ -296,7 +296,7 @@ impl CompositionReducer {
         mode: &InputMode,
         is_shift_pressed: bool,
         app_config: &AppConfig,
-        start_temporary_latin: bool,
+        direct_shift_alphabet: bool,
     ) -> Option<(CompositionState, Vec<ClientAction>)> {
         let romaji_lookup = RomajiLookup::from_rows(&app_config.romaji_table.rows);
         TextServiceFactory::plan_actions_for_user_action_with_lookup(
@@ -306,7 +306,7 @@ impl CompositionReducer {
             is_shift_pressed,
             app_config,
             &romaji_lookup,
-            start_temporary_latin,
+            direct_shift_alphabet,
         )
     }
 }
@@ -797,9 +797,9 @@ impl TextServiceFactory {
     #[inline]
     fn should_shrink_before_direct_append(
         composition: &Composition,
-        start_temporary_latin: bool,
+        direct_shift_alphabet: bool,
     ) -> bool {
-        start_temporary_latin
+        direct_shift_alphabet
             && composition.suffix.is_empty()
             && composition.raw_input.ends_with('n')
             && composition.raw_hiragana.ends_with('ん')
@@ -2347,7 +2347,8 @@ impl TextServiceFactory {
             if visible == Some(false) || r.is_empty() {
                 Some("")
             } else {
-                formatted_plain_reading = Self::format_plain_reading_with_cursor(r, cursor_position);
+                formatted_plain_reading =
+                    Self::format_plain_reading_with_cursor(r, cursor_position);
                 Some(formatted_plain_reading.as_str())
             }
         } else if visible == Some(false) {
@@ -5460,23 +5461,32 @@ impl TextServiceFactory {
     }
 
     #[inline]
+    fn should_enter_temporary_latin(direct_shift_alphabet: bool, app_config: &AppConfig) -> bool {
+        direct_shift_alphabet
+            && app_config.general.shift_alphabet_behavior
+                == shared::ShiftAlphabetBehavior::TemporaryLatin
+    }
+
+    #[inline]
     fn cursor_insert_actions_for_active_composition(
         composition: &Composition,
         action: &UserAction,
         mode: &InputMode,
         app_config: &AppConfig,
-        start_temporary_latin: bool,
+        direct_shift_alphabet: bool,
     ) -> Option<(Vec<ClientAction>, ClientAction, bool)> {
-        if (composition.temporary_latin || start_temporary_latin)
+        if (composition.temporary_latin || direct_shift_alphabet)
             && Self::direct_text_for_action(action).is_some()
         {
             let text = Self::direct_text_for_action(action)?;
+            let enter_temporary_latin =
+                Self::should_enter_temporary_latin(direct_shift_alphabet, app_config);
             let mut actions = Vec::new();
-            if start_temporary_latin {
+            if enter_temporary_latin {
                 actions.push(ClientAction::SetTemporaryLatin(true));
             }
             let append_action =
-                if Self::should_shrink_before_direct_append(composition, start_temporary_latin) {
+                if Self::should_shrink_before_direct_append(composition, direct_shift_alphabet) {
                     ClientAction::ShrinkTextDirect(text.clone())
                 } else {
                     ClientAction::AppendTextDirect(text.clone())
@@ -5485,7 +5495,7 @@ impl TextServiceFactory {
             return Some((
                 actions,
                 ClientAction::AppendTextDirect(text),
-                composition.temporary_latin || start_temporary_latin,
+                composition.temporary_latin || enter_temporary_latin,
             ));
         }
 
@@ -5561,7 +5571,7 @@ impl TextServiceFactory {
         mode: &InputMode,
         is_shift_pressed: bool,
         app_config: &AppConfig,
-        start_temporary_latin: bool,
+        direct_shift_alphabet: bool,
     ) -> Option<(CompositionState, Vec<ClientAction>)> {
         let romaji_lookup = RomajiLookup::from_rows(&app_config.romaji_table.rows);
         Self::plan_actions_for_user_action_with_lookup(
@@ -5571,7 +5581,7 @@ impl TextServiceFactory {
             is_shift_pressed,
             app_config,
             &romaji_lookup,
-            start_temporary_latin,
+            direct_shift_alphabet,
         )
     }
 
@@ -5583,7 +5593,7 @@ impl TextServiceFactory {
         is_shift_pressed: bool,
         app_config: &AppConfig,
         romaji_lookup: &RomajiLookup,
-        start_temporary_latin: bool,
+        direct_shift_alphabet: bool,
     ) -> Option<(CompositionState, Vec<ClientAction>)> {
         if *mode == InputMode::Latin {
             return Self::plan_english_action(composition, action, is_shift_pressed);
@@ -5696,12 +5706,14 @@ impl TextServiceFactory {
         }
         let result = match composition.state {
             CompositionState::None => match action {
-                _ if (composition.temporary_latin || start_temporary_latin)
+                _ if (composition.temporary_latin || direct_shift_alphabet)
                     && Self::direct_text_for_action(action).is_some() =>
                 {
                     let text = Self::direct_text_for_action(action)?;
+                    let enter_temporary_latin =
+                        Self::should_enter_temporary_latin(direct_shift_alphabet, app_config);
                     let mut actions = vec![ClientAction::StartComposition];
-                    if start_temporary_latin {
+                    if enter_temporary_latin {
                         actions.push(ClientAction::SetTemporaryLatin(true));
                     }
                     actions.push(ClientAction::AppendTextDirect(text));
@@ -5794,7 +5806,7 @@ impl TextServiceFactory {
             },
             CompositionState::Composing => match action {
                 _ if !composition.temporary_latin
-                    && !start_temporary_latin
+                    && !direct_shift_alphabet
                     && Self::punctuation_commit_cursor_allowed(composition)
                     && Self::punctuation_commit_action_target_enabled(
                         action,
@@ -5818,7 +5830,7 @@ impl TextServiceFactory {
                     action,
                     mode,
                     app_config,
-                    start_temporary_latin,
+                    direct_shift_alphabet,
                 )
                 .is_some() =>
                 {
@@ -5827,7 +5839,7 @@ impl TextServiceFactory {
                         action,
                         mode,
                         app_config,
-                        start_temporary_latin,
+                        direct_shift_alphabet,
                     )?;
                     Some((CompositionState::Composing, actions))
                 }
@@ -5935,7 +5947,7 @@ impl TextServiceFactory {
             },
             CompositionState::Previewing => match action {
                 _ if !composition.temporary_latin
-                    && !start_temporary_latin
+                    && !direct_shift_alphabet
                     && Self::punctuation_commit_cursor_allowed(composition)
                     && Self::punctuation_commit_action_target_enabled(
                         action,
@@ -5959,7 +5971,7 @@ impl TextServiceFactory {
                     action,
                     mode,
                     app_config,
-                    start_temporary_latin,
+                    direct_shift_alphabet,
                 )
                 .is_some() =>
                 {
@@ -5969,7 +5981,7 @@ impl TextServiceFactory {
                             action,
                             mode,
                             app_config,
-                            start_temporary_latin,
+                            direct_shift_alphabet,
                         )?;
                     if Self::should_insert_at_cursor_while_previewing_composition(composition) {
                         Some((CompositionState::Composing, actions))
@@ -6095,7 +6107,7 @@ impl TextServiceFactory {
         app_config: &AppConfig,
         romaji_lookup: &RomajiLookup,
     ) -> Option<(CompositionState, Vec<ClientAction>)> {
-        let start_temporary_latin = !composition.temporary_latin
+        let direct_shift_alphabet = !composition.temporary_latin
             && *mode == InputMode::Kana
             && deferred.shift_alphabet_shortcut;
         let (transition, mut actions) = Self::plan_actions_for_user_action_with_lookup(
@@ -6105,7 +6117,7 @@ impl TextServiceFactory {
             deferred.is_shift_pressed,
             app_config,
             romaji_lookup,
-            start_temporary_latin,
+            direct_shift_alphabet,
         )?;
 
         if composition.temporary_latin && !matches!(deferred.action, UserAction::ToggleInputMode) {
@@ -7320,8 +7332,8 @@ impl TextServiceFactory {
 
         let is_ctrl_space = is_ctrl_pressed && !is_alt_pressed && wparam.0 == 0x20;
         let is_alt_backquote = Self::is_alt_backquote(wparam, lparam);
-        let is_capslock_key = wparam.0 == VK_CAPITAL_KEY_CODE
-            || Self::is_translated_capslock_key(wparam.0, lparam);
+        let is_capslock_key =
+            wparam.0 == VK_CAPITAL_KEY_CODE || Self::is_translated_capslock_key(wparam.0, lparam);
         let is_eisu = if is_capslock_key {
             let shift_key_state = self.shift_key_state();
             let keyboard_layout = Self::current_caps_lock_keyboard_layout();
@@ -8109,7 +8121,14 @@ impl TextServiceFactory {
             composition.raw_hiragana = raw_input.clone();
             composition.corresponding_count = raw_input.len() as i32;
             let cursor_position = composition.cursor_position;
-            (raw_input, transition, candidates, 0, preview, cursor_position)
+            (
+                raw_input,
+                transition,
+                candidates,
+                0,
+                preview,
+                cursor_position,
+            )
         };
         let _ = raw_input;
         self.set_text(&preview, "")?;

@@ -21,7 +21,8 @@
         "punctuation_commit": false,
         "punctuation_commit_punctuation": true,
         "punctuation_commit_exclamation": true,
-        "punctuation_commit_question": true
+        "punctuation_commit_question": true,
+        "shift_alphabet_behavior": "direct_uppercase"
     },
     "romaji_table": {},
     "character_width": {

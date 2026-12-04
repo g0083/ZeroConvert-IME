@@ -34,6 +34,7 @@ type LearningStats = {
     learning_mode: string;
 };
 type ToggleKeyBehavior = "latin_mode" | "ime_off";
+type ShiftAlphabetBehavior = "direct_uppercase" | "temporary_latin";
 type ReconversionKey = "convert" | "shift_convert" | "space" | "win_slash" | "disabled";
 type AutoTypoCorrectionStrength = "off" | "conservative" | "standard" | "aggressive";
 type AutoCommitLiveConversionMode = "off" | "standard" | "fast";
@@ -72,6 +73,7 @@ type GeneralConfigState = {
     auto_commit_live_conversion: AutoCommitLiveConversionMode;
     auto_commit_rewind_on_backspace: boolean;
     follow_input_scope_mode: boolean;
+    shift_alphabet_behavior: ShiftAlphabetBehavior;
 };
 type CharacterWidthGroupsState = Record<
     "alphabet" | "number" | "bracket" | "comma_period" | "middle_dot_corner_bracket" |
@@ -106,6 +108,7 @@ const DEFAULT_GENERAL_CONFIG: GeneralConfigState = {
     auto_commit_live_conversion: "standard",
     auto_commit_rewind_on_backspace: false,
     follow_input_scope_mode: false,
+    shift_alphabet_behavior: "direct_uppercase",
 };
 const LIVE_CONVERSION_READING_VERTICAL_ADJUSTMENT_MIN = -12;
 const LIVE_CONVERSION_READING_VERTICAL_ADJUSTMENT_MAX = 12;
@@ -150,6 +153,13 @@ const TOGGLE_KEY_BEHAVIOR_OPTIONS: { value: ToggleKeyBehavior; label: string }[]
 const normalizeToggleKeyBehavior = (value: unknown): ToggleKeyBehavior =>
     TOGGLE_KEY_BEHAVIOR_OPTIONS.some((option) => option.value === value)
         ? value as ToggleKeyBehavior : "latin_mode";
+const SHIFT_ALPHABET_BEHAVIOR_OPTIONS: { value: ShiftAlphabetBehavior; label: string }[] = [
+    { value: "direct_uppercase", label: "大文字のみ直接入力（Android 準拠・既定）" },
+    { value: "temporary_latin", label: "一時英字モードに入る（Shift 単押しで解除）" },
+];
+const normalizeShiftAlphabetBehavior = (value: unknown): ShiftAlphabetBehavior =>
+    SHIFT_ALPHABET_BEHAVIOR_OPTIONS.some((option) => option.value === value)
+        ? value as ShiftAlphabetBehavior : "direct_uppercase";
 const RECONVERSION_KEY_OPTIONS: { value: ReconversionKey; label: string }[] = [
     { value: "convert", label: "変換" },
     { value: "shift_convert", label: "Shift + 変換" },
@@ -235,6 +245,7 @@ const normalizeGeneralConfig = (value?: Record<string, unknown>): GeneralConfigS
     next.auto_commit_live_conversion = normalizeAutoCommitLiveConversionMode(value?.auto_commit_live_conversion);
     next.live_conversion_reading_vertical_adjustment =
         clampLiveConversionReadingVerticalAdjustment(value?.live_conversion_reading_vertical_adjustment);
+    next.shift_alphabet_behavior = normalizeShiftAlphabetBehavior(value?.shift_alphabet_behavior);
     return next;
 };
 const normalizeLearningMode = (value: unknown): LearningMode =>
@@ -784,6 +795,12 @@ export const General = ({ page }: { page: "input" | "conversion" | "keys" | "adv
                     </SettingsRow>
                     <SettingsRow label="入力開始時は既定で IME をオンにする" description="オフ（既定）の場合は Windows 標準 IME と同様にオフ状態で開始します。オンにすると、アプリを開いた直後から日本語入力を始められます。" htmlFor="initial-ime-open">
                         <Switch id="initial-ime-open" checked={shortcutValue.initialImeOpen} onCheckedChange={(value) => void updateShortcut("initial_ime_open", value)} />
+                    </SettingsRow>
+                    <SettingsRow label="Shift + 英字の動作" description="「大文字のみ直接入力」では Shift を押しながら入力した大文字だけを半角英字として入力し、続く小文字はかな入力のまま続けます。「一時英字モードに入る」では Shift + 英字で一時英字モードに入り、Shift 単押しまたは確定まで英字入力を続けます。" htmlFor="shift-alphabet-behavior">
+                        <Select value={generalValue.shift_alphabet_behavior} onValueChange={(value: ShiftAlphabetBehavior) => void updateGeneralConfig("shift_alphabet_behavior", value)}>
+                            <SelectTrigger id="shift-alphabet-behavior" className="w-72"><SelectValue /></SelectTrigger>
+                            <SelectContent>{SHIFT_ALPHABET_BEHAVIOR_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
+                        </Select>
                     </SettingsRow>
                     {([
                         ["ctrl_space_toggle", "ctrlSpaceToggle", "Ctrl + Space"],
