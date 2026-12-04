@@ -739,21 +739,36 @@ async fn main() -> anyhow::Result<()> {
                     if !current_window_visible || current_engine_hwnd == 0 {
                         return;
                     }
-                    let assist_replacement = serde_json::from_str::<serde_json::Value>(
+                    let parsed_assist = serde_json::from_str::<serde_json::Value>(
                         &current_reading,
                     )
                     .ok()
                     .and_then(|value| {
                         let assist = value.get("assist")?;
-                        if assist.get("status").and_then(|v| v.as_str()) == Some("applied") {
-                            return None;
-                        }
-                        assist
+                        let status = assist
+                            .get("status")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let replacement = assist
                             .get("replacement")
                             .and_then(|v| v.as_str())
-                            .map(|s| s.to_string())
+                            .map(|s| s.to_string());
+                        Some((status, replacement))
                     });
-                    if let Some(replacement) = assist_replacement {
+                    if let Some((status, replacement)) = parsed_assist {
+                        if status == "applied" {
+                            unsafe {
+                                let _ = PostMessageW(
+                                    HWND(current_engine_hwnd as *mut std::ffi::c_void),
+                                    shared::ENGINE_TYPO_UNDO_MESSAGE,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            }
+                            return;
+                        }
+                        if let Some(replacement) = replacement {
                         if let Some(index) =
                             latest_candidates.iter().position(|c| *c == replacement)
                         {
@@ -765,6 +780,7 @@ async fn main() -> anyhow::Result<()> {
                                     LPARAM(0),
                                 );
                             }
+                        }
                         }
                     }
                 }

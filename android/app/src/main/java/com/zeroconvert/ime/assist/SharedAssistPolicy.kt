@@ -54,4 +54,28 @@ object SharedAssistPolicy {
                        policy: AssistPolicyTransport = native): String = policy.request(JSONObject()
         .put("op", "adopt").put("id", candidateId(result.type)).put("explicit", explicit)
         .put("automatic", automatic).put("applied", applied)).getString("action")
+
+    data class AppliedDisplay(val source: String, val replacement: String)
+
+    fun isReadingOnly(surface: String, policy: AssistPolicyTransport = native): Boolean =
+        policy.request(JSONObject().put("op", "isReadingOnly").put("surface", surface))
+            .getBoolean("readingOnly")
+
+    fun appliedDisplay(
+        sourceReading: String,
+        baselineSurface: String,
+        converterInput: String,
+        appliedSurface: String,
+        policy: AssistPolicyTransport = native
+    ): AppliedDisplay {
+        val reply = policy.request(
+            JSONObject()
+                .put("op", "appliedDisplay")
+                .put("sourceReading", sourceReading)
+                .put("baselineSurface", baselineSurface)
+                .put("converterInput", converterInput)
+                .put("appliedSurface", appliedSurface)
+        )
+        return AppliedDisplay(reply.getString("source"), reply.getString("replacement"))
+    }
 }

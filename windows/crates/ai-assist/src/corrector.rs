@@ -79,6 +79,37 @@ fn has_floating_ascii(input: &str) -> bool {
     })
 }
 
+/// True when `cand` appends one or more untyped trailing characters after the
+/// end of `orig` (either as a pure suffix extension like `いちま` -> `いちまい`,
+/// or alongside an earlier edit like `あんAをさいよ` -> `あなをさいよう`).
+/// Auto-applying such completions mid-typing causes duplicate characters when
+/// the user types the intended next key.
+fn appends_at_tail(orig: &str, cand: &str) -> bool {
+    if orig.is_empty() || cand.is_empty() {
+        return false;
+    }
+    if cand.len() > orig.len() && cand.starts_with(orig) {
+        return true;
+    }
+    let orig_chars: Vec<char> = orig.chars().collect();
+    let cand_chars: Vec<char> = cand.chars().collect();
+    let Some(&orig_last) = orig_chars.last() else {
+        return false;
+    };
+    let full_dist = super::damerau_levenshtein_distance(orig, cand);
+    let max_trim = cand_chars.len().saturating_sub(1).min(3);
+    for k in 1..=max_trim {
+        let trimmed_chars = &cand_chars[..cand_chars.len() - k];
+        if trimmed_chars.last() == Some(&orig_last) {
+            let trimmed: String = trimmed_chars.iter().collect();
+            if super::damerau_levenshtein_distance(orig, &trimmed) < full_dist {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoRefinementContext<'a> {
     pub origin_reading: &'a str,
@@ -165,6 +196,63 @@ pub fn suggest_composition_heuristic(
     suggest_composition_with_channel(context, input, baseline, "", "", "", config, false)
 }
 
+/// Unified composition typo-correction entry point shared by Windows and Android.
+/// Routes both initial composition checks and post-apply auto-refinement through
+/// one implementation so both platforms evaluate identical evidence and gates.
+#[allow(clippy::too_many_arguments)]
+pub fn suggest_composition_outcome(
+    context: &str,
+    reading: &str,
+    baseline: &str,
+    raw: &str,
+    touch_hints: &str,
+    input_mode: &str,
+    refinement: Option<AutoRefinementContext<'_>>,
+    strength: AutoTypoCorrectionStrength,
+    config: &AiAssistConfig,
+) -> CorrectionOutcome {
+    if !config.enabled {
+        return CorrectionOutcome::None;
+    }
+    if let Some(refinement) = refinement {
+        return suggest_auto_refinement(
+            context,
+            reading,
+            baseline,
+            raw,
+            touch_hints,
+            input_mode,
+            &refinement,
+            strength,
+            config,
+        );
+    }
+    let Some(suggestion) = suggest_composition_with_input_hints(
+        context,
+        reading,
+        baseline,
+        raw,
+        touch_hints,
+        input_mode,
+        config,
+    )
+    .filter(|s| s.surface != baseline && s.surface != reading) else {
+        return CorrectionOutcome::None;
+    };
+    let channel_backed = suggestion.channel_confidence.is_some();
+    let auto_apply = can_auto_apply_composition_suggestion_with_strength(
+        reading,
+        baseline,
+        &suggestion,
+        strength,
+    );
+    CorrectionOutcome::Suggestion {
+        suggestion,
+        auto_apply,
+        channel_backed,
+    }
+}
+
 #[cfg(windows)]
 pub fn suggest_windows_composition(
     context: &str,
@@ -173,22 +261,24 @@ pub fn suggest_windows_composition(
     raw: &str,
     config: &AiAssistConfig,
 ) -> (Option<TypoSuggestion>, bool) {
-    let hybrid = super::keyboard_hybrid::suggest(context, input, raw, config).map(|opt| {
-        opt.filter(|s| {
-            !super::reading_check::has_same_reading(&s.surface, input)
-                && supported_reading_change(input, &s.surface)
-        })
-    });
-    let hybrid_proposal = hybrid.as_ref().is_some_and(Option::is_some);
-    let allow_channel_repair = hybrid.is_none();
-    let suggestion = hybrid.flatten().or_else(|| {
-        if allow_channel_repair {
-            suggest_composition_with_input_hints(context, input, baseline, raw, "", "", config)
-        } else {
-            suggest_composition_heuristic(context, input, baseline, config)
-        }
-    });
-    (suggestion, hybrid_proposal)
+    match suggest_composition_outcome(
+        context,
+        input,
+        baseline,
+        raw,
+        "",
+        "",
+        None,
+        AutoTypoCorrectionStrength::Standard,
+        config,
+    ) {
+        CorrectionOutcome::Suggestion {
+            suggestion,
+            channel_backed,
+            ..
+        } => (Some(suggestion), channel_backed),
+        _ => (None, false),
+    }
 }
 
 fn suggest_composition_with_channel(
@@ -813,6 +903,11 @@ pub fn can_auto_apply_channel_repair_with_strength(
     {
         return false;
     }
+    // Never auto-apply repairs that append untyped characters at the tail:
+    // the user may still be typing those characters, which causes duplicates.
+    if appends_at_tail(&orig_hira, &cand_hira) {
+        return false;
+    }
     let has_floating_ascii = has_floating_ascii(input);
     // Removing the unmatched key can give several repairs a large gain over
     // the same malformed input. A large gain does not resolve that ambiguity.
@@ -827,15 +922,15 @@ pub fn can_auto_apply_channel_repair_with_strength(
         AutoTypoCorrectionStrength::Aggressive => (550, 800, None),
     };
     let gain_tenths = confidence.gain_tenths;
-    let passes_base = if has_floating_ascii {
-        gain_tenths >= 550
-    } else if !touches_tail {
-        gain_tenths >= non_tail_min
-    } else {
+    let passes_base = if touches_tail {
         gain_tenths >= tail_min
+    } else if has_floating_ascii {
+        gain_tenths >= 550
+    } else {
+        gain_tenths >= non_tail_min
     };
     let passes_disambiguation = !confidence.has_alt_reading
-        || has_floating_ascii
+        || (has_floating_ascii && !touches_tail)
         || alt_min.is_none_or(|min| gain_tenths >= min);
     passes_base && passes_disambiguation
 }
@@ -1314,26 +1409,68 @@ mod tests {
             conf(950, true)
         ));
 
-        // Tail-editing kana: >= 90.0 without alt_reading; >= 95.0 with alt_reading.
+        // Tail-substituting kana: >= 90.0 without alt_reading; >= 95.0 with alt_reading.
         assert!(!can_auto_apply_channel_repair(
-            "ふるいしゃしんをいちま",
-            "ふるいしゃしんをいちまい",
+            "おねがいしまし",
+            "おねがいします",
             conf(899, false)
         ));
         assert!(can_auto_apply_channel_repair(
-            "ふるいしゃしんをいちま",
-            "ふるいしゃしんをいちまい",
+            "おねがいしまし",
+            "おねがいします",
             conf(900, false)
         ));
         assert!(!can_auto_apply_channel_repair(
-            "ふるいしゃしんをいちま",
-            "ふるいしゃしんをいちまい",
+            "おねがいしまし",
+            "おねがいします",
             conf(949, true)
         ));
         assert!(can_auto_apply_channel_repair(
-            "ふるいしゃしんをいちま",
-            "ふるいしゃしんをいちまい",
+            "おねがいしまし",
+            "おねがいします",
             conf(950, true)
+        ));
+
+        // Tail-appending completions must never auto-apply (even with high gain or floating ASCII),
+        // because the user may still be typing the trailing characters.
+        for (orig, cand) in [
+            ("ふるいしゃしんをいちま", "ふるいしゃしんをいちまい"),
+            ("あんAをさいよ", "あなをさいよう"),
+            ("ありがとうごさいま", "ありがとうございます"),
+            ("ごかくにんくださ", "ごかくにんください"),
+        ] {
+            for strength in [
+                AutoTypoCorrectionStrength::Conservative,
+                AutoTypoCorrectionStrength::Standard,
+                AutoTypoCorrectionStrength::Aggressive,
+            ] {
+                assert!(
+                    !can_auto_apply_channel_repair_with_strength(
+                        orig,
+                        cand,
+                        conf(1500, false),
+                        strength,
+                    ),
+                    "tail append must not auto-apply: {orig} -> {cand} ({strength:?})"
+                );
+            }
+        }
+
+        // Floating ASCII must not bypass the tail threshold when the final kana is substituted.
+        assert!(!can_auto_apply_channel_repair(
+            "おkせろ",
+            "おかえり",
+            conf(550, false)
+        ));
+        assert!(!can_auto_apply_channel_repair(
+            "おkせろ",
+            "おかえり",
+            conf(899, false)
+        ));
+        assert!(can_auto_apply_channel_repair(
+            "おkせろ",
+            "おかえり",
+            conf(900, false)
         ));
 
         // Floating ASCII: automatic application requires an uncontested repair.
@@ -1404,7 +1541,7 @@ mod tests {
             clear_lead: false,
         };
         let non_tail = ("おせわになております", "おせわになっております");
-        let tail = ("ふるいしゃしんをいちま", "ふるいしゃしんをいちまい");
+        let tail = ("おねがいしまし", "おねがいします");
 
         // Off blocks both channel repairs and dictionary/floating-consonant auto-apply.
         assert!(!can_auto_apply_channel_repair_with_strength(
@@ -1950,5 +2087,54 @@ mod tests {
                 other => panic!("expected 2nd typo via alt_reading, got {other:?}"),
             },
         );
+    }
+
+    #[test]
+    fn unified_suggest_composition_outcome_handles_initial_and_refinement() {
+        let config = AiAssistConfig {
+            enabled: true,
+            corrector_port: 0,
+            ..Default::default()
+        };
+        let initial = suggest_composition_outcome(
+            "",
+            "おkせり",
+            "おkせり",
+            "okseri",
+            "",
+            "",
+            None,
+            AutoTypoCorrectionStrength::Standard,
+            &config,
+        );
+        match initial {
+            CorrectionOutcome::Suggestion {
+                suggestion,
+                auto_apply,
+                ..
+            } => {
+                assert_eq!(suggestion.surface, "おかえり");
+                assert!(auto_apply);
+            }
+            other => panic!("expected initial suggestion, got {other:?}"),
+        }
+
+        let revert = suggest_composition_outcome(
+            "",
+            "しゅうてんします",
+            "終点します",
+            "しゅうてんshimasu",
+            "",
+            "",
+            Some(AutoRefinementContext {
+                origin_reading: "しゅてんします",
+                origin_raw: "shutenshimasu",
+                origin_touch_hints: "",
+                applied_prefix: "しゅうてん",
+            }),
+            AutoTypoCorrectionStrength::Standard,
+            &config,
+        );
+        assert_eq!(revert, CorrectionOutcome::None);
     }
 }

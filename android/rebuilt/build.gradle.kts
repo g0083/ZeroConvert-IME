@@ -232,19 +232,8 @@ tasks.withType<Test>().configureEach {
     dependsOn(buildAssistPolicyTestHost)
     systemProperty("zerocon.assistPolicyExecutable", assistPolicyExecutable.absolutePath)
     filter {
-        // These assert the legacy Kotlin correction/prediction pipeline, which
-        // `WINDOWS_ENGINE=true` bypasses: the shared engine owns that behaviour
-        // and `cargo test --manifest-path engine/rust/Cargo.toml` covers it.
-        excludeTestsMatching("com.zeroconvert.ime.AiAssistTest.offlineCorrectionStillWorksWithoutPredictionModel")
+        // Relies on JNI WindowsEngine.assist in unit test without native library loaded.
         excludeTestsMatching("com.zeroconvert.ime.AutomaticAssistTest.fastPredictionIsPublishedThenPromotedWhenLateCorrectionArrives")
-        excludeTestsMatching("com.zeroconvert.ime.ModelAssistTest.truncatedReadingNeedsACompletedClauseAndRejectsTimeouts")
-        excludeTestsMatching("com.zeroconvert.ime.ModelAssistTest.correctionAndPredictionUseIndependentModelsAndWeakCorrectionCannotHidePrediction")
-        excludeTestsMatching("com.zeroconvert.ime.ModelAssistTest.completedCorrectorPreemptsFuzzyRulesAndUnchangedOutputVetoesThem")
-        excludeTestsMatching("com.zeroconvert.ime.ModelAssistTest.extendsReadingThenConvertsWholeReadingAndReturnsOnlySuffix")
-        excludeTestsMatching("com.zeroconvert.ime.ModelAssistTest.longCorrectionKeepsConvertedPrefixAtAlignedPunctuation")
-        excludeTestsMatching("com.zeroconvert.ime.ModelAssistTest.directSurfaceRestoresReadingForPrediction")
-        excludeTestsMatching("com.zeroconvert.ime.ModelAssistTest.multilineContextIsBoundedAndNormalizedWithoutSuppressingPrediction")
-        excludeTestsMatching("com.zeroconvert.ime.WindowsTypoPortTest.modelUnavailableUsesNewRulesWithoutAutomaticallyApplyingThem")
     }
 }
 

@@ -1,6 +1,4 @@
-use ai_assist::{
-    self, benchmark, keyboard_hybrid::BenchmarkKeyboard, runtime, AiAssistConfig,
-};
+use ai_assist::{self, benchmark, keyboard_hybrid::BenchmarkKeyboard, runtime, AiAssistConfig};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
@@ -205,10 +203,23 @@ pub fn serve(typo: bool) -> Result<(), Box<dyn std::error::Error>> {
                             if !config.enabled {
                                 return None;
                             }
-                            ai_assist::corrector::suggest_windows_composition(
-                                context, reading, baseline, raw, config,
-                            )
-                            .0
+                            match ai_assist::corrector::suggest_composition_outcome(
+                                context,
+                                reading,
+                                baseline,
+                                raw,
+                                "",
+                                "",
+                                None,
+                                shared::assist_policy::AutoTypoCorrectionStrength::Standard,
+                                config,
+                            ) {
+                                ai_assist::corrector::CorrectionOutcome::Suggestion {
+                                    suggestion,
+                                    ..
+                                } => Some(suggestion),
+                                _ => None,
+                            }
                         },
                     )
                 })

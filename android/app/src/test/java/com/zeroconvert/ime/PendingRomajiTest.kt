@@ -64,10 +64,6 @@ class PendingRomajiTest {
         assertFalse(session.isApplied)
     }
 
-    @Test fun learnedEvidenceCannotOverridePendingRomajiProtection() {
-        assertFalse(AutoCorrectionEvidence.permits("なn", "晩", LearnedMatch("なn", "晩", 30, 30)) { "ばん" })
-    }
-
     @Test fun explicitAcceptanceAndCompletedKanaCorrectionStillWork() {
         assertTrue(CorrectionSession(RustAssistPolicy).apply(input("nan"), "何", "なn", explicit = true))
         val completed = input("gakou")

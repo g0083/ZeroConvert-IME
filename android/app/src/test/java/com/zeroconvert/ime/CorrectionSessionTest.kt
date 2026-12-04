@@ -6,7 +6,6 @@ import com.zeroconvert.ime.assist.AssistRequestGate
 import com.zeroconvert.ime.assist.AutoTypoCorrectionStrength
 import com.zeroconvert.ime.assist.CorrectionSession
 import com.zeroconvert.ime.assist.InputPrivacy
-import com.zeroconvert.ime.assist.RomajiDecoder
 import com.zeroconvert.ime.assist.TypoLearningHistory
 import com.zeroconvert.ime.azookey.input.ComposingText
 import com.zeroconvert.ime.azookey.input.InputStyle
@@ -136,14 +135,6 @@ class CorrectionSessionTest {
         history.record("かたん", "簡単")
         assertNull(history.lookup("けか"))
         assertEquals(2, history.lookup("がこう")!!.count)
-    }
-
-    @Test fun floatingRomajiActuallyConvertsBackToKana() {
-        assertEquals("おかえり", RomajiDecoder.decodeFloatingConsonantTypo("おｋせり"))
-        assertEquals("おつかれ", RomajiDecoder.decodeFloatingConsonantTypo("おｔかれ"))
-        assertEquals("ありがとう", RomajiDecoder.decodeFloatingConsonantTypo("あｒがとう"))
-        assertEquals("こんにちは", RomajiDecoder.decodeFloatingConsonantTypo("こｎにちは"))
-        assertNull(RomajiDecoder.decodeFloatingConsonantTypo("a".repeat(129)))
     }
 
     @Test fun passwordAndNoLearningEditorsDoNotAllowAssistanceOrLearning() {

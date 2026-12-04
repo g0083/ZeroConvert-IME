@@ -163,27 +163,6 @@ fn assist_config() -> AiAssistConfig {
     }
 }
 
-fn initial_correction(
-    context: &str,
-    reading: &str,
-    baseline: &str,
-    raw: &str,
-    touch_hints: &str,
-    input_mode: &str,
-    config: &AiAssistConfig,
-) -> Option<ai_assist::TypoSuggestion> {
-    ai_assist::corrector::suggest_composition_with_input_hints(
-        context,
-        reading,
-        baseline,
-        raw,
-        touch_hints,
-        input_mode,
-        config,
-    )
-    .filter(|suggestion| suggestion.surface != baseline && suggestion.surface != reading)
-}
-
 pub fn dispatch(value: &str) -> Result<Value, String> {
     let envelope: Value = serde_json::from_str(value).map_err(|e| e.to_string())?;
     if envelope["op"] == "configurePaths" {
@@ -470,61 +449,41 @@ pub fn dispatch(value: &str) -> Result<Value, String> {
     };
     match request.op.as_str() {
         "correction" => {
-            if !request.origin_reading.is_empty() && !request.applied_prefix.is_empty() {
-                let refinement = ai_assist::corrector::AutoRefinementContext {
-                    origin_reading: &request.origin_reading,
-                    origin_raw: &request.origin_raw,
-                    origin_touch_hints: &request.origin_touch_hints,
-                    applied_prefix: &request.applied_prefix,
-                };
-                return Ok(
-                    match ai_assist::corrector::suggest_auto_refinement(
-                        &request.context,
-                        assist_reading,
-                        &request.baseline,
-                        &request.raw,
-                        &request.touch_hints,
-                        &request.input_mode,
-                        &refinement,
-                        strength,
-                        &config,
-                    ) {
-                        ai_assist::corrector::CorrectionOutcome::RevertToOrigin => {
-                            json!({"revertToOrigin": true, "autoApply": true, "relevance": 100})
-                        }
-                        ai_assist::corrector::CorrectionOutcome::Suggestion {
-                            suggestion,
-                            auto_apply,
-                            ..
-                        } if suggestion.surface != request.baseline
-                            && suggestion.surface != request.input =>
-                        {
-                            correction_suggestion_json(&suggestion, auto_apply)
-                        }
-                        _ => Value::Null,
-                    },
-                );
-            }
-            Ok(initial_correction(
-                &request.context,
-                assist_reading,
-                &request.baseline,
-                &request.raw,
-                &request.touch_hints,
-                &request.input_mode,
-                &config,
+            let refinement = (!request.origin_reading.is_empty()
+                && !request.applied_prefix.is_empty())
+            .then(|| ai_assist::corrector::AutoRefinementContext {
+                origin_reading: &request.origin_reading,
+                origin_raw: &request.origin_raw,
+                origin_touch_hints: &request.origin_touch_hints,
+                applied_prefix: &request.applied_prefix,
+            });
+            Ok(
+                match ai_assist::corrector::suggest_composition_outcome(
+                    &request.context,
+                    assist_reading,
+                    &request.baseline,
+                    &request.raw,
+                    &request.touch_hints,
+                    &request.input_mode,
+                    refinement,
+                    strength,
+                    &config,
+                ) {
+                    ai_assist::corrector::CorrectionOutcome::RevertToOrigin => {
+                        json!({"revertToOrigin": true, "autoApply": true, "relevance": 100})
+                    }
+                    ai_assist::corrector::CorrectionOutcome::Suggestion {
+                        suggestion,
+                        auto_apply,
+                        ..
+                    } if suggestion.surface != request.baseline
+                        && suggestion.surface != request.input =>
+                    {
+                        correction_suggestion_json(&suggestion, auto_apply)
+                    }
+                    _ => Value::Null,
+                },
             )
-            .map(|suggestion| {
-                let automatic =
-                    ai_assist::corrector::can_auto_apply_composition_suggestion_with_strength(
-                        &request.input,
-                        &request.baseline,
-                        &suggestion,
-                        strength,
-                    );
-                correction_suggestion_json(&suggestion, automatic)
-            })
-            .unwrap_or(Value::Null))
         }
         "prediction" => Ok(ai_assist::prediction::suggest(
             &request.context,
@@ -637,12 +596,25 @@ pub unsafe extern "C" fn zerocon_assist_request(
                                 dictionary,
                                 convert,
                                 |context, reading, baseline, raw| {
-                                    if enabled {
-                                        initial_correction(
-                                            context, reading, baseline, raw, "", "", &config,
-                                        )
-                                    } else {
-                                        None
+                                    if !enabled {
+                                        return None;
+                                    }
+                                    match ai_assist::corrector::suggest_composition_outcome(
+                                        context,
+                                        reading,
+                                        baseline,
+                                        raw,
+                                        "",
+                                        "",
+                                        None,
+                                        crate::assist_policy::AutoTypoCorrectionStrength::Standard,
+                                        &config,
+                                    ) {
+                                        ai_assist::corrector::CorrectionOutcome::Suggestion {
+                                            suggestion,
+                                            ..
+                                        } => Some(suggestion),
+                                        _ => None,
                                     }
                                 },
                             )

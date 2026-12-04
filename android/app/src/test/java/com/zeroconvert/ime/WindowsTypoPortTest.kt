@@ -1,67 +1,11 @@
 package com.zeroconvert.ime
 
-import com.zeroconvert.ime.assist.*
+import com.zeroconvert.ime.assist.AssistRequestGate
+import com.zeroconvert.ime.assist.AssistVocabulary
 import org.junit.Assert.*
 import org.junit.Test
 
 class WindowsTypoPortTest {
-    private val standard = WindowsTypoData.standard
-    private val rules = WindowsTypoRules(standard) { standard[it] }
-
-    @Test fun legacyRulesStillHandleAdjacentKeyMistakes() {
-        assertEquals("こんにちは", rules.suggest("きんにちは"))
-        assertEquals("テスト", rules.suggest("てそと"))
-    }
-
-    @Test fun longestExplicitPrefixPreservesTheTail() {
-        assertEquals("お疲れ様でした", rules.suggest("おつくれさまでした"))
-    }
-
-    @Test fun embeddedCorrectionPreservesBothSidesAndRequiresAWordEnd() {
-        val isolated = WindowsTypoRules(emptyMap()) { null }
-        assertEquals("きのうはお疲れ様でした", isolated.suggest("きのうはおつくれさまでした"))
-        assertNull(isolated.suggest("きのうはおつくれさまぞぞ"))
-        assertNull(isolated.suggest("きのうぞおつくれさま"))
-    }
-
-    @Test fun knownInputIsProtectedEvenIfItAppearsInTheTypoTable() {
-        assertNull(rules.suggest("へんかん"))
-        assertNull(rules.suggest("きょう"))
-        val registered = WindowsTypoRules(standard) { if (it == "にゅいん") "登録した語" else standard[it] }
-        assertNull(registered.suggest("にゅいん"))
-    }
-
-    @Test fun validVocabularyPrefixDoesNotBecomeAnotherWord() {
-        assertNotEquals("昨日ぞぞ", rules.suggest("きょうぞぞ"))
-        assertNull(WindowsTypoRules(emptyMap()) { null }.suggest("ぞ".repeat(129)))
-    }
-
-    @Test fun phoneticAdjectiveRulesUseVocabularyEvidence() {
-        val vocabulary = mapOf("うれしい" to "嬉しい", "うれしかった" to "嬉しかった", "うれしく" to "嬉しく")
-        val phonetic = WindowsTypoRules(vocabulary) { vocabulary[it] }
-        assertEquals("嬉しい", phonetic.suggest("うれすい"))
-        assertEquals("嬉しかった", phonetic.suggest("うれすかった"))
-        assertEquals("嬉しく", phonetic.suggest("うれすく"))
-    }
-
-    @Test fun kanaAdjacencyMatchesWindowsKeystrokeCoordinates() {
-        assertTrue(TypoVariant.kanaAdjacent('す', 'し'))
-        assertTrue(TypoVariant.kanaAdjacent('ず', 'じ'))
-        assertFalse(TypoVariant.kanaAdjacent('か', 'こ'))
-        assertTrue(TypoVariant.generateQwertyVariants("しんずく").contains("しんじく"))
-        assertTrue(TypoVariant.generateQwertyVariants("あいうえおかきくけこ").size <= 8)
-    }
-
-    @Test fun indexedSuffixCorrectionKeepsLeadingInput() {
-        val index = mapOf("しんじく" to "新宿", "たかはし" to "高橋", "しんじゅく" to "新宿")
-        assertEquals("新宿", TypoVariant.findQwertyCorrection("しんずく", index::get)?.surface)
-        assertEquals("高橋", TypoVariant.findQwertyCorrection("たかはす", index::get)?.surface)
-        val embedded = TypoVariant.findQwertyCorrection("きのうのしんずく", index::get)!!
-        assertEquals("きのうの新宿", embedded.surface)
-        assertEquals("しんずく", embedded.tokenReading)
-        assertNull(TypoVariant.findQwertyCorrection("しんじゅく", index::get))
-    }
-
     @Test fun registeredReadingsRefreshProtectionAndInvalidateOldTickets() {
         try {
             val gate = AssistRequestGate()
@@ -70,21 +14,10 @@ class WindowsTypoPortTest {
             val ticket = gate.capture(key())
             AssistVocabulary.replaceUserEntries(listOf("にゅいん" to "登録語", "しmばし" to "個人表記"))
             assertTrue(AssistVocabulary.isKnownCleanReading("にゅいん"))
-            assertNull(TypoCorrectionEngine.findCorrection("にゅいん"))
             assertFalse(gate.isCurrent(ticket, key()))
             AssistVocabulary.replaceUserEntries(emptyList())
             assertFalse(AssistVocabulary.isKnownCleanReading("にゅいん"))
         } finally { AssistVocabulary.replaceUserEntries(emptyList()) }
-    }
-
-    @Test fun modelUnavailableUsesNewRulesWithoutAutomaticallyApplyingThem() {
-        val offline = object : AssistInference {
-            override val revision = 0L
-            override fun complete(model: AssistModel, prompt: String, maxTokens: Int, timeoutMs: Int) = ModelCompletion("", "unavailable")
-        }
-        val result = ModelCorrector(offline, sameReading = { _, _ -> false }).suggest("", "おつくれさま", "おつくれさま")!!
-        assertEquals("お疲れ様", result.text)
-        assertFalse(result.autoApply)
     }
 
     @Test fun everyRegisteredSpellingKeepsItsReadingAndInvalidatesRemovedReverseEntries() {

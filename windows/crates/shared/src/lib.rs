@@ -65,6 +65,10 @@ pub const ENGINE_CANDIDATE_SELECT_MESSAGE: u32 = 0x8000 + 0x4B1;
 /// zero-based index, which the client resolves to the engine's candidate id.
 pub const ENGINE_CANDIDATE_FORGET_MESSAGE: u32 = 0x8000 + 0x4B2;
 
+/// WM_APP range message the candidate UI posts to the engine message window
+/// when the user clicks an applied typo-correction pill to revert it.
+pub const ENGINE_TYPO_UNDO_MESSAGE: u32 = 0x8000 + 0x4B3;
+
 #[cfg(windows)]
 pub mod model_update;
 pub mod translation_http;

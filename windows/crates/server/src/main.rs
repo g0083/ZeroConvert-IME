@@ -274,48 +274,28 @@ fn append_ai_assist_candidates_with_refinement(
     // The canonical reading preserves mixed kana/Latin. Never correct a second,
     // all-Latin raw key sequence as though it were an independent Japanese input.
     if kind != 2 {
-        if let Some(refinement) = refinement {
-            match ai_assist::corrector::suggest_auto_refinement(
-                context,
-                hiragana_text,
-                &first_surface,
-                composing_raw,
-                "",
-                "",
-                &refinement,
-                strength,
-                config,
-            ) {
-                ai_assist::corrector::CorrectionOutcome::None => {}
-                ai_assist::corrector::CorrectionOutcome::RevertToOrigin => {
-                    revert_to_origin = true;
-                    relevance = 100;
-                }
-                ai_assist::corrector::CorrectionOutcome::Suggestion {
-                    suggestion,
-                    auto_apply: can_auto,
-                    channel_backed,
-                } => {
-                    push_typo_suggestion(suggestion, can_auto, channel_backed);
-                }
+        match ai_assist::corrector::suggest_composition_outcome(
+            context,
+            hiragana_text,
+            &first_surface,
+            composing_raw,
+            "",
+            "",
+            refinement,
+            strength,
+            config,
+        ) {
+            ai_assist::corrector::CorrectionOutcome::None => {}
+            ai_assist::corrector::CorrectionOutcome::RevertToOrigin => {
+                revert_to_origin = true;
+                relevance = 100;
             }
-        } else {
-            let (found_typo, hybrid_proposal) = ai_assist::corrector::suggest_windows_composition(
-                context,
-                hiragana_text,
-                &first_surface,
-                composing_raw,
-                config,
-            );
-            if let Some(suggestion) = found_typo {
-                let can_auto =
-                    ai_assist::corrector::can_auto_apply_composition_suggestion_with_strength(
-                        hiragana_text,
-                        &first_surface,
-                        &suggestion,
-                        strength,
-                    );
-                push_typo_suggestion(suggestion, can_auto, hybrid_proposal);
+            ai_assist::corrector::CorrectionOutcome::Suggestion {
+                suggestion,
+                auto_apply: can_auto,
+                channel_backed,
+            } => {
+                push_typo_suggestion(suggestion, can_auto, channel_backed);
             }
         }
     }
@@ -5036,8 +5016,8 @@ mod path_tests {
 
     #[tokio::test]
     async fn stateless_feedback_and_unsupported_reconversion_preserve_composition_owner() {
-        use pipe_server::{PipeClient, TonicNamedPipeServer};
         use futures_core::Stream;
+        use pipe_server::{PipeClient, TonicNamedPipeServer};
         use shared::proto::{
             azookey_service_server::AzookeyService, ClearTextRequest, SetContextRequest,
             StartReconversionRequest,
@@ -5529,10 +5509,7 @@ mod english_learning_rpc_tests {
             .unwrap()
             .into_inner();
         assert!(first.saved);
-        assert_eq!(
-            ai_assist::english_learning::learned_english_count(),
-            0
-        );
+        assert_eq!(ai_assist::english_learning::learned_english_count(), 0);
 
         // Second direct commit promotes it.
         let second = service
@@ -5550,10 +5527,7 @@ mod english_learning_rpc_tests {
             .unwrap()
             .into_inner();
         assert!(second.saved);
-        assert_eq!(
-            ai_assist::english_learning::learned_english_count(),
-            1
-        );
+        assert_eq!(ai_assist::english_learning::learned_english_count(), 1);
 
         // Snapshot sync returns updated state, and subsequent sync with matching session/revision is unchanged.
         let snapshot_res = service
@@ -5617,10 +5591,7 @@ mod english_learning_rpc_tests {
             .unwrap()
             .into_inner();
         assert!(forget_res.forgot);
-        assert_eq!(
-            ai_assist::english_learning::learned_english_count(),
-            0
-        );
+        assert_eq!(ai_assist::english_learning::learned_english_count(), 0);
 
         // Disabled blocks read and forget.
         super::SERVER_LEARNING_MODE.store(0, Ordering::Relaxed);
