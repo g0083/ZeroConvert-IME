@@ -1160,6 +1160,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         clearPostCompositionDisplay()
         val ic = currentInputConnection ?: return false
         val immediate = corrections.isApplied && !corrections.isRefined
+        val wasAutomatic = corrections.adoption == AiAssistAdoption.Automatic
         val revertedTarget = corrections.previewRevertedTarget(composingText) ?: run {
             syncCorrectionRevertState()
             return false
@@ -1170,6 +1171,16 @@ class ZeroConvertInputMethodService : InputMethodService(),
         if (corrections.revert(composingText) == null) {
             syncCorrectionRevertState()
             return false
+        }
+        if (wasAutomatic && !isSensitiveInput() && LearningPolicy.canWrite) {
+            val undoneReading = corrections.rejectedReading.orEmpty()
+            val undoneSurface = corrections.rejectedSurface.orEmpty()
+            if (undoneReading.isNotEmpty() && undoneSurface.isNotEmpty()) {
+                val generation = clipboardPrivacyGeneration
+                val revision = KanaKanjiConverter.learningHistoryRevision
+                val canRecord = { mayWriteLearning(generation) && revision == KanaKanjiConverter.learningHistoryRevision }
+                com.zeroconvert.ime.assist.TypoLearning.recordUndo(undoneReading, undoneSurface, canRecord)
+            }
         }
         syncComposingDisplayState()
         if (immediate) {

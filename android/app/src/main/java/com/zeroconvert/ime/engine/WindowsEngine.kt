@@ -908,6 +908,14 @@ object WindowsEngine {
         })
     }
 
+    fun recordTypoUndo(reading: String, surface: String, canRecord: () -> Boolean) {
+        if (!canRecord() || !LearningPolicy.canWrite) return
+        backgroundTasks.trySend(BackgroundTask(KanaKanjiConverter.learningHistoryRevision) {
+            if (!canRecord()) return@BackgroundTask
+            assistRequest(JSONObject().put("op", "recordTypoUndo").put("input", reading).put("baseline", surface))
+        })
+    }
+
     /** Deletes one learned typo correction from the shared store. */
     fun forgetCorrection(reading: String, surface: String) {
         backgroundTasks.trySend(BackgroundTask(KanaKanjiConverter.learningHistoryRevision, requiresWrite = false) {

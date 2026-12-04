@@ -276,6 +276,8 @@ message CommitLearningCandidateRequest {
   // ordinary conversion. Avoids a global "last generated candidate" race.
   string typo_reading = 5;
   bool explicit_selection = 6;
+  // True when the user explicitly undid an automatic typo correction.
+  bool rejected = 7;
 }
 
 message CommitLearningCandidateResponse {

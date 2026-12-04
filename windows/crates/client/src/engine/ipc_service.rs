@@ -876,6 +876,7 @@ impl IPCService {
                     surface,
                     typo_reading: reading,
                     explicit_selection: true,
+                    rejected: false,
                 };
                 let _ = tokio::time::timeout(
                     Duration::from_secs(1),
@@ -883,6 +884,29 @@ impl IPCService {
                 )
                 .await;
             }
+        });
+    }
+
+    pub(crate) fn record_typo_undo_background(&self, reading: String, surface: String) {
+        if reading.is_empty() || surface.is_empty() {
+            return;
+        }
+        let mut client = self.azookey_client.clone();
+        self.runtime.spawn(async move {
+            let request = shared::proto::CommitLearningCandidateRequest {
+                candidate_id: shared::ai_candidate::TYPO_CORRECTION,
+                commit_kind: 1,
+                request_id: 0,
+                surface,
+                typo_reading: reading,
+                explicit_selection: false,
+                rejected: true,
+            };
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1),
+                client.commit_learning_candidate(request),
+            )
+            .await;
         });
     }
 
@@ -1777,6 +1801,7 @@ impl IPCService {
             surface: String::new(),
             typo_reading: String::new(),
             explicit_selection: false,
+            rejected: false,
         });
         request.set_timeout(LEARNING_RPC_DEADLINE);
         let response = Self::block_on_server_rpc(

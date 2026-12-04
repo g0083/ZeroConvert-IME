@@ -1127,11 +1127,37 @@ impl TextServiceFactory {
         if !correction.revert() {
             return Ok(());
         }
+        let undone_auto_pair = (!applied.explicit).then(|| {
+            (
+                correction.rejected_reading.clone().unwrap_or_default(),
+                correction.rejected_surface.clone().unwrap_or_default(),
+            )
+        });
         let mut ipc = IMEState::ipc_service()?.context("No IPC service")?;
+        let record_undo_if_allowed = |ipc: &crate::engine::ipc_service::IPCService| {
+            if let Some((reading, surface)) = undone_auto_pair.as_ref() {
+                if !reading.is_empty()
+                    && !surface.is_empty()
+                    && !ipc.is_private_input()
+                    && !IMEState::keyboard_disabled().unwrap_or(true)
+                    && !self.current_context_has_sensitive_input_scope()
+                {
+                    if let Ok(config) = self.input_config_snapshot() {
+                        if config.app_config().learning.mode.capability().record {
+                            ipc.record_typo_undo_background(reading.clone(), surface.clone());
+                        }
+                    }
+                }
+            }
+        };
         if applied.refined || trailing_raw.as_deref().is_some_and(|t| !t.is_empty()) {
             let trailing = trailing_raw.as_deref().unwrap_or("");
-            return self
+            let res = self
                 .apply_reverted_prefix_to_composition(&mut ipc, &applied, correction, trailing);
+            if res.is_ok() {
+                record_undo_if_allowed(&ipc);
+            }
+            return res;
         }
         let mut candidates = match ipc.replace_from_snapshot(&applied.ledger) {
             Ok(candidates) => candidates,
@@ -1146,6 +1172,7 @@ impl TextServiceFactory {
             .latest_composition_sync()
             .cursor
             .or(applied.original.cursor_position);
+        record_undo_if_allowed(&ipc);
         let mut restored = applied.original.clone();
         restored.typo.correction = correction;
         restored.state = CompositionState::Composing;

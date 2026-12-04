@@ -3847,9 +3847,15 @@ impl AzookeyService for MyAzookeyService {
                 && feedback.surface.chars().count() <= 384
             {
                 tokio::task::spawn_blocking(move || {
-                    !PRIVATE_INPUT.load(Ordering::Relaxed)
-                        && server_learning_capability().record
-                        && ai_assist::record_learned_typo(&feedback.typo_reading, &feedback.surface)
+                    if PRIVATE_INPUT.load(Ordering::Relaxed) || !server_learning_capability().record
+                    {
+                        return false;
+                    }
+                    if feedback.rejected {
+                        ai_assist::record_typo_undo(&feedback.typo_reading, &feedback.surface) > 0
+                    } else {
+                        ai_assist::record_learned_typo(&feedback.typo_reading, &feedback.surface)
+                    }
                 })
                 .await
                 .map_err(|_| Status::internal("typo feedback failed"))?;

@@ -795,6 +795,9 @@ pub fn can_auto_apply_channel_repair_with_strength(
     if !strength.is_enabled() {
         return false;
     }
+    if super::learning::is_auto_apply_suppressed(input, reading) {
+        return false;
+    }
     if super::reading_check::user_dictionary_contains_reading(input) || known_reading(input) {
         return false;
     }
@@ -844,6 +847,9 @@ fn can_auto_apply_inner(
     strength: AutoTypoCorrectionStrength,
 ) -> bool {
     if !strength.is_enabled() {
+        return false;
+    }
+    if super::learning::is_auto_apply_suppressed(input, surface) {
         return false;
     }
     can_auto_apply(input, surface)
