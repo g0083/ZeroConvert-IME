@@ -43,6 +43,9 @@
 
 ## 変更の原則
 
+- **共有エンジン優先（Shared-Engine-First）**: 入力バッファ（`composing_buffer`）・ローマ字展開・境界規則・変換/自動確定ポリシー・タイポ補正・先読み・学習ポリシー・英字補完・セッション制御などのプラットフォーム非依存ロジックは、Windows/Android で二重実装せず共有層（`windows/crates/shared/src/`、`windows/crates/ai-assist/`、`windows/server-swift/Sources/azookey-server/`、`engine/rust/`）へ単一ソースで実装する。
+- **ホスト層の責務限定**: Windows（`windows/crates/client/`）および Android（`android/`）のホスト実装は、TSF / `InputConnection`・UI 描画・タッチ/フリック検知・スレッド/IPC/JNI トランスポート・OS 固有設定など薄いアダプタに留める。やむを得ずホスト側へロジックを置く場合は、共有化できない理由を設計メモまたはコメントに明記する。
+- **ホットパスの性能維持**: 共有層を毎打鍵経路から呼ぶ場合、Android は JSON 非経由のプリミティブハンドル JNI（`NativeComposingBuffer` 方式）、Windows は増分キャッシュを維持する差分 fast-path を採用し、共通化によるレイテンシ劣化を起こさない。
 - Rustは既存の `rustfmt`、各言語は周辺の命名・構造に合わせる。入力・TSFコールバック・候補更新経路に、待機・同期I/O・無制限の処理を増やさない。
 - 入力順序、読み、未確定ローマ字、文字数、候補ID、文脈を別々に扱う。タイポ補正と先読みの優先順、通常候補の非破壊性を保つ。
 - 設定変更はRust定義、TypeScript定義・既定値、設定画面、Swift受け渡し、配布初期設定の整合を確認する。
