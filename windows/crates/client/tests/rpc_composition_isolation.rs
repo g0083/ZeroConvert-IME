@@ -188,3 +188,90 @@ async fn two_rpc_connections_cannot_read_modify_or_learn_each_others_composition
     assert_eq!(recovered.composing_text.unwrap().hiragana, "かいふく");
     first.clear_text(ClearTextRequest::default()).await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires an idle installed ZeroConvert-IME server"]
+async fn live_server_snapshot_reconstructs_terminal_n_separator_and_fast_path() {
+    use shared::proto::{
+        composition_element::Piece, ClearTextRequest, CompositionElement, CompositionSnapshot,
+        InputStyle,
+    };
+    let mut client = connect().await;
+    client
+        .clear_text(ClearTextRequest::default())
+        .await
+        .unwrap();
+
+    // 1. Rebuild from unified snapshot with explicit CompositionSeparator: `an` + Sep + `A` + `wosaiyousuru`
+    let snap_resp = client
+        .replace_composition(ReplaceCompositionRequest {
+            snapshot: Some(CompositionSnapshot {
+                elements: vec![
+                    CompositionElement {
+                        piece: Some(Piece::Text("an".into())),
+                        input_style: InputStyle::Roman2kana as i32,
+                    },
+                    CompositionElement {
+                        piece: Some(Piece::Separator(true)),
+                        input_style: InputStyle::Roman2kana as i32,
+                    },
+                    CompositionElement {
+                        piece: Some(Piece::Text("A".into())),
+                        input_style: InputStyle::Direct as i32,
+                    },
+                    CompositionElement {
+                        piece: Some(Piece::Text("wosaiyousuru".into())),
+                        input_style: InputStyle::Roman2kana as i32,
+                    },
+                ],
+                cursor: None,
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        snap_resp.composing_text.unwrap().hiragana,
+        "あんAをさいようする"
+    );
+
+    // 2. Incremental fast-path: append 1 ROMAN2KANA char (`a`) -> `あんAをさいようするあ`
+    let fast_resp = client
+        .replace_composition(ReplaceCompositionRequest {
+            snapshot: Some(CompositionSnapshot {
+                elements: vec![
+                    CompositionElement {
+                        piece: Some(Piece::Text("an".into())),
+                        input_style: InputStyle::Roman2kana as i32,
+                    },
+                    CompositionElement {
+                        piece: Some(Piece::Separator(true)),
+                        input_style: InputStyle::Roman2kana as i32,
+                    },
+                    CompositionElement {
+                        piece: Some(Piece::Text("A".into())),
+                        input_style: InputStyle::Direct as i32,
+                    },
+                    CompositionElement {
+                        piece: Some(Piece::Text("wosaiyousurua".into())),
+                        input_style: InputStyle::Roman2kana as i32,
+                    },
+                ],
+                cursor: None,
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        fast_resp.composing_text.unwrap().hiragana,
+        "あんAをさいようするあ"
+    );
+
+    client
+        .clear_text(ClearTextRequest::default())
+        .await
+        .unwrap();
+}
