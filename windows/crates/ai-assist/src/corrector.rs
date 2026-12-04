@@ -79,6 +79,37 @@ fn has_floating_ascii(input: &str) -> bool {
     })
 }
 
+/// True when `cand` appends one or more untyped trailing characters after the
+/// end of `orig` (either as a pure suffix extension like `いちま` -> `いちまい`,
+/// or alongside an earlier edit like `あんAをさいよ` -> `あなをさいよう`).
+/// Auto-applying such completions mid-typing causes duplicate characters when
+/// the user types the intended next key.
+fn appends_at_tail(orig: &str, cand: &str) -> bool {
+    if orig.is_empty() || cand.is_empty() {
+        return false;
+    }
+    if cand.len() > orig.len() && cand.starts_with(orig) {
+        return true;
+    }
+    let orig_chars: Vec<char> = orig.chars().collect();
+    let cand_chars: Vec<char> = cand.chars().collect();
+    let Some(&orig_last) = orig_chars.last() else {
+        return false;
+    };
+    let full_dist = super::damerau_levenshtein_distance(orig, cand);
+    let max_trim = cand_chars.len().saturating_sub(1).min(3);
+    for k in 1..=max_trim {
+        let trimmed_chars = &cand_chars[..cand_chars.len() - k];
+        if trimmed_chars.last() == Some(&orig_last) {
+            let trimmed: String = trimmed_chars.iter().collect();
+            if super::damerau_levenshtein_distance(orig, &trimmed) < full_dist {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoRefinementContext<'a> {
     pub origin_reading: &'a str,
@@ -813,6 +844,11 @@ pub fn can_auto_apply_channel_repair_with_strength(
     {
         return false;
     }
+    // Never auto-apply repairs that append untyped characters at the tail:
+    // the user may still be typing those characters, which causes duplicates.
+    if appends_at_tail(&orig_hira, &cand_hira) {
+        return false;
+    }
     let has_floating_ascii = has_floating_ascii(input);
     // Removing the unmatched key can give several repairs a large gain over
     // the same malformed input. A large gain does not resolve that ambiguity.
@@ -827,15 +863,15 @@ pub fn can_auto_apply_channel_repair_with_strength(
         AutoTypoCorrectionStrength::Aggressive => (550, 800, None),
     };
     let gain_tenths = confidence.gain_tenths;
-    let passes_base = if has_floating_ascii {
-        gain_tenths >= 550
-    } else if !touches_tail {
-        gain_tenths >= non_tail_min
-    } else {
+    let passes_base = if touches_tail {
         gain_tenths >= tail_min
+    } else if has_floating_ascii {
+        gain_tenths >= 550
+    } else {
+        gain_tenths >= non_tail_min
     };
     let passes_disambiguation = !confidence.has_alt_reading
-        || has_floating_ascii
+        || (has_floating_ascii && !touches_tail)
         || alt_min.is_none_or(|min| gain_tenths >= min);
     passes_base && passes_disambiguation
 }
@@ -1314,26 +1350,68 @@ mod tests {
             conf(950, true)
         ));
 
-        // Tail-editing kana: >= 90.0 without alt_reading; >= 95.0 with alt_reading.
+        // Tail-substituting kana: >= 90.0 without alt_reading; >= 95.0 with alt_reading.
         assert!(!can_auto_apply_channel_repair(
-            "ふるいしゃしんをいちま",
-            "ふるいしゃしんをいちまい",
+            "おねがいしまし",
+            "おねがいします",
             conf(899, false)
         ));
         assert!(can_auto_apply_channel_repair(
-            "ふるいしゃしんをいちま",
-            "ふるいしゃしんをいちまい",
+            "おねがいしまし",
+            "おねがいします",
             conf(900, false)
         ));
         assert!(!can_auto_apply_channel_repair(
-            "ふるいしゃしんをいちま",
-            "ふるいしゃしんをいちまい",
+            "おねがいしまし",
+            "おねがいします",
             conf(949, true)
         ));
         assert!(can_auto_apply_channel_repair(
-            "ふるいしゃしんをいちま",
-            "ふるいしゃしんをいちまい",
+            "おねがいしまし",
+            "おねがいします",
             conf(950, true)
+        ));
+
+        // Tail-appending completions must never auto-apply (even with high gain or floating ASCII),
+        // because the user may still be typing the trailing characters.
+        for (orig, cand) in [
+            ("ふるいしゃしんをいちま", "ふるいしゃしんをいちまい"),
+            ("あんAをさいよ", "あなをさいよう"),
+            ("ありがとうごさいま", "ありがとうございます"),
+            ("ごかくにんくださ", "ごかくにんください"),
+        ] {
+            for strength in [
+                AutoTypoCorrectionStrength::Conservative,
+                AutoTypoCorrectionStrength::Standard,
+                AutoTypoCorrectionStrength::Aggressive,
+            ] {
+                assert!(
+                    !can_auto_apply_channel_repair_with_strength(
+                        orig,
+                        cand,
+                        conf(1500, false),
+                        strength,
+                    ),
+                    "tail append must not auto-apply: {orig} -> {cand} ({strength:?})"
+                );
+            }
+        }
+
+        // Floating ASCII must not bypass the tail threshold when the final kana is substituted.
+        assert!(!can_auto_apply_channel_repair(
+            "おkせろ",
+            "おかえり",
+            conf(550, false)
+        ));
+        assert!(!can_auto_apply_channel_repair(
+            "おkせろ",
+            "おかえり",
+            conf(899, false)
+        ));
+        assert!(can_auto_apply_channel_repair(
+            "おkせろ",
+            "おかえり",
+            conf(900, false)
         ));
 
         // Floating ASCII: automatic application requires an uncontested repair.
@@ -1404,7 +1482,7 @@ mod tests {
             clear_lead: false,
         };
         let non_tail = ("おせわになております", "おせわになっております");
-        let tail = ("ふるいしゃしんをいちま", "ふるいしゃしんをいちまい");
+        let tail = ("おねがいしまし", "おねがいします");
 
         // Off blocks both channel repairs and dictionary/floating-consonant auto-apply.
         assert!(!can_auto_apply_channel_repair_with_strength(
