@@ -51,8 +51,8 @@ object ModelManager {
         BuiltInModelSpec(
             fileName = ConversionModelSelection.IQ4,
             displayName = "ZeroCon Model Nano v4.5 IQ4_emb8 (15.6 MiB)",
-            expectedSize = 16338080L,
-            sha256 = "b52ea227106340c6b6d2ec432462de09958e926a903c3235c1ed218b5f987271",
+            expectedSize = 16338048L,
+            sha256 = "7781c1b4ad6333158cbc156ba9aaf45be175d9a77b011750822b092bbd3e8480",
             downloadUrl = RELEASE_DOWNLOAD_BASE + ConversionModelSelection.IQ4,
             mandatory = true
         ),
@@ -60,21 +60,21 @@ object ModelManager {
             fileName = ConversionModelSelection.Q8,
             displayName = "ZeroCon Model Nano v4.5 Q8 (24.6 MiB)",
             expectedSize = 25774944L,
-            sha256 = "78317b7b75a7e992adaf49906f6341e641693bdea51a4545075b41a5cfcde53c",
+            sha256 = "79639fdf663306ecc6782ea10ef97305004fa5bc6211a7ddea365ca7714b11e7",
             downloadUrl = RELEASE_DOWNLOAD_BASE + ConversionModelSelection.Q8
         ),
         BuiltInModelSpec(
             fileName = ConversionModelSelection.STANDARD_IQ4,
             displayName = "ZeroCon Model Standard v4.5 IQ4_emb8 (53.9 MiB)",
-            expectedSize = 56503104L,
-            sha256 = "9b7157115ca78007026ff305df9b1ede528c76fa32de364282b3398568453e18",
+            expectedSize = 56503040L,
+            sha256 = "05fdda1021bcddfd3d1c66652bd98160829f9155416027e1d2af38a363c6c507",
             downloadUrl = RELEASE_DOWNLOAD_BASE + ConversionModelSelection.STANDARD_IQ4
         ),
         BuiltInModelSpec(
             fileName = ConversionModelSelection.STANDARD_Q8,
             displayName = "ZeroCon Model Standard v4.5 Q8 (94.4 MiB)",
             expectedSize = 98970080L,
-            sha256 = "738d1843124008fce2d9fcc0a10abc9f40f1e44c6115a9129f6e84376e25ba76",
+            sha256 = "cd8877ba940f091899ddad359ef731978cf4c3521cfef2acf16981e9e5f60a10",
             downloadUrl = RELEASE_DOWNLOAD_BASE + ConversionModelSelection.STANDARD_Q8
         )
     )

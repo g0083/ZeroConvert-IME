@@ -19,16 +19,16 @@ pub const TRANSLATION_0_8B_URL: &str = "https://huggingface.co/pfnet/plamo-3-tra
 pub const TRANSLATION_2B_URL: &str = "https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF/resolve/4f672106b847200bfdc0f6af6c321cd94eba1aed/plamo-3-translate-2b-Q4_K_M.gguf";
 
 pub const NANO_IQ4_SHA256: &str =
-    "b52ea227106340c6b6d2ec432462de09958e926a903c3235c1ed218b5f987271";
-pub const NANO_Q8_SHA256: &str = "78317b7b75a7e992adaf49906f6341e641693bdea51a4545075b41a5cfcde53c";
+    "7781c1b4ad6333158cbc156ba9aaf45be175d9a77b011750822b092bbd3e8480";
+pub const NANO_Q8_SHA256: &str = "79639fdf663306ecc6782ea10ef97305004fa5bc6211a7ddea365ca7714b11e7";
 pub const STANDARD_IQ4_SHA256: &str =
-    "9b7157115ca78007026ff305df9b1ede528c76fa32de364282b3398568453e18";
+    "05fdda1021bcddfd3d1c66652bd98160829f9155416027e1d2af38a363c6c507";
 pub const STANDARD_Q8_SHA256: &str =
-    "738d1843124008fce2d9fcc0a10abc9f40f1e44c6115a9129f6e84376e25ba76";
+    "cd8877ba940f091899ddad359ef731978cf4c3521cfef2acf16981e9e5f60a10";
 
-pub const NANO_IQ4_BYTES: u64 = 16_338_080;
+pub const NANO_IQ4_BYTES: u64 = 16_338_048;
 pub const NANO_Q8_BYTES: u64 = 25_774_944;
-pub const STANDARD_IQ4_BYTES: u64 = 56_503_104;
+pub const STANDARD_IQ4_BYTES: u64 = 56_503_040;
 pub const STANDARD_Q8_BYTES: u64 = 98_970_080;
 
 /// 変換モデルは配布物に同梱せず、GitHubリリースの固定アセットから取得する。

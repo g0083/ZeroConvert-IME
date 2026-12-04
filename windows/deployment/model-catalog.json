@@ -8,15 +8,15 @@
       "name": "ZeroCon Model Nano v4.5 IQ4_emb8",
       "filename": "zerocon-nano-v4.5-iq4nl-emb8.gguf",
       "legacyFilename": "zerocon-nano-v4.5-final-iq4nl-emb8.gguf",
-      "sha256": "b52ea227106340c6b6d2ec432462de09958e926a903c3235c1ed218b5f987271",
-      "bytes": 16338080
+      "sha256": "7781c1b4ad6333158cbc156ba9aaf45be175d9a77b011750822b092bbd3e8480",
+      "bytes": 16338048
     },
     {
       "id": "nano_v4_5_q8",
       "name": "ZeroCon Model Nano v4.5 Q8",
       "filename": "zerocon-nano-v4.5-q8_0.gguf",
       "legacyFilename": "zerocon-nano-v4.5-final-q8_0.gguf",
-      "sha256": "78317b7b75a7e992adaf49906f6341e641693bdea51a4545075b41a5cfcde53c",
+      "sha256": "79639fdf663306ecc6782ea10ef97305004fa5bc6211a7ddea365ca7714b11e7",
       "bytes": 25774944
     },
     {
@@ -24,8 +24,8 @@
       "name": "ZeroCon Model Standard v4.5 IQ4_emb8",
       "filename": "zerocon-standard-v4.5-iq4nl-emb8.gguf",
       "legacyFilename": "zerocon-standard-v4.5-final-bal-iq4nl-emb8.gguf",
-      "sha256": "9b7157115ca78007026ff305df9b1ede528c76fa32de364282b3398568453e18",
-      "bytes": 56503104,
+      "sha256": "05fdda1021bcddfd3d1c66652bd98160829f9155416027e1d2af38a363c6c507",
+      "bytes": 56503040,
       "mandatory": true
     },
     {
@@ -33,7 +33,7 @@
       "name": "ZeroCon Model Standard v4.5 Q8",
       "filename": "zerocon-standard-v4.5-q8_0.gguf",
       "legacyFilename": "zerocon-standard-v4.5-final-q8_0.gguf",
-      "sha256": "738d1843124008fce2d9fcc0a10abc9f40f1e44c6115a9129f6e84376e25ba76",
+      "sha256": "cd8877ba940f091899ddad359ef731978cf4c3521cfef2acf16981e9e5f60a10",
       "bytes": 98970080
     }
   ]
