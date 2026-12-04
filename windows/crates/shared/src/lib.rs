@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 pub mod assist_policy;
+pub mod composing_buffer;
 pub mod conversion_policy;
 pub mod cpu_tuning;
 pub mod english_dictionary;
