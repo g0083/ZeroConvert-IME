@@ -1,6 +1,8 @@
 package com.zeroconvert.ime.azookey.input
 
 import kotlin.math.max
+import com.zeroconvert.ime.ComposingEditorState
+import com.zeroconvert.ime.engine.NativeComposingBuffer
 import kotlin.math.min
 
 /**
@@ -43,6 +45,38 @@ class ComposingText(
     val isAtStartIndex: Boolean get() = convertTargetCursorPosition == 0
 
     val convertTargetBeforeCursor: String get() = convertTarget.take(convertTargetCursorPosition)
+
+    private var nativeBuffer: NativeComposingBuffer? = NativeComposingBuffer.createOrNull()
+
+    private fun styleToNative(style: InputStyle): Int = when (style) {
+        InputStyle.ROMAN2KANA -> NativeComposingBuffer.STYLE_ROMAN2KANA
+        InputStyle.DIRECT -> NativeComposingBuffer.STYLE_DIRECT
+        InputStyle.FROZEN -> NativeComposingBuffer.STYLE_FROZEN
+    }
+
+    private fun resyncNativeFromElements() {
+        val nb = nativeBuffer ?: return
+        nb.clear()
+        for (elem in input) {
+            when (val p = elem.piece) {
+                is InputPiece.CharPiece -> nb.insertChar(p.char.code, styleToNative(elem.inputStyle))
+                is InputPiece.CompositionSeparator -> Unit
+            }
+        }
+        nb.setCursorUtf16(convertTargetCursorPosition)
+    }
+
+    fun replaceElements(newElements: List<InputElement>, newCursorUtf16: Int) {
+        input.clear()
+        input.addAll(newElements.map { it.copy() })
+        convertTarget = getConvertTarget(input)
+        convertTargetCursorPosition = ComposingEditorState.snapBoundary(
+            convertTarget,
+            newCursorUtf16.coerceIn(0, convertTarget.length),
+            preferForward = false,
+        )
+        resyncNativeFromElements()
+    }
 
     companion object {
         private fun commonPrefixLength(a: CharSequence, b: CharSequence): Int {
@@ -205,8 +239,30 @@ class ComposingText(
     }
 
     fun insertAtCursorPosition(string: String, inputStyle: InputStyle) {
-        val elements = string.map { InputElement(it, inputStyle) }
+        if (string.isEmpty()) return
+        val elements = ArrayList<InputElement>(string.length + 1)
+        if (inputStyle == InputStyle.DIRECT &&
+            isAtEndIndex &&
+            convertTarget.endsWith("n") &&
+            input.lastOrNull()?.let {
+                it.piece is InputPiece.CharPiece && it.inputStyle == InputStyle.ROMAN2KANA
+            } == true
+        ) {
+            elements.add(InputElement(InputPiece.CompositionSeparator, InputStyle.ROMAN2KANA))
+        }
+        for (ch in string) {
+            elements.add(InputElement(ch, inputStyle))
+        }
+        val nb = nativeBuffer
+        if (nb != null && isAtEndIndex) {
+            // Fast primitive JNI path for end-of-composition keystrokes (zero JSON, zero Kotlin trie work).
+            input.addAll(elements)
+            convertTarget = nb.insertStr(string, styleToNative(inputStyle))
+            convertTargetCursorPosition = nb.cursorUtf16()
+            return
+        }
         insertAtCursorPosition(elements)
+        resyncNativeFromElements()
     }
 
     fun insertAtCursorPosition(elements: List<InputElement>) {
@@ -273,6 +329,7 @@ class ComposingText(
 
         convertTargetCursorPosition -= actualCount
         convertTarget = getConvertTarget(input)
+        resyncNativeFromElements()
     }
 
     fun deleteForwardFromCursorPosition(count: Int) {
@@ -291,6 +348,7 @@ class ComposingText(
         )
         val moved = target - convertTargetCursorPosition
         convertTargetCursorPosition = target
+        nativeBuffer?.setCursorUtf16(target)
         return moved
     }
 
@@ -311,6 +369,7 @@ class ComposingText(
         if (convertTargetCursorPosition == 0 && convertTarget.isNotEmpty()) {
             convertTargetCursorPosition = convertTarget.length
         }
+        resyncNativeFromElements()
     }
 
     fun prefixToCursorPosition(): ComposingText {
@@ -345,6 +404,7 @@ class ComposingText(
         input.clear()
         convertTarget = ""
         convertTargetCursorPosition = 0
+        nativeBuffer?.clear()
     }
 
     /** Restore raw input as well as its surface; undo must not turn romaji into frozen kana. */
@@ -354,13 +414,26 @@ class ComposingText(
         input.addAll(snapshot.input.map { it.copy() })
         convertTarget = snapshot.convertTarget
         convertTargetCursorPosition = snapshot.convertTargetCursorPosition
+        val dst = nativeBuffer
+        val src = snapshot.nativeBuffer
+        if (dst != null && src != null) {
+            dst.restoreFrom(src)
+        } else {
+            resyncNativeFromElements()
+        }
     }
 
     fun clone(): ComposingText {
-        return ComposingText(
+        val copy = ComposingText(
             convertTargetCursorPosition = convertTargetCursorPosition,
             input = input.map { it.copy() }.toMutableList(),
             convertTarget = convertTarget
         )
+        val src = nativeBuffer
+        if (src != null) {
+            copy.nativeBuffer?.close()
+            copy.nativeBuffer = src.cloneBuffer()
+        }
+        return copy
     }
 }
