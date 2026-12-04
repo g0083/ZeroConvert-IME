@@ -326,8 +326,8 @@ pub mod test_support {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
     pub(crate) use super::test_support::{model_fixture, MODEL_TEST_LOCK};
+    use super::*;
     #[test]
     #[ignore = "requires an explicitly selected isolated prediction model endpoint"]
     fn live_prediction_evaluation() {
