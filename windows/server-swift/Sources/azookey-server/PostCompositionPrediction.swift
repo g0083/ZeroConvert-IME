@@ -186,11 +186,33 @@ struct PublishedPostCompositionPrediction {
     let text: String
     let reading: String
     let leftSideCandidate: Candidate
+    let learningBaseCandidate: Candidate
     let joinedCandidate: Candidate
     let enginePrediction: PostCompositionPredictionCandidate?
     let isTerminal: Bool
     let isEmoji: Bool
     let shouldLearn: Bool
+}
+
+func resolvePostCompositionJoinBase(
+    for pred: PostCompositionPredictionCandidate,
+    leftSideCandidate: Candidate,
+    effectiveLeftCandidate: Candidate
+) -> Candidate? {
+    switch pred.type {
+    case .additional:
+        return leftSideCandidate
+    case .replacement(let targetData, _):
+        let targetCount = targetData.count
+        if targetCount <= leftSideCandidate.data.count,
+           leftSideCandidate.data.suffix(targetCount).map(\.word) == targetData.map(\.word) {
+            return leftSideCandidate
+        }
+        if targetCount <= effectiveLeftCandidate.data.count {
+            return effectiveLeftCandidate
+        }
+        return nil
+    }
 }
 
 // Serialized by the single-threaded FFI executor in Rust, EmbeddedConversionActor on Android, and @MainActor in tests.
@@ -1093,16 +1115,22 @@ func generatePostCompositionPredictions(
     func appendEnginePrediction(_ pred: PostCompositionPredictionCandidate) {
         guard results.count < maxPostCompositionTextPredictions,
               isUsablePostCompositionPredictionText(pred.text),
+              let joinBase = resolvePostCompositionJoinBase(
+                  for: pred,
+                  leftSideCandidate: leftSideCandidate,
+                  effectiveLeftCandidate: effectiveLeftCandidate
+              ),
               seenTexts.insert(pred.text).inserted else {
             return
         }
-        let joined = pred.join(to: leftSideCandidate)
+        let joined = pred.join(to: joinBase)
         let id = allocatePostCompositionPredictionId()
         let item = PublishedPostCompositionPrediction(
             id: id,
             text: pred.text,
             reading: katakanaToHiragana(learningCandidateRuby(joined)),
             leftSideCandidate: leftSideCandidate,
+            learningBaseCandidate: joinBase,
             joinedCandidate: joined,
             enginePrediction: pred,
             isTerminal: pred.isTerminal || isPostCompositionTerminal(pred.text),
@@ -1247,6 +1275,7 @@ func generatePostCompositionPredictions(
                 text: emoji.text,
                 reading: katakanaToHiragana(learningCandidateRuby(joined)),
                 leftSideCandidate: leftSideCandidate,
+                learningBaseCandidate: leftSideCandidate,
                 joinedCandidate: joined,
                 enginePrediction: enginePred,
                 isTerminal: true,
@@ -1284,10 +1313,10 @@ private func updateLastCommittedContinuationAfterPostComposition(
     if let existing = lastCommittedContinuation,
        !contextBeforeSelection.isEmpty,
        contextBeforeSelection.hasSuffix(existing.surface),
-       existing.surface.hasSuffix(item.leftSideCandidate.text),
-       existing.surface.count > item.leftSideCandidate.text.count {
-        let prefixSurface = String(existing.surface.dropLast(item.leftSideCandidate.text.count))
-        let leftHiragana = katakanaToHiragana(learningCandidateRuby(item.leftSideCandidate))
+       existing.surface.hasSuffix(item.learningBaseCandidate.text),
+       existing.surface.count > item.learningBaseCandidate.text.count {
+        let prefixSurface = String(existing.surface.dropLast(item.learningBaseCandidate.text.count))
+        let leftHiragana = katakanaToHiragana(learningCandidateRuby(item.learningBaseCandidate))
         if !leftHiragana.isEmpty,
            existing.reading.hasSuffix(leftHiragana) {
             let prefixReading = String(existing.reading.dropLast(leftHiragana.count))
@@ -1401,7 +1430,7 @@ public func select_post_composition_prediction(
     if !privateInputActive && allowLearning && item.shouldLearn && currentLearningType == .inputAndOutput {
         ensureConverterLearningConfigSynced()
         if let enginePred = item.enginePrediction {
-            converter.updateLearningData(item.leftSideCandidate, with: enginePred)
+            converter.updateLearningData(item.learningBaseCandidate, with: enginePred)
             converterLearningDirty = true
             normalNBestSupplementConverter.setCompletedData(item.joinedCandidate)
             _ = flush_learning_memory()

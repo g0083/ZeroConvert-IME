@@ -89,8 +89,49 @@ object WindowsEngine {
                                 val nativeMs: Double, val decodeMs: Double, val decodeCount: Long,
                                 val stagesMs: Map<String, Long>)
     @Volatile var diagnosticsEnabled = false
+    @Volatile var diagnosticLoggingEnabled = false
+        private set
     @Volatile var lastTiming: ConversionTiming? = null
         private set
+
+    fun diagnosticLogDirectory(context: Context): File =
+        File(context.applicationContext.filesDir, "windows-engine/Azookey/logs")
+
+    fun diagnosticLogSizeBytes(context: Context): Long {
+        val dir = diagnosticLogDirectory(context)
+        val names = arrayOf("engine.log", "engine.log.1", "crash-trace.json")
+        return names.sumOf { name ->
+            val f = File(dir, name)
+            if (f.isFile) f.length() else 0L
+        }
+    }
+
+    fun clearDiagnosticLogs(context: Context): Boolean {
+        val dir = diagnosticLogDirectory(context)
+        val names = arrayOf("engine.log", "engine.log.1", "crash-trace.json")
+        var deletedAny = false
+        for (name in names) {
+            val f = File(dir, name)
+            if (f.exists() && f.delete()) deletedAny = true
+        }
+        return deletedAny
+    }
+
+    fun setDiagnosticLoggingEnabled(context: Context, enabled: Boolean) {
+        diagnosticLoggingEnabled = enabled
+        val logDir = diagnosticLogDirectory(context).absolutePath
+        if (!ready) return
+        kotlinx.coroutines.CoroutineScope(dispatcher).launch {
+            runCatching {
+                checkedSwift(
+                    JSONObject()
+                        .put("op", "setDiagnosticLogging")
+                        .put("enabled", enabled)
+                        .put("logDir", logDir)
+                )
+            }
+        }
+    }
 
     // Public method is called synchronously by JNI on the assistance worker.
     class CompletionHost(private val inference: AssistInference) {
@@ -135,6 +176,15 @@ object WindowsEngine {
         migrateEnglishLearning(File(engineRoot, "Azookey/english-learning.json"))
         useDictionary(resolveDictionaryRoot())
         loadInputPolicy()
+        diagnosticLoggingEnabled = application
+            .getSharedPreferences(
+                com.zeroconvert.ime.ZeroConvertInputMethodService.PREFS_SETTINGS,
+                Context.MODE_PRIVATE
+            )
+            .getBoolean(
+                com.zeroconvert.ime.ZeroConvertInputMethodService.KEY_DIAGNOSTIC_LOGGING,
+                false
+            )
         lastSettings = ""
         configure(true, "", true, false)
         ready = true
@@ -502,7 +552,14 @@ object WindowsEngine {
             settingsFile.parentFile?.mkdirs()
             atomicWrite(settingsFile, settings)
             assistRequest(JSONObject().put("op", "setVocabulary").put("entries", users))
-            checkedSwift(JSONObject().put("op", "configure").put("root", root.absolutePath).put("modelPath", modelPath))
+            checkedSwift(
+                JSONObject()
+                    .put("op", "configure")
+                    .put("root", root.absolutePath)
+                    .put("modelPath", modelPath)
+                    .put("diagnosticLogging", diagnosticLoggingEnabled)
+                    .put("logDir", diagnosticLogDirectory(application).absolutePath)
+            )
             lastSettings = settings
         }
         lastConfigureKey = key
