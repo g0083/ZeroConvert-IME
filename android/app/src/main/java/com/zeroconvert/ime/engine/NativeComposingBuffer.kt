@@ -13,6 +13,7 @@ import java.io.Closeable
 class NativeComposingBuffer private constructor(
     private var handle: Long,
 ) : Closeable {
+    private val lock = Any()
 
     data class DifferentialRevertOutcome(
         val buffer: NativeComposingBuffer,
@@ -24,13 +25,18 @@ class NativeComposingBuffer private constructor(
     class CorrectionSnapshot internal constructor(
         private var handle: Long,
     ) : Closeable {
+        private val lock = Any()
+
         internal val rawHandle: Long
-            get() = handle
+            get() = synchronized(lock) { handle }
 
         override fun close() {
-            val h = handle
-            if (h != 0L) {
+            val h = synchronized(lock) {
+                val cur = handle
                 handle = 0L
+                cur
+            }
+            if (h != 0L) {
                 nativeSnapFree(h)
             }
         }
@@ -41,121 +47,128 @@ class NativeComposingBuffer private constructor(
     }
 
     val isClosed: Boolean
-        get() = handle == 0L
+        get() = synchronized(lock) { handle == 0L }
 
-    fun clear() {
+    fun clear() = synchronized(lock) {
         val h = handle
         if (h != 0L) nativeClear(h)
     }
 
     fun restoreFrom(source: NativeComposingBuffer) {
-        val dst = handle
-        val src = source.handle
-        if (dst != 0L && src != 0L && dst != src) {
-            nativeRestoreFrom(dst, src)
+        if (source === this) return
+        val first = if (System.identityHashCode(this) <= System.identityHashCode(source)) this else source
+        val second = if (first === this) source else this
+        synchronized(first.lock) {
+            synchronized(second.lock) {
+                val dst = handle
+                val src = source.handle
+                if (dst != 0L && src != 0L && dst != src) {
+                    nativeRestoreFrom(dst, src)
+                }
+            }
         }
     }
 
-    fun cloneBuffer(): NativeComposingBuffer {
+    fun cloneBuffer(): NativeComposingBuffer = synchronized(lock) {
         val h = handle
-        return NativeComposingBuffer(if (h != 0L) nativeClone(h) else nativeNew())
+        NativeComposingBuffer(if (h != 0L) nativeClone(h) else nativeNew())
     }
 
-    fun insertChar(codePoint: Int, style: Int): String {
+    fun insertChar(codePoint: Int, style: Int): String = synchronized(lock) {
         val h = handle
-        return if (h != 0L) nativeInsertChar(h, codePoint, style) else ""
+        if (h != 0L) nativeInsertChar(h, codePoint, style) else ""
     }
 
-    fun insertStr(text: String, style: Int): String {
+    fun insertStr(text: String, style: Int): String = synchronized(lock) {
         val h = handle
-        return if (h != 0L) nativeInsertStr(h, text, style) else ""
+        if (h != 0L) nativeInsertStr(h, text, style) else ""
     }
 
-    fun deleteBackward(count: Int): String {
+    fun deleteBackward(count: Int): String = synchronized(lock) {
         val h = handle
-        return if (h != 0L) nativeDeleteBackward(h, count) else ""
+        if (h != 0L) nativeDeleteBackward(h, count) else ""
     }
 
-    fun deleteForward(count: Int): String {
+    fun deleteForward(count: Int): String = synchronized(lock) {
         val h = handle
-        return if (h != 0L) nativeDeleteForward(h, count) else ""
+        if (h != 0L) nativeDeleteForward(h, count) else ""
     }
 
-    fun moveCursor(deltaCodePoints: Int): Int {
+    fun moveCursor(deltaCodePoints: Int): Int = synchronized(lock) {
         val h = handle
-        return if (h != 0L) nativeMoveCursor(h, deltaCodePoints) else 0
+        if (h != 0L) nativeMoveCursor(h, deltaCodePoints) else 0
     }
 
-    fun setCursorUtf16(utf16Offset: Int): Int {
+    fun setCursorUtf16(utf16Offset: Int): Int = synchronized(lock) {
         val h = handle
-        return if (h != 0L) nativeSetCursorUtf16(h, utf16Offset) else 0
+        if (h != 0L) nativeSetCursorUtf16(h, utf16Offset) else 0
     }
 
-    fun prefixCompleteUtf16(utf16Count: Int): String {
+    fun prefixCompleteUtf16(utf16Count: Int): String = synchronized(lock) {
         val h = handle
-        return if (h != 0L) nativePrefixCompleteUtf16(h, utf16Count) else ""
+        if (h != 0L) nativePrefixCompleteUtf16(h, utf16Count) else ""
     }
 
-    fun convertTarget(): String {
+    fun convertTarget(): String = synchronized(lock) {
         val h = handle
-        return if (h != 0L) nativeConvertTarget(h) else ""
+        if (h != 0L) nativeConvertTarget(h) else ""
     }
 
-    fun cursorUtf16(): Int {
+    fun cursorUtf16(): Int = synchronized(lock) {
         val h = handle
-        return if (h != 0L) nativeCursorUtf16(h) else 0
+        if (h != 0L) nativeCursorUtf16(h) else 0
     }
 
-    fun charPieceCount(): Int {
+    fun charPieceCount(): Int = synchronized(lock) {
         val h = handle
-        return if (h != 0L) nativeCharPieceCount(h) else 0
+        if (h != 0L) nativeCharPieceCount(h) else 0
     }
 
-    fun isAllDirect(): Boolean {
+    fun isAllDirect(): Boolean = synchronized(lock) {
         val h = handle
-        return h != 0L && nativeIsAllDirect(h)
+        h != 0L && nativeIsAllDirect(h)
     }
 
-    fun isIndependentBoundaryUtf16(utf16Offset: Int): Boolean {
+    fun isIndependentBoundaryUtf16(utf16Offset: Int): Boolean = synchronized(lock) {
         val h = handle
-        return h != 0L && nativeIsIndependentBoundaryUtf16(h, utf16Offset)
+        h != 0L && nativeIsIndependentBoundaryUtf16(h, utf16Offset)
     }
 
-    fun rawRomajiIfPureAtEnd(): String? {
+    fun rawRomajiIfPureAtEnd(): String? = synchronized(lock) {
         val h = handle
-        return if (h != 0L) nativeRawRomaji(h) else null
+        if (h != 0L) nativeRawRomaji(h) else null
     }
 
-    fun exportSwiftElementsJson(): String {
+    fun exportSwiftElementsJson(): String = synchronized(lock) {
         val h = handle
-        return if (h != 0L) nativeExportSwiftElementsJson(h) else "[]"
+        if (h != 0L) nativeExportSwiftElementsJson(h) else "[]"
     }
 
     fun applyCorrection(
         surface: String,
         previous: CorrectionSnapshot? = null,
         isRefinement: Boolean = false,
-    ): CorrectionSnapshot? {
+    ): CorrectionSnapshot? = synchronized(lock) {
         val h = handle
         if (h == 0L) return null
         val snap = nativeApplyCorrection(h, surface, previous?.rawHandle ?: 0L, isRefinement)
-        return if (snap != 0L) CorrectionSnapshot(snap) else null
+        if (snap != 0L) CorrectionSnapshot(snap) else null
     }
 
-    fun hasIntactPrefix(snapshot: CorrectionSnapshot): Boolean {
+    fun hasIntactPrefix(snapshot: CorrectionSnapshot): Boolean = synchronized(lock) {
         val h = handle
         val s = snapshot.rawHandle
-        return h != 0L && s != 0L && nativeHasIntactPrefix(h, s)
+        h != 0L && s != 0L && nativeHasIntactPrefix(h, s)
     }
 
-    fun buildDifferentialRevert(snapshot: CorrectionSnapshot): DifferentialRevertOutcome? {
+    fun buildDifferentialRevert(snapshot: CorrectionSnapshot): DifferentialRevertOutcome? = synchronized(lock) {
         val h = handle
         val s = snapshot.rawHandle
         if (h == 0L || s == 0L) return null
         val counts = IntArray(3)
         val rev = nativeBuildDifferentialRevert(h, s, counts)
         if (rev == 0L) return null
-        return DifferentialRevertOutcome(
+        DifferentialRevertOutcome(
             buffer = NativeComposingBuffer(rev),
             originalPrefixCharCount = counts[0],
             appliedPrefixCharCount = counts[1],
@@ -163,16 +176,19 @@ class NativeComposingBuffer private constructor(
         )
     }
 
-    fun revertCorrection(snapshot: CorrectionSnapshot, editedAfterApply: Boolean): Boolean {
+    fun revertCorrection(snapshot: CorrectionSnapshot, editedAfterApply: Boolean): Boolean = synchronized(lock) {
         val h = handle
         val s = snapshot.rawHandle
-        return h != 0L && s != 0L && nativeRevertCorrection(h, s, editedAfterApply)
+        h != 0L && s != 0L && nativeRevertCorrection(h, s, editedAfterApply)
     }
 
     override fun close() {
-        val h = handle
-        if (h != 0L) {
+        val h = synchronized(lock) {
+            val cur = handle
             handle = 0L
+            cur
+        }
+        if (h != 0L) {
             nativeFree(h)
         }
     }

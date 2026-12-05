@@ -47,6 +47,13 @@ class ComposingText(
     val convertTargetBeforeCursor: String get() = convertTarget.take(convertTargetCursorPosition)
 
     private var nativeBuffer: NativeComposingBuffer? = NativeComposingBuffer.createOrNull()
+    private var nativeSynced: Boolean = true
+
+    init {
+        if (input.isNotEmpty() || convertTarget.isNotEmpty()) {
+            resyncNativeFromElements()
+        }
+    }
 
     private fun styleToNative(style: InputStyle): Int = when (style) {
         InputStyle.ROMAN2KANA -> NativeComposingBuffer.STYLE_ROMAN2KANA
@@ -57,13 +64,40 @@ class ComposingText(
     private fun resyncNativeFromElements() {
         val nb = nativeBuffer ?: return
         nb.clear()
+        // Batch contiguous same-style CharPiece runs via insertStr so UTF-16 surrogate pairs
+        // stay intact as valid UTF-8 and JNI overhead is minimized.
+        val chunk = StringBuilder()
+        var chunkStyle: InputStyle? = null
+        fun flushChunk() {
+            val st = chunkStyle ?: return
+            if (chunk.isNotEmpty()) {
+                nb.insertStr(chunk.toString(), styleToNative(st))
+                chunk.setLength(0)
+            }
+            chunkStyle = null
+        }
+        var hasExplicitSeparator = false
         for (elem in input) {
             when (val p = elem.piece) {
-                is InputPiece.CharPiece -> nb.insertChar(p.char.code, styleToNative(elem.inputStyle))
-                is InputPiece.CompositionSeparator -> Unit
+                is InputPiece.CharPiece -> {
+                    if (chunkStyle != elem.inputStyle) {
+                        flushChunk()
+                        chunkStyle = elem.inputStyle
+                    }
+                    chunk.append(p.char)
+                }
+                is InputPiece.CompositionSeparator -> {
+                    flushChunk()
+                    hasExplicitSeparator = true
+                }
             }
         }
+        flushChunk()
         nb.setCursorUtf16(convertTargetCursorPosition)
+        // Guard against any separator-induced divergence between Kotlin elements and nativeBuffer:
+        // only keep native fast-path active when target and cursor match exactly.
+        nativeSynced = !hasExplicitSeparator ||
+            (nb.convertTarget() == convertTarget && nb.cursorUtf16() == convertTargetCursorPosition)
     }
 
     fun replaceElements(newElements: List<InputElement>, newCursorUtf16: Int) {
@@ -254,7 +288,7 @@ class ComposingText(
             elements.add(InputElement(ch, inputStyle))
         }
         val nb = nativeBuffer
-        if (nb != null && isAtEndIndex) {
+        if (nb != null && nativeSynced && isAtEndIndex) {
             // Fast primitive JNI path for end-of-composition keystrokes (zero JSON, zero Kotlin trie work).
             input.addAll(elements)
             convertTarget = nb.insertStr(string, styleToNative(inputStyle))
@@ -262,7 +296,6 @@ class ComposingText(
             return
         }
         insertAtCursorPosition(elements)
-        resyncNativeFromElements()
     }
 
     fun insertAtCursorPosition(elements: List<InputElement>) {
@@ -295,6 +328,7 @@ class ComposingText(
 
         convertTarget = getConvertTarget(input)
         convertTargetCursorPosition = convertTargetCursorPosition - deletedFromOld + addedFromNew
+        resyncNativeFromElements()
     }
 
     fun deleteBackwardFromCursorPosition(count: Int) {
@@ -405,6 +439,7 @@ class ComposingText(
         convertTarget = ""
         convertTargetCursorPosition = 0
         nativeBuffer?.clear()
+        nativeSynced = true
     }
 
     /** Restore raw input as well as its surface; undo must not turn romaji into frozen kana. */
@@ -416,8 +451,9 @@ class ComposingText(
         convertTargetCursorPosition = snapshot.convertTargetCursorPosition
         val dst = nativeBuffer
         val src = snapshot.nativeBuffer
-        if (dst != null && src != null) {
+        if (dst != null && src != null && snapshot.nativeSynced) {
             dst.restoreFrom(src)
+            nativeSynced = true
         } else {
             resyncNativeFromElements()
         }
@@ -430,9 +466,12 @@ class ComposingText(
             convertTarget = convertTarget
         )
         val src = nativeBuffer
-        if (src != null) {
+        if (src != null && nativeSynced) {
             copy.nativeBuffer?.close()
             copy.nativeBuffer = src.cloneBuffer()
+            copy.nativeSynced = true
+        } else {
+            copy.nativeSynced = nativeSynced
         }
         return copy
     }

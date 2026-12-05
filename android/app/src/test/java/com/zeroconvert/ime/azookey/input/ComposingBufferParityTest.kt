@@ -62,4 +62,33 @@ class ComposingBufferParityTest {
         assertEquals("ご", text.convertTarget)
         assertEquals(1, text.convertTargetCursorPosition)
     }
+
+    @Test
+    fun constructedComposingTextAndRestoreFromPreserveContentOnSubsequentInput() {
+        val seed = ComposingText()
+        seed.insertAtCursorPosition("shutenndouji", InputStyle.ROMAN2KANA)
+        val constructed = ComposingText(
+            convertTargetCursorPosition = seed.convertTargetCursorPosition,
+            input = seed.input.map { it.copy() }.toMutableList(),
+            convertTarget = seed.convertTarget,
+        )
+        val target = ComposingText()
+        target.insertAtCursorPosition("abc", InputStyle.DIRECT)
+        target.restoreFrom(constructed)
+        assertEquals("しゅてんどうじ", target.convertTarget)
+        target.insertAtCursorPosition("n", InputStyle.ROMAN2KANA)
+        target.insertAtCursorPosition("o", InputStyle.ROMAN2KANA)
+        assertEquals("しゅてんどうじの", target.convertTarget)
+        assertEquals(ComposingText.getConvertTarget(target.input), target.convertTarget)
+    }
+
+    @Test
+    fun surrogatePairResyncAfterBackspacePreservesCharacters() {
+        val text = ComposingText()
+        text.insertAtCursorPosition("𠮷野家𠮟る", InputStyle.DIRECT)
+        text.deleteBackwardFromCursorPosition(1)
+        assertEquals("𠮷野家𠮟", text.convertTarget)
+        text.insertAtCursorPosition("た", InputStyle.DIRECT)
+        assertEquals("𠮷野家𠮟た", text.convertTarget)
+    }
 }
