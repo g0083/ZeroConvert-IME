@@ -295,6 +295,16 @@ class CorrectionSession(private val policy: AssistPolicyTransport = SharedAssist
         }
     }
 
+    /** Confirms an active correction (promoting it for learning and dropping undo) without committing composition. */
+    fun confirmApplied(): Boolean {
+        if (!canRevert) return false
+        val reply = safePolicyRequest(request("confirm")) ?: return false
+        if (!reply.optBoolean("result", false)) return false
+        state = reply.optJSONObject("state")
+        undo = null
+        return true
+    }
+
     fun isRejected(input: String, candidate: String): Boolean =
         state?.let {
             safePolicyRequest(request("isRejected", reading = input, surface = candidate))?.optBoolean("result", false)

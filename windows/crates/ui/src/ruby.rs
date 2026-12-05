@@ -128,6 +128,7 @@ pub fn create_ruby_webview<'a>(web_context: &'a mut WebContext) -> Result<WebVie
                     .assist-replacement { font-weight: 600; }
                     .assist-replacement mark { background: #DDE5FF; color: inherit; border-radius: 2px; }
                     .assist-action { flex-shrink: 0; white-space: nowrap; font-size: 11px; }
+                    .assist-undo-action { pointer-events: auto; cursor: pointer; }
                     .ai-assist-tab {
                         display: inline-block;
                         margin-right: 3px;
@@ -656,7 +657,7 @@ __CORRECTION_DIFF_SCRIPT__
                                     '<span class="ai-assist-tab">' + (applied ? 'Esc' : 'Tab') + '</span>' +
                                     (applied ? '戻す' : prediction || translation ? 'で確定' : 'で補正') + '</span></span>';
                                 if ((prediction || assist.status === 'proposal') && assist.undoAvailable) {
-                                    assistHtml += '<span class="assist-action">補正済み · Escで戻す</span>';
+                                    assistHtml += '<span class="assist-action assist-undo-action" role="button">補正済み · Escで戻す</span>';
                                 }
                                 readingElement.innerHTML += assistHtml;
                             }
@@ -682,8 +683,22 @@ __CORRECTION_DIFF_SCRIPT__
                         const readingRoot = document.getElementById('reading');
                         if (readingRoot) {
                             readingRoot.addEventListener('click', (event) => {
-                                const pill = event.target instanceof Element
-                                    ? event.target.closest('.ai-assist-pill')
+                                const targetEl = event.target instanceof Element
+                                    ? event.target
+                                    : event.target && event.target.parentElement;
+                                const undoAction = targetEl
+                                    ? targetEl.closest('.assist-undo-action')
+                                    : null;
+                                if (undoAction) {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    if (window.ipc && typeof window.ipc.postMessage === 'function') {
+                                        window.ipc.postMessage(JSON.stringify({ type: 'ruby-assist-undo' }));
+                                    }
+                                    return;
+                                }
+                                const pill = targetEl
+                                    ? targetEl.closest('.ai-assist-pill')
                                     : null;
                                 if (!pill) {
                                     return;

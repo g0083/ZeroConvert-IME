@@ -76,6 +76,11 @@ pub const ENGINE_TYPO_UNDO_MESSAGE: u32 = 0x8000 + 0x4B3;
 /// IDs stay in one place and cannot collide.
 pub const ENGINE_ASYNC_APPEND_COMPLETE_MESSAGE: u32 = 0x8000 + 0x4B4;
 
+/// WM_APP range message the candidate UI posts to the engine message window
+/// when the user clicks an AI assist pill (typo proposal, prediction, or
+/// translation) in the ruby overlay to adopt it with Tab-equivalent behavior.
+pub const ENGINE_ASSIST_ADOPT_MESSAGE: u32 = 0x8000 + 0x4B5;
+
 #[cfg(windows)]
 pub mod model_update;
 pub mod translation_http;

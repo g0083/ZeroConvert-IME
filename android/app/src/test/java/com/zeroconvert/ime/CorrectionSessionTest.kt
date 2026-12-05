@@ -430,4 +430,30 @@ class CorrectionSessionTest {
         assertEquals("おkせりなさい", session.revert(input))
         assertNull(session.appliedDisplay)
     }
+
+    @Test fun confirmAppliedPromotesAutomaticCorrectionWhileKeepingCompositionUncommitted() {
+        val input = ComposingText().apply { insertAtCursorPosition("okseri", InputStyle.ROMAN2KANA) }
+        val session = CorrectionSession(RustAssistPolicy)
+        assertTrue(session.apply(input, "おかえり", "おkせり", explicit = false))
+        assertEquals(AiAssistAdoption.Automatic, session.adoption)
+        assertTrue(session.canRevert)
+        assertTrue(session.holdsAutoCommit)
+        assertNotNull(session.appliedDisplay)
+
+        // Confirming drops undo/applied state without touching the uncommitted composing buffer.
+        assertTrue(session.confirmApplied())
+        assertEquals("おかえり", input.convertTarget)
+        assertEquals(AiAssistAdoption.None, session.adoption)
+        assertFalse(session.canRevert)
+        assertFalse(session.isApplied)
+        assertFalse(session.holdsAutoCommit)
+        assertNull(session.appliedDisplay)
+        assertFalse(session.confirmApplied())
+
+        // Later committing the composition still records the confirmed typo learning pair.
+        assertEquals(
+            listOf(CorrectionSession.Acceptance("おkせり", "おかえり")),
+            session.committed(CorrectionSession.committedMatchTarget("お帰り", "おかえり"))
+        )
+    }
 }

@@ -365,6 +365,23 @@ fn should_render_reading(cached: &mut Option<String>, next: &str) -> bool {
     true
 }
 
+fn ruby_assist_click_message(reading: &str) -> Option<u32> {
+    let status = serde_json::from_str::<serde_json::Value>(reading)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("assist")?
+                .get("status")?
+                .as_str()
+                .map(|s| s.to_string())
+        })?;
+    match status.as_str() {
+        "applied" => Some(shared::ENGINE_TYPO_UNDO_MESSAGE),
+        "proposal" | "prediction" | "translation" => Some(shared::ENGINE_ASSIST_ADOPT_MESSAGE),
+        _ => None,
+    }
+}
+
 fn ruby_display_char_count(reading: &str) -> usize {
     serde_json::from_str::<serde_json::Value>(reading)
         .ok()
@@ -448,6 +465,8 @@ pub enum UserEvent {
     CandidateClicked(i32),
     /// The user clicked the AI assist pill in the ruby overlay.
     RubyAssistClicked,
+    /// The user clicked the separate applied-correction undo hint in the ruby overlay.
+    RubyAssistUndoClicked,
     /// The user asked to delete one candidate's learning (context menu).
     CandidateForgetRequested(i32),
     UpdateInputMethod(String),
@@ -595,6 +614,10 @@ async fn main() -> anyhow::Result<()> {
                     == Some("ruby-assist-click")
                 {
                     send_user_event(&proxy_clone, UserEvent::RubyAssistClicked);
+                } else if message.get("type").and_then(|value| value.as_str())
+                    == Some("ruby-assist-undo")
+                {
+                    send_user_event(&proxy_clone, UserEvent::RubyAssistUndoClicked);
                 }
             }
         })
@@ -739,49 +762,28 @@ async fn main() -> anyhow::Result<()> {
                     if !current_window_visible || current_engine_hwnd == 0 {
                         return;
                     }
-                    let parsed_assist = serde_json::from_str::<serde_json::Value>(
-                        &current_reading,
-                    )
-                    .ok()
-                    .and_then(|value| {
-                        let assist = value.get("assist")?;
-                        let status = assist
-                            .get("status")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let replacement = assist
-                            .get("replacement")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string());
-                        Some((status, replacement))
-                    });
-                    if let Some((status, replacement)) = parsed_assist {
-                        if status == "applied" {
-                            unsafe {
-                                let _ = PostMessageW(
-                                    HWND(current_engine_hwnd as *mut std::ffi::c_void),
-                                    shared::ENGINE_TYPO_UNDO_MESSAGE,
-                                    WPARAM(0),
-                                    LPARAM(0),
-                                );
-                            }
-                            return;
+                    if let Some(message) = ruby_assist_click_message(&current_reading) {
+                        unsafe {
+                            let _ = PostMessageW(
+                                HWND(current_engine_hwnd as *mut std::ffi::c_void),
+                                message,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
                         }
-                        if let Some(replacement) = replacement {
-                        if let Some(index) =
-                            latest_candidates.iter().position(|c| *c == replacement)
-                        {
-                            unsafe {
-                                let _ = PostMessageW(
-                                    HWND(current_engine_hwnd as *mut std::ffi::c_void),
-                                    shared::ENGINE_CANDIDATE_SELECT_MESSAGE,
-                                    WPARAM(index),
-                                    LPARAM(0),
-                                );
-                            }
-                        }
-                        }
+                    }
+                }
+                UserEvent::RubyAssistUndoClicked => {
+                    if !current_window_visible || current_engine_hwnd == 0 {
+                        return;
+                    }
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(current_engine_hwnd as *mut std::ffi::c_void),
+                            shared::ENGINE_TYPO_UNDO_MESSAGE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
                     }
                 }
                 UserEvent::CandidateForgetRequested(index) => {
@@ -1617,5 +1619,33 @@ mod tests {
         assert!(super::should_render_reading(&mut cached, &at_end));
         assert!(!super::should_render_reading(&mut cached, &at_end));
         assert!(super::should_render_reading(&mut cached, &at_mid));
+    }
+
+    #[test]
+    fn ruby_assist_click_message_routes_each_assist_status() {
+        let applied = serde_json::json!({
+            "reading": "おkせり",
+            "assist": { "status": "applied", "source": "おkせり", "replacement": "おかえり" }
+        })
+        .to_string();
+        assert_eq!(
+            super::ruby_assist_click_message(&applied),
+            Some(shared::ENGINE_TYPO_UNDO_MESSAGE)
+        );
+
+        for status in ["proposal", "prediction", "translation"] {
+            let payload = serde_json::json!({
+                "reading": "かくにん",
+                "assist": { "status": status, "replacement": "確認してください" }
+            })
+            .to_string();
+            assert_eq!(
+                super::ruby_assist_click_message(&payload),
+                Some(shared::ENGINE_ASSIST_ADOPT_MESSAGE),
+                "unexpected message for status {status}"
+            );
+        }
+
+        assert_eq!(super::ruby_assist_click_message("きょう"), None);
     }
 }

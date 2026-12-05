@@ -1166,6 +1166,17 @@ class ZeroConvertInputMethodService : InputMethodService(),
         performRevertAiAssist()
     }
 
+    /**
+     * Confirms an automatically applied typo correction when the user taps its
+     * applied-correction display, while keeping the composition uncommitted.
+     */
+    fun confirmAppliedTypoCorrection() {
+        if (isConfirming || isTranslationMode()) return
+        if (corrections.adoption != AiAssistAdoption.Automatic) return
+        if (!corrections.confirmApplied()) return
+        setAiAssistAdoption(AiAssistAdoption.None)
+    }
+
     private fun performRevertAiAssist(): Boolean {
         if (!corrections.canRevert) return false
         clearPostCompositionDisplay()

@@ -213,6 +213,8 @@ fun KeyboardAssistBar(
     // Tapping the reading accepts it as typed (hiragana for Japanese). Null hides the affordance:
     // translation mode owns the editor, so the bar must not commit behind it.
     onCommitReading: (() -> Unit)? = null,
+    // Tapping an automatically applied correction confirms the typo fix while keeping composition uncommitted.
+    onConfirmAppliedCorrection: (() -> Unit)? = null,
     onOpenEmoji: (() -> Unit)? = null,
     onSelectAll: (() -> Unit)? = null,
     onOpenClipboard: (() -> Unit)? = null,
@@ -339,6 +341,11 @@ fun KeyboardAssistBar(
                     }
                     toAnnotated(parts)
                 }
+                val appliedClickAction: Pair<String, () -> Unit>? = when {
+                    onConfirmAppliedCorrection != null -> "補正を確定" to onConfirmAppliedCorrection
+                    commitReading != null -> "そのまま確定" to commitReading
+                    else -> null
+                }
                 Text(
                     text = renderedApplied,
                     fontSize = fontSize,
@@ -347,10 +354,12 @@ fun KeyboardAssistBar(
                     overflow = TextOverflow.Clip,
                     modifier = Modifier
                         .then(
-                            if (commitReading == null) {
+                            if (appliedClickAction == null) {
                                 Modifier
                             } else {
-                                Modifier.pointerDownHaptic().clickable(onClickLabel = "そのまま確定") { commitReading() }
+                                Modifier.pointerDownHaptic().clickable(onClickLabel = appliedClickAction.first) {
+                                    appliedClickAction.second()
+                                }
                             }
                         )
                         .padding(vertical = 4.dp)
@@ -381,6 +390,11 @@ fun KeyboardAssistBar(
                 val caretIndex = (label.length + fitted.cursor).coerceIn(0, fullText.length)
                 val caretColor = if (correctionApplied) palette.warningAmber else palette.primaryAccentSoft
                 var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+                val fallbackClickAction: Pair<String, () -> Unit>? = when {
+                    correctionApplied && onConfirmAppliedCorrection != null -> "補正を確定" to onConfirmAppliedCorrection
+                    commitReading != null -> "そのまま確定" to commitReading
+                    else -> null
+                }
                 Text(
                     text = fullText,
                     color = if (correctionApplied) palette.warningAmber else palette.textSecondary,
@@ -392,10 +406,12 @@ fun KeyboardAssistBar(
                     modifier = Modifier
                         // The reading is shown as typed, so tapping it accepts it without converting.
                         .then(
-                            if (commitReading == null) {
+                            if (fallbackClickAction == null) {
                                 Modifier
                             } else {
-                                Modifier.pointerDownHaptic().clickable(onClickLabel = "そのまま確定") { commitReading() }
+                                Modifier.pointerDownHaptic().clickable(onClickLabel = fallbackClickAction.first) {
+                                    fallbackClickAction.second()
+                                }
                             }
                         )
                         .padding(vertical = 4.dp)

@@ -7962,6 +7962,71 @@ impl TextServiceFactory {
         Ok(true)
     }
 
+    /// Adopts the currently active AI assist suggestion (typo proposal,
+    /// predictive continuation, or translation) when the user clicks its pill
+    /// in the ruby overlay, matching Tab key behavior.
+    #[tracing::instrument]
+    pub fn handle_external_assist_adopt(&self) -> Result<bool> {
+        self.flush_pending_append()?;
+        let has_composition = {
+            let text_service = self.borrow()?;
+            let composition = text_service.borrow_composition()?;
+            composition.state != CompositionState::None
+        };
+        if !has_composition {
+            return Ok(false);
+        }
+        if !Self::ensure_ipc_service_for_key_event("external_assist_adopt") {
+            return Ok(false);
+        }
+        if self.has_deferred_input()? {
+            self.flush_deferred_user_actions()?;
+        }
+        let composition = {
+            let text_service = self.borrow()?;
+            let composition = text_service.borrow_composition()?.clone();
+            composition
+        };
+        if composition.state == CompositionState::None {
+            return Ok(false);
+        }
+        let Some((idx, kind)) = Self::ai_assist_priority_index(
+            &composition.candidates.candidate_ids,
+            composition.typo.primary_assist,
+        ) else {
+            return Ok(false);
+        };
+        let Some(text) = composition.candidates.texts.get(idx).cloned() else {
+            return Ok(false);
+        };
+        let adoption = shared::assist_policy::adoption_action(
+            kind,
+            true,
+            false,
+            composition.typo.correction.is_applied(),
+        );
+        match adoption {
+            shared::assist_policy::AdoptionAction::Ignore => Ok(false),
+            shared::assist_policy::AdoptionAction::ReplaceComposition => {
+                self.handle_action(
+                    &[ClientAction::ApplyTypoCorrection(text)],
+                    CompositionState::Composing,
+                )?;
+                Ok(true)
+            }
+            shared::assist_policy::AdoptionAction::CommitText => {
+                self.handle_action(
+                    &[
+                        ClientAction::CommitWithText(text),
+                        ClientAction::EndComposition,
+                    ],
+                    CompositionState::None,
+                )?;
+                Ok(true)
+            }
+        }
+    }
+
     pub fn handle_external_candidate_selection(&self, index: i32) -> Result<bool> {
         self.flush_pending_append()?;
         let composition = {

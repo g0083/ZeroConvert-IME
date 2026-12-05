@@ -804,11 +804,16 @@ private fun KeyboardTopBars(
         onUndo = { imeService.revertAiAssist() },
         cursor = currentCursor,
         // The translation bar owns the editor while it is active. An automatically applied
-        // correction stays unconfirmed, so the reading offers no commit in that state.
+        // correction stays uncommitted on tap: tapping it confirms the typo fix instead of committing text.
         onCommitReading = if (translation.active || aiAssistAdoption == AiAssistAdoption.Automatic) {
             null
         } else {
             ({ imeService.commitReadingAsIs() })
+        },
+        onConfirmAppliedCorrection = if (!translation.active && aiAssistAdoption == AiAssistAdoption.Automatic) {
+            ({ imeService.confirmAppliedTypoCorrection() })
+        } else {
+            null
         },
         onOpenEmoji = { onActiveTabChange(KeyboardTab.EMOJI) },
         onSelectAll = { imeService.selectAllText() },

@@ -100,6 +100,12 @@ pub(crate) fn ensure_engine_message_window(instance: ITfTextInputProcessor) -> R
             MSGFLT_ALLOW,
             None,
         );
+        let _ = ChangeWindowMessageFilterEx(
+            hwnd,
+            shared::ENGINE_ASSIST_ADOPT_MESSAGE,
+            MSGFLT_ALLOW,
+            None,
+        );
 
         hwnd
     };
@@ -188,6 +194,19 @@ fn dispatch_typo_undo() {
     });
 }
 
+fn dispatch_assist_adopt() {
+    ENGINE_TARGET.with(|cell| {
+        let target = cell.borrow();
+        let Some(target) = target.as_ref() else {
+            return;
+        };
+        let factory: &TextServiceFactory = unsafe { target.instance.as_impl() };
+        if let Err(error) = factory.handle_external_assist_adopt() {
+            tracing::warn!(?error, "Assist pill click adoption failed");
+        }
+    });
+}
+
 fn dispatch_async_append_complete() {
     let instance = ENGINE_TARGET.with(|cell| {
         cell.borrow()
@@ -228,6 +247,11 @@ unsafe extern "system" fn engine_message_window_proc(
         return LRESULT(0);
     }
 
+    if msg == shared::ENGINE_ASSIST_ADOPT_MESSAGE {
+        dispatch_assist_adopt();
+        return LRESULT(0);
+    }
+
     if msg == ENGINE_ASYNC_APPEND_COMPLETE_MESSAGE {
         dispatch_async_append_complete();
         return LRESULT(0);
@@ -248,6 +272,7 @@ mod tests {
             shared::ENGINE_CANDIDATE_FORGET_MESSAGE,
             shared::ENGINE_TYPO_UNDO_MESSAGE,
             ENGINE_ASYNC_APPEND_COMPLETE_MESSAGE,
+            shared::ENGINE_ASSIST_ADOPT_MESSAGE,
         ];
         let unique: HashSet<u32> = messages.into_iter().collect();
         assert_eq!(
