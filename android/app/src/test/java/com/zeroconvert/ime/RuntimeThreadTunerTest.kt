@@ -205,8 +205,9 @@ class RuntimeThreadTunerTest {
         val pairs = RuntimeThreadTuner.parallelCandidatePairs(octa, 3, 3, true)
         assertEquals(
             listOf(2 to 4, 3 to 3, 3 to 4, 4 to 3, 4 to 4),
-            pairs.map { it.decodeThreads to it.typoBatchThreads },
+            pairs.map { it.decodeThreads to it.typoDecodeThreads },
         )
+        assertTrue(pairs.all { it.typoBatchThreads == 4 })
 
         val dodeca = CpuTopology(12, listOf(4, 4, 4), listOf(3500000, 2800000, 2000000), "sysfs_freq")
         val dodecaPairs = RuntimeThreadTuner.parallelCandidatePairs(dodeca, 4, 4, true)

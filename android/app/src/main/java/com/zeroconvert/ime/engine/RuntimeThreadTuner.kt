@@ -72,7 +72,7 @@ internal data class TuningDecision(
 internal object RuntimeThreadTuner {
     private const val TAG = "RuntimeThreadTuner"
     private const val PREFS_NAME = "runtime_tuning_prefs"
-    internal const val TUNING_SCHEMA_VERSION = 4
+    internal const val TUNING_SCHEMA_VERSION = 5
     private const val MODEL_FIRST_DEFAULT_THRESHOLD_BYTES = 42L * 1024L * 1024L
     private val probeLock = Any()
 
@@ -224,22 +224,22 @@ internal object RuntimeThreadTuner {
             add(halfCores)
             add(bestConversionDecode)
         }.map { it.coerceIn(1, cores) }.distinct().sorted()
-        val typoOptions = buildList {
+        val typoDecodeOptions = buildList {
             if (halfCores >= 3) add(halfCores - 1)
             add(halfCores)
         }.map { it.coerceIn(1, cores) }.distinct().sorted()
         val pairs = buildList {
             for (conv in convOptions) {
-                for (typo in typoOptions) {
-                    if (conv + typo > cores) continue
-                    // Skip under-utilizing typo when smaller conv already leaves plenty of cores.
-                    if (conv < halfCores - 1 && typo < halfCores && conv + halfCores <= cores) continue
+                for (typoDecode in typoDecodeOptions) {
+                    if (conv + typoDecode > cores) continue
+                    // Skip smaller typoDecode when conv already leaves plenty of cores for full halfCores.
+                    if (conv < halfCores - 1 && typoDecode < halfCores && conv + halfCores <= cores) continue
                     add(
                         ParallelTuningCandidate(
                             decodeThreads = conv,
                             batchThreads = conv,
-                            typoDecodeThreads = typo,
-                            typoBatchThreads = typo,
+                            typoDecodeThreads = typoDecode,
+                            typoBatchThreads = halfCores,
                             directModelFirst = directModelFirst,
                         )
                     )
