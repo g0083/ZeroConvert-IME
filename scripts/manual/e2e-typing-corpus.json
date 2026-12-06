@@ -1,0 +1,142 @@
+{
+  "version": 1,
+  "description": "Shared E2E UI typing corpus for Android (on-screen key taps) and Windows (SendInput keyboard emulation).",
+  "cases": [
+    {
+      "name": "long_sentence_general",
+      "description": "Original long business/everyday Japanese sentence with commas, periods, and live conversion / auto-commit.",
+      "min_length": 35,
+      "must_contain_any": ["報告", "ほうこく", "会議", "かいぎ", "予定", "よてい"],
+      "steps": [
+        { "op": "type", "text": "kinounohoukokuwoyomikaeshitemiruto,kaigidenogironyajikaikaranoyoteigaichibunuketeita,soredekyounoasaniaratametematomenaoshimashita." },
+        { "op": "wait", "ms": 400 },
+        { "op": "commit" }
+      ]
+    },
+    {
+      "name": "long_sentence_tech",
+      "description": "Original technical long sentence with katakana loanwords, long vowels, sokuon, and youon.",
+      "min_length": 35,
+      "must_contain_any": ["ソフトウェア", "そふとうぇあ", "開発", "かいはつ", "テスト", "てすと", "サーバー", "さーばー"],
+      "steps": [
+        { "op": "type", "text": "saikinnosohutoweakaihatsude,jidoutesutoyapaipurainnoseibigajuuyouninatteiru,sa-ba-noshougaigadetemosugunifukkyuudekiruyounisurutamedesu." },
+        { "op": "wait", "ms": 400 },
+        { "op": "commit" }
+      ]
+    },
+    {
+      "name": "long_sentence_narrative",
+      "description": "Original narrative long sentence with multiple clauses and commas.",
+      "min_length": 35,
+      "must_contain_any": ["夕方", "ゆうがた", "駅前", "えきまえ", "風", "かぜ"],
+      "steps": [
+        { "op": "type", "text": "yuugataninarutoamemoyande,ekimaenodoorinihatakusannohitogaarukihajimeta,tookunoyamanohoukarahasuzushiikazegafuitekite,yorunokehaiwokanjita." },
+        { "op": "wait", "ms": 400 },
+        { "op": "commit" }
+      ]
+    },
+    {
+      "name": "long_sentence_transport",
+      "description": "Original transport long sentence with compound nouns, katakana, and long vowels.",
+      "min_length": 35,
+      "must_contain_any": ["高速", "こうそく", "特急", "とっきゅう", "電車", "でんしゃ", "出発", "しゅっぱつ"],
+      "steps": [
+        { "op": "type", "text": "kousokubasuyatokkyuudenshawotsukautokiha,shuppatsujikokuyanorikaehoomuwomaemotteshirabeteokuto,toraburugaattatokimoanshinshiteidoudekimasu." },
+        { "op": "wait", "ms": 400 },
+        { "op": "commit" }
+      ]
+    },
+    {
+      "name": "mid_cursor_edit_long",
+      "description": "Move cursor left mid-composition, insert, backspace, return right, and continue typing.",
+      "min_length": 12,
+      "must_contain_any": ["日本", "にほん", "入力", "にゅうりょく"],
+      "steps": [
+        { "op": "type", "text": "watashihanihongowonyuuryoku" },
+        { "op": "wait", "ms": 250 },
+        { "op": "left", "count": 4 },
+        { "op": "wait", "ms": 150 },
+        { "op": "type", "text": "ima" },
+        { "op": "wait", "ms": 150 },
+        { "op": "backspace", "count": 2 },
+        { "op": "right", "count": 4 },
+        { "op": "wait", "ms": 150 },
+        { "op": "type", "text": "shiteimasu." },
+        { "op": "wait", "ms": 350 },
+        { "op": "commit" }
+      ]
+    },
+    {
+      "name": "repeated_backspace_and_retype",
+      "description": "Repeated backspaces mid-sentence followed by long continuation.",
+      "min_length": 18,
+      "must_contain_any": ["今日", "きょう", "天気", "てんき", "散歩", "さんぽ"],
+      "steps": [
+        { "op": "type", "text": "kyouhaiitenkidesunemachigai" },
+        { "op": "wait", "ms": 250 },
+        { "op": "backspace", "count": 4 },
+        { "op": "wait", "ms": 150 },
+        { "op": "type", "text": ",kouenwosanposhimashou." },
+        { "op": "wait", "ms": 350 },
+        { "op": "commit" }
+      ]
+    },
+    {
+      "name": "typo_auto_correction_and_continue",
+      "description": "Trigger potential auto-correction / auto-revert and keep typing without losing text.",
+      "min_length": 16,
+      "must_contain_any": ["世話", "せわ", "連絡", "れんらく", "確認", "かくにん"],
+      "steps": [
+        { "op": "type", "text": "osewaninateorimasu" },
+        { "op": "wait", "ms": 500 },
+        { "op": "type", "text": ",sakihodonokenworenrakushimasu." },
+        { "op": "wait", "ms": 400 },
+        { "op": "commit" }
+      ]
+    },
+    {
+      "name": "typo_refinement_and_continue",
+      "description": "Typo reading followed by continuation that may trigger auto-revert or refinement.",
+      "min_length": 6,
+      "must_contain_any": ["しゅてん", "酒呑", "終点", "出展", "どうじ", "童子", "物語", "ものがたり"],
+      "steps": [
+        { "op": "type", "text": "shutenn" },
+        { "op": "wait", "ms": 500 },
+        { "op": "type", "text": "doujinomonogatari" },
+        { "op": "wait", "ms": 400 },
+        { "op": "commit" }
+      ]
+    },
+    {
+      "name": "rapid_burst_long",
+      "description": "Fast continuous typing burst to stress conversion cancellation and buffer sync.",
+      "min_length": 25,
+      "key_delay_ms": 12,
+      "must_contain_any": ["あいうえお", "かきくけこ", "東京", "とうきょう"],
+      "steps": [
+        { "op": "type", "text": "aiueokakikukekosashisusesotachitsuteto,toukyoukaraoosakamadetokkyuudeikimasu." },
+        { "op": "wait", "ms": 400 },
+        { "op": "commit" }
+      ]
+    },
+    {
+      "name": "multi_sentence_with_commits",
+      "description": "Three consecutive sentences with commits in the same editor session.",
+      "min_length": 28,
+      "must_contain_any": ["最初", "さいしょ", "次", "つぎ", "最後", "さいご"],
+      "steps": [
+        { "op": "type", "text": "saishonobunwonyuuryokushimasu." },
+        { "op": "wait", "ms": 300 },
+        { "op": "commit" },
+        { "op": "wait", "ms": 200 },
+        { "op": "type", "text": "tsuginonagaibunmotsuzuketeuchimasu." },
+        { "op": "wait", "ms": 300 },
+        { "op": "commit" },
+        { "op": "wait", "ms": 200 },
+        { "op": "type", "text": "saigomadekiezuninokorukakakuninshimasu." },
+        { "op": "wait", "ms": 350 },
+        { "op": "commit" }
+      ]
+    }
+  ]
+}

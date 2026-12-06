@@ -35,6 +35,8 @@ class PortInstrumentationRunner : Instrumentation() {
     private var learningDeletionOnly = false
     private var privateModeOnly = false
     private var composingBufferAbOnly = false
+    private var uiTypingE2eOnly = false
+    private var rawArguments: Bundle? = null
     private var performanceArguments: Bundle? = null
     private fun findNode(matches: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
         if (android.os.Build.VERSION.SDK_INT >= 33) uiAutomation.clearCache()
@@ -170,6 +172,8 @@ class PortInstrumentationRunner : Instrumentation() {
         learningDeletionOnly = arguments?.getString("learningDeletionOnly") == "true"
         privateModeOnly = arguments?.getString("privateModeOnly") == "true"
         composingBufferAbOnly = arguments?.getString("composingBufferAbOnly") == "true"
+        uiTypingE2eOnly = arguments?.getString("uiTypingE2eOnly") == "true"
+        rawArguments = arguments
         performanceArguments = arguments?.takeIf {
             it.getString("enginePerformance") == "true" || it.getString("sharedBenchmarks") == "true"
         }
@@ -179,6 +183,11 @@ class PortInstrumentationRunner : Instrumentation() {
 
         if (composingBufferAbOnly) {
             val result = ComposingBufferAbRegression(this).run()
+            finish(result.first, result.second)
+            return
+        }
+        if (uiTypingE2eOnly) {
+            val result = LearningPolicy.withoutWrites { UiTypingE2eRegression(this, rawArguments).run() }
             finish(result.first, result.second)
             return
         }
