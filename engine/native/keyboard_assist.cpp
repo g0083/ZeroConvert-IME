@@ -164,7 +164,7 @@ bool KeyboardScorer::ensure_context() {
   const int auto_batch =
       logical_cores <= 1
           ? 1
-          : std::clamp(logical_cores / 2, n_threads_decode, 4);
+          : std::clamp(logical_cores - 2, n_threads_decode, 6);
   const int cfg_batch = configured_batch_threads.load();
   n_threads_batch =
       cfg_batch > 0 ? std::clamp(cfg_batch, 1, 64) : auto_batch;

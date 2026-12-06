@@ -77,6 +77,7 @@ object WindowsEngine {
     }
     private external fun nativeSetDataRoot(root: String)
     private external fun nativeSetDictionaryRoot(path: String)
+    private external fun nativeConfigureAssistThreads(decodeThreads: Int, batchThreads: Int)
     private external fun nativeConversionEpoch(): Long
     private external fun nativeAbortConversion()
     private external fun nativeLoadBackends(directory: String)
@@ -246,6 +247,7 @@ object WindowsEngine {
             .apply { decision.batchThreads?.let { put("batchThreads", it) } }
             .put("directModelFirst", decision.directModelFirst)
         checkedSwift(request)
+        nativeConfigureAssistThreads(decision.typoDecodeThreads, decision.typoBatchThreads)
     }
 
     private fun applyInitialRuntimeTuning(selectedModel: File) {
@@ -324,6 +326,11 @@ object WindowsEngine {
                 runCatching { applyRuntimeTuning(fallback) }
                 return@launch
             }
+            val (typoDecode, typoBatch) = RuntimeThreadTuner.deriveTypoThreads(
+                topology,
+                winnerMeasurement.decodeThreads,
+                winnerMeasurement.batchThreads,
+            )
             val winner = TuningDecision(
                 decodeThreads = winnerMeasurement.decodeThreads,
                 batchThreads = winnerMeasurement.batchThreads,
@@ -331,13 +338,16 @@ object WindowsEngine {
                 meanNs = winnerMeasurement.meanNs,
                 measuredConfigs = measurements.size,
                 source = "probed",
+                typoDecodeThreads = typoDecode,
+                typoBatchThreads = typoBatch,
             )
             RuntimeThreadTuner.saveCached(application, revision, topology, selectedModel, winner, measurements)
             applyRuntimeTuning(winner)
             android.util.Log.i(
                 TAG,
                 "Auto-tuned runtime threads for ${selectedModel.name}: decode=${winner.decodeThreads} " +
-                    "batch=${winner.batchThreads} directModelFirst=${winner.directModelFirst} " +
+                    "batch=${winner.batchThreads} typoDecode=${winner.typoDecodeThreads} " +
+                    "typoBatch=${winner.typoBatchThreads} directModelFirst=${winner.directModelFirst} " +
                     "meanMs=${"%.2f".format(winner.meanNs / 1_000_000.0)}"
             )
         }

@@ -83,14 +83,14 @@ class RuntimeThreadTunerTest {
         val octaConfigs = RuntimeThreadTuner.candidateConfigs(octa, 32L * 1024 * 1024)
         assertEquals(8, octaConfigs.size)
         assertEquals(listOf(2, 2, 3, 3, 4, 4, 4, 4), octaConfigs.map { it.decodeThreads })
-        assertEquals(listOf(2, 2, 3, 3, 4, 4, 6, 6), octaConfigs.map { it.batchThreads })
+        assertEquals(listOf(2, 2, 3, 3, 4, 4, 5, 5), octaConfigs.map { it.batchThreads })
         assertTrue(octaConfigs.any { it.decodeThreads == 2 && it.directModelFirst })
-        assertTrue(octaConfigs.any { it.decodeThreads == 4 && it.batchThreads == 6 && !it.directModelFirst })
+        assertTrue(octaConfigs.any { it.decodeThreads == 4 && it.batchThreads == 5 && !it.directModelFirst })
 
         val quad = CpuTopology(4, listOf(4), listOf(2000000), "sysfs_freq")
         val quadConfigs = RuntimeThreadTuner.candidateConfigs(quad, 32L * 1024 * 1024)
-        assertEquals(6, quadConfigs.size)
-        assertEquals(listOf(2, 2, 3, 3, 4, 4), quadConfigs.map { it.batchThreads })
+        assertEquals(4, quadConfigs.size)
+        assertEquals(listOf(2, 2, 3, 3), quadConfigs.map { it.batchThreads })
 
         val dual = CpuTopology(2, listOf(2), listOf(2000000), "sysfs_freq")
         val dualConfigs = RuntimeThreadTuner.candidateConfigs(dual, 32L * 1024 * 1024)
@@ -178,5 +178,24 @@ class RuntimeThreadTunerTest {
         )
         assertEquals(1, parsed.size)
         assertEquals(14_500_000L, parsed[0].meanNs)
+    }
+
+    @Test
+    fun deriveTypoThreadsScalesDynamicallyWithoutOversubscribing() {
+        val octa = CpuTopology(8, listOf(2, 6), listOf(4320000, 3532800), "sysfs_freq")
+        assertEquals(2 to 4, RuntimeThreadTuner.deriveTypoThreads(octa, 2, 2))
+        assertEquals(3 to 4, RuntimeThreadTuner.deriveTypoThreads(octa, 3, 3))
+        assertEquals(3 to 3, RuntimeThreadTuner.deriveTypoThreads(octa, 4, 4))
+        assertEquals(1 to 1, RuntimeThreadTuner.deriveTypoThreads(octa, 4, 6))
+
+        val dodeca = CpuTopology(12, listOf(4, 4, 4), listOf(3500000, 2800000, 2000000), "sysfs_freq")
+        assertEquals(4 to 6, RuntimeThreadTuner.deriveTypoThreads(dodeca, 4, 4))
+
+        val quad = CpuTopology(4, listOf(4), listOf(2000000), "sysfs_freq")
+        assertEquals(2 to 2, RuntimeThreadTuner.deriveTypoThreads(quad, 2, 2))
+        assertEquals(1 to 1, RuntimeThreadTuner.deriveTypoThreads(quad, 3, 3))
+
+        val dual = CpuTopology(2, listOf(2), listOf(2000000), "sysfs_freq")
+        assertEquals(1 to 1, RuntimeThreadTuner.deriveTypoThreads(dual, 2, 2))
     }
 }
