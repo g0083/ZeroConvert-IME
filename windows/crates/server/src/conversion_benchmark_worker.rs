@@ -189,39 +189,32 @@ pub fn serve(typo: bool) -> Result<(), Box<dyn std::error::Error>> {
                 drop(output);
                 let case = serde_json::from_value(parsed)?;
                 let result = runtime::with_backend(Box::new(assist.clone()), || {
-                    benchmark::run_typo_case(
-                        &case,
-                        &reverse,
-                        |reading, context| {
-                            session
-                                .with_result(reading, context, |bytes| {
-                                    serde_json::from_slice(bytes).ok()
-                                })
-                                .flatten()
-                        },
-                        |context, reading, baseline, raw| {
-                            if !config.enabled {
-                                return None;
-                            }
-                            match ai_assist::corrector::suggest_composition_outcome(
-                                context,
-                                reading,
-                                baseline,
-                                raw,
-                                "",
-                                "",
-                                None,
-                                shared::assist_policy::AutoTypoCorrectionStrength::Standard,
-                                config,
-                            ) {
-                                ai_assist::corrector::CorrectionOutcome::Suggestion {
-                                    suggestion,
-                                    ..
-                                } => Some(suggestion),
-                                _ => None,
-                            }
-                        },
-                    )
+                    let convert = |reading: &str, context: &str| {
+                        session
+                            .with_result(reading, context, |bytes| {
+                                serde_json::from_slice(bytes).ok()
+                            })
+                            .flatten()
+                    };
+                    if config.enabled {
+                        benchmark::run_typo_case_repair_first(
+                            &case,
+                            &reverse,
+                            convert,
+                            |context, reading, raw| {
+                                ai_assist::corrector::suggest_composition_with_input_hints(
+                                    context, reading, reading, raw, "", "", config,
+                                )
+                            },
+                            |context, reading, baseline| {
+                                ai_assist::corrector::suggest_composition_heuristic(
+                                    context, reading, baseline, config,
+                                )
+                            },
+                        )
+                    } else {
+                        benchmark::run_typo_case(&case, &reverse, convert, |_, _, _, _| None)
+                    }
                 })
                 .unwrap_or_else(|error| json!({ "error": error }));
                 output = io::stdout().lock();
