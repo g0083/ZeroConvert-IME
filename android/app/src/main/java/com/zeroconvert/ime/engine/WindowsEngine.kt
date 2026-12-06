@@ -326,31 +326,169 @@ object WindowsEngine {
                 runCatching { applyRuntimeTuning(fallback) }
                 return@launch
             }
-            val (typoDecode, typoBatch) = RuntimeThreadTuner.deriveTypoThreads(
+            val (fallbackTypoDecode, fallbackTypoBatch) = RuntimeThreadTuner.deriveTypoThreads(
                 topology,
                 winnerMeasurement.decodeThreads,
                 winnerMeasurement.batchThreads,
             )
-            val winner = TuningDecision(
-                decodeThreads = winnerMeasurement.decodeThreads,
-                batchThreads = winnerMeasurement.batchThreads,
-                directModelFirst = winnerMeasurement.directModelFirst,
-                meanNs = winnerMeasurement.meanNs,
-                measuredConfigs = measurements.size,
-                source = "probed",
-                typoDecodeThreads = typoDecode,
-                typoBatchThreads = typoBatch,
+            val parallelWinner = runParallelTuningProbe(
+                topology = topology,
+                stage1Winner = winnerMeasurement,
+                stage1Measurements = measurements,
+                selectedModel = selectedModel,
+                launchEpoch = launchEpoch,
+                generation = generation,
             )
+            if (benchmarkActive || !ready || modelPath != selectedModel.absolutePath ||
+                tuningGeneration.get() != generation || nativeConversionEpoch() != launchEpoch
+            ) {
+                runCatching { applyRuntimeTuning(fallback) }
+                return@launch
+            }
+            val winner = if (parallelWinner != null) {
+                TuningDecision(
+                    decodeThreads = parallelWinner.decodeThreads,
+                    batchThreads = parallelWinner.batchThreads,
+                    directModelFirst = parallelWinner.directModelFirst,
+                    meanNs = parallelWinner.parallelMeanNs,
+                    measuredConfigs = measurements.size + parallelWinner.completedSamples,
+                    source = "probed_parallel",
+                    typoDecodeThreads = parallelWinner.typoDecodeThreads,
+                    typoBatchThreads = parallelWinner.typoBatchThreads,
+                )
+            } else {
+                TuningDecision(
+                    decodeThreads = winnerMeasurement.decodeThreads,
+                    batchThreads = winnerMeasurement.batchThreads,
+                    directModelFirst = winnerMeasurement.directModelFirst,
+                    meanNs = winnerMeasurement.meanNs,
+                    measuredConfigs = measurements.size,
+                    source = "probed",
+                    typoDecodeThreads = fallbackTypoDecode,
+                    typoBatchThreads = fallbackTypoBatch,
+                )
+            }
             RuntimeThreadTuner.saveCached(application, revision, topology, selectedModel, winner, measurements)
             applyRuntimeTuning(winner)
             android.util.Log.i(
                 TAG,
-                "Auto-tuned runtime threads for ${selectedModel.name}: decode=${winner.decodeThreads} " +
+                "Auto-tuned runtime threads (${winner.source}) for ${selectedModel.name}: decode=${winner.decodeThreads} " +
                     "batch=${winner.batchThreads} typoDecode=${winner.typoDecodeThreads} " +
                     "typoBatch=${winner.typoBatchThreads} directModelFirst=${winner.directModelFirst} " +
                     "meanMs=${"%.2f".format(winner.meanNs / 1_000_000.0)}"
             )
         }
+    }
+
+    private suspend fun runParallelTuningProbe(
+        topology: CpuTopology,
+        stage1Winner: TuningMeasurement,
+        stage1Measurements: List<TuningMeasurement>,
+        selectedModel: File,
+        launchEpoch: Long,
+        generation: Long,
+    ): ParallelTuningMeasurement? {
+        val pairs = RuntimeThreadTuner.parallelCandidatePairs(
+            topology = topology,
+            bestConversionDecode = stage1Winner.decodeThreads,
+            bestConversionBatch = stage1Winner.batchThreads,
+            directModelFirst = stage1Winner.directModelFirst,
+        )
+        if (pairs.size <= 1) return null
+        val soloByThreads = stage1Measurements
+            .filter { it.directModelFirst == stage1Winner.directModelFirst && (it.batchThreads ?: it.decodeThreads) == it.decodeThreads }
+            .associate { it.decodeThreads to it.meanNs }
+        val probePhrases = listOf(
+            arrayOf("お忙しいところ恐れ入りますが、", "ごかくにんくださ", "ごかくにんくださ", "flick"),
+            arrayOf("打ち合わせの日程について、", "ごつごんうはいかがでょうか", "gotsugonnuhaikagadeshouka", "qwerty"),
+        )
+        val inference = ZenzNative.assistSession()
+        val results = mutableListOf<ParallelTuningMeasurement>()
+        for (pair in pairs) {
+            if (benchmarkActive || !ready || modelPath != selectedModel.absolutePath ||
+                tuningGeneration.get() != generation || nativeConversionEpoch() != launchEpoch
+            ) {
+                return null
+            }
+            applyRuntimeTuning(
+                TuningDecision(
+                    decodeThreads = pair.decodeThreads,
+                    batchThreads = pair.batchThreads,
+                    directModelFirst = pair.directModelFirst,
+                    meanNs = 0L,
+                    measuredConfigs = 0,
+                    source = "probing_parallel",
+                    typoDecodeThreads = pair.typoDecodeThreads,
+                    typoBatchThreads = pair.typoBatchThreads,
+                )
+            )
+            var totalNs = 0L
+            var completed = 0
+            for (phrase in probePhrases) {
+                if (benchmarkActive || !ready || tuningGeneration.get() != generation ||
+                    nativeConversionEpoch() != launchEpoch
+                ) {
+                    return null
+                }
+                val context = phrase[0]
+                val hiragana = phrase[1]
+                val raw = phrase[2]
+                val mode = phrase[3]
+                val elements = JSONArray().put(
+                    JSONObject().put("style", "direct").put("separator", "").put("text", hiragana)
+                )
+                val convertPayload = JSONObject()
+                    .put("op", "convert")
+                    .put("elements", elements)
+                    .put("touchEvidence", JSONArray())
+                    .put("cursorUtf16", hiragana.length)
+                    .put("expectedReading", hiragana)
+                    .put("continuationReading", "")
+                    .put("continuationSurface", "")
+                    .put("context", context)
+                    .put("allowAI", true)
+                    .put("requestEpoch", launchEpoch)
+                    .put("diagnostics", false)
+                    .toString()
+                val started = System.nanoTime()
+                val ok = coroutineScope {
+                    val typoJob = async(Dispatchers.IO) {
+                        runCatching {
+                            assist(
+                                op = "correction",
+                                context = context,
+                                input = hiragana,
+                                baseline = hiragana,
+                                inference = inference,
+                                rawInput = raw,
+                                inputMode = mode,
+                            )
+                        }
+                    }
+                    val convReply = runCatching { nativeSwift(convertPayload) }.getOrNull()
+                    typoJob.await()
+                    convReply != null && !convReply.contains("\"cancelled\":true")
+                }
+                if (!ok) return null
+                totalNs += (System.nanoTime() - started)
+                completed++
+            }
+            if (completed > 0) {
+                results.add(
+                    ParallelTuningMeasurement(
+                        decodeThreads = pair.decodeThreads,
+                        batchThreads = pair.batchThreads,
+                        typoDecodeThreads = pair.typoDecodeThreads,
+                        typoBatchThreads = pair.typoBatchThreads,
+                        directModelFirst = pair.directModelFirst,
+                        parallelMeanNs = totalNs / completed,
+                        soloMeanNs = soloByThreads[pair.decodeThreads] ?: stage1Winner.meanNs,
+                        completedSamples = completed,
+                    )
+                )
+            }
+        }
+        return RuntimeThreadTuner.selectBestParallel(results)
     }
 
     /** Abort any background auto-tuning probe and drain the shared dispatcher before benchmark runs. */

@@ -23,11 +23,11 @@ internal class BenchmarkSession(
     val batchSize: Int
 
     init {
+        System.loadLibrary("zenz_jni")
         WindowsEngine.suspendRuntimeTuningForBenchmark()
         var candidatesHandle = 0L
         var inferenceHandle = 0L
         try {
-            System.loadLibrary("zenz_jni")
             batchSize = JSONObject(nativeRun("{\"op\":\"benchmark_info\"}", 0)).getInt("batch_size")
             val model = ModelManager.selectedModelFile(context)
             checkNotNull(model) { "選択中のモデルをダウンロードしてください。" }
