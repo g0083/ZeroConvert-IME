@@ -608,7 +608,9 @@ pub unsafe extern "C" fn zerocon_assist_request(
                                     },
                                 )
                             } else {
-                                benchmark::run_typo_case(case, dictionary, convert, |_, _, _, _| None)
+                                benchmark::run_typo_case(case, dictionary, convert, |_, _, _, _| {
+                                    None
+                                })
                             }
                         })
                         .collect::<Result<Vec<_>, _>>()?;
