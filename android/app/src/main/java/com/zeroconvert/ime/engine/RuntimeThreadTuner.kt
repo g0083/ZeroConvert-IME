@@ -72,7 +72,7 @@ internal data class TuningDecision(
 internal object RuntimeThreadTuner {
     private const val TAG = "RuntimeThreadTuner"
     private const val PREFS_NAME = "runtime_tuning_prefs"
-    internal const val TUNING_SCHEMA_VERSION = 5
+    internal const val TUNING_SCHEMA_VERSION = 6
     private const val MODEL_FIRST_DEFAULT_THRESHOLD_BYTES = 42L * 1024L * 1024L
     private val probeLock = Any()
 
@@ -188,9 +188,9 @@ internal object RuntimeThreadTuner {
         val halfCores = maxOf(2, cores / 2)
         val convDecode = conversionDecodeThreads.coerceIn(1, cores)
         val convBatch = (conversionBatchThreads ?: convDecode).coerceIn(convDecode, cores)
-        val typoBatch = halfCores
+        val typoBatch = if (cores >= 6) minOf(8, maxOf(halfCores, cores - 2)) else halfCores
         val remaining = (cores - minOf(convDecode, convBatch)).coerceAtLeast(2)
-        val typoDecode = minOf(typoBatch, remaining).coerceAtLeast(2)
+        val typoDecode = minOf(halfCores, remaining).coerceAtLeast(2)
         return typoDecode to typoBatch
     }
 
@@ -218,28 +218,26 @@ internal object RuntimeThreadTuner {
             )
         }
         val halfCores = maxOf(2, cores / 2)
+        val wideTypoBatch = if (cores >= 6) minOf(8, maxOf(halfCores, cores - 2)) else halfCores
         val convOptions = buildList {
             add(maxOf(2, halfCores / 2))
             if (halfCores >= 3) add(halfCores - 1)
             add(halfCores)
             add(bestConversionDecode)
         }.map { it.coerceIn(1, cores) }.distinct().sorted()
-        val typoDecodeOptions = buildList {
-            if (halfCores >= 3) add(halfCores - 1)
-            add(halfCores)
-        }.map { it.coerceIn(1, cores) }.distinct().sorted()
+        val typoBatchOptions = listOf(halfCores, wideTypoBatch).distinct().sorted()
         val pairs = buildList {
             for (conv in convOptions) {
-                for (typoDecode in typoDecodeOptions) {
-                    if (conv + typoDecode > cores) continue
-                    // Skip smaller typoDecode when conv already leaves plenty of cores for full halfCores.
-                    if (conv < halfCores - 1 && typoDecode < halfCores && conv + halfCores <= cores) continue
+                for (typoBatch in typoBatchOptions) {
+                    if (conv + halfCores > cores) continue
+                    // Skip narrower typoBatch when smaller conv already leaves ample cores.
+                    if (conv < halfCores - 1 && typoBatch < wideTypoBatch) continue
                     add(
                         ParallelTuningCandidate(
                             decodeThreads = conv,
                             batchThreads = conv,
-                            typoDecodeThreads = typoDecode,
-                            typoBatchThreads = halfCores,
+                            typoDecodeThreads = halfCores,
+                            typoBatchThreads = typoBatch,
                             directModelFirst = directModelFirst,
                         )
                     )

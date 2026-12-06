@@ -184,12 +184,12 @@ class RuntimeThreadTunerTest {
     @Test
     fun deriveTypoThreadsScalesDynamicallyWithoutStarvingBatch() {
         val octa = CpuTopology(8, listOf(2, 6), listOf(4320000, 3532800), "sysfs_freq")
-        assertEquals(4 to 4, RuntimeThreadTuner.deriveTypoThreads(octa, 2, 2))
-        assertEquals(4 to 4, RuntimeThreadTuner.deriveTypoThreads(octa, 3, 3))
-        assertEquals(4 to 4, RuntimeThreadTuner.deriveTypoThreads(octa, 4, 4))
+        assertEquals(4 to 6, RuntimeThreadTuner.deriveTypoThreads(octa, 2, 2))
+        assertEquals(4 to 6, RuntimeThreadTuner.deriveTypoThreads(octa, 3, 3))
+        assertEquals(4 to 6, RuntimeThreadTuner.deriveTypoThreads(octa, 4, 4))
 
         val dodeca = CpuTopology(12, listOf(4, 4, 4), listOf(3500000, 2800000, 2000000), "sysfs_freq")
-        assertEquals(6 to 6, RuntimeThreadTuner.deriveTypoThreads(dodeca, 4, 4))
+        assertEquals(6 to 8, RuntimeThreadTuner.deriveTypoThreads(dodeca, 4, 4))
 
         val quad = CpuTopology(4, listOf(4), listOf(2000000), "sysfs_freq")
         assertEquals(2 to 2, RuntimeThreadTuner.deriveTypoThreads(quad, 2, 2))
@@ -204,15 +204,15 @@ class RuntimeThreadTunerTest {
         val octa = CpuTopology(8, listOf(2, 6), listOf(4320000, 3532800), "sysfs_freq")
         val pairs = RuntimeThreadTuner.parallelCandidatePairs(octa, 3, 3, true)
         assertEquals(
-            listOf(2 to 4, 3 to 3, 3 to 4, 4 to 3, 4 to 4),
-            pairs.map { it.decodeThreads to it.typoDecodeThreads },
+            listOf(2 to 6, 3 to 4, 3 to 6, 4 to 4, 4 to 6),
+            pairs.map { it.decodeThreads to it.typoBatchThreads },
         )
-        assertTrue(pairs.all { it.typoBatchThreads == 4 })
+        assertTrue(pairs.all { it.typoDecodeThreads == 4 })
 
         val dodeca = CpuTopology(12, listOf(4, 4, 4), listOf(3500000, 2800000, 2000000), "sysfs_freq")
         val dodecaPairs = RuntimeThreadTuner.parallelCandidatePairs(dodeca, 4, 4, true)
-        assertTrue(dodecaPairs.any { it.typoBatchThreads == 6 })
-        assertTrue(dodecaPairs.all { it.batchThreads + it.typoBatchThreads <= 12 })
+        assertTrue(dodecaPairs.any { it.typoBatchThreads == 8 })
+        assertTrue(dodecaPairs.all { it.decodeThreads + it.typoDecodeThreads <= 12 })
 
         // Empirical 2+6 profile: c2+t4 wins over c4+t4 and c4+t2
         val padWinner = RuntimeThreadTuner.selectBestParallel(
