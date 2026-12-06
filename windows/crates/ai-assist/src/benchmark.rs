@@ -444,6 +444,140 @@ pub fn run_typo_case(
     })?
 }
 
+/// Repair-first typo benchmark path.
+/// Runs channel/keyboard typo repair before full kana-kanji conversion; when a
+/// repaired reading is found, skips the redundant conversion of the original
+/// typo reading and converts only the repaired reading once. When no typo is
+/// found, runs normal conversion once plus non-model heuristic fallback without
+/// re-invoking the channel scorer.
+pub fn run_typo_case_repair_first(
+    case: &Case,
+    dictionary: &Path,
+    mut convert: impl FnMut(&str, &str) -> Option<CandidateCompletion>,
+    channel_repair: impl FnOnce(&str, &str, &str) -> Option<super::TypoSuggestion>,
+    heuristic_fallback: impl FnOnce(&str, &str, &str) -> Option<super::TypoSuggestion>,
+) -> Result<Value, String> {
+    let Case::Typo {
+        id,
+        context,
+        input_reading,
+        expected,
+        is_clean,
+        acceptable,
+        raw_romaji,
+    } = case
+    else {
+        return Err("typo benchmark requires a typo case".into());
+    };
+    reading_check::with_benchmark_dictionary(dictionary, || {
+        let started = Instant::now();
+        let context = normalize_context(context);
+        let reading = katakana_to_hiragana(&input_reading.replace([' ', '　'], ""));
+        if let Some(result) = channel_repair(context, &reading, raw_romaji)
+            .filter(|r| !r.surface.is_empty() && r.surface != reading)
+        {
+            let surface = result.surface;
+            let (proposal, corrected_reading) = if result.channel_confidence.is_some()
+                || surface.chars().all(|c| {
+                    matches!(c, '\u{3041}'..='\u{309e}' | '\u{30a1}'..='\u{30fe}' | '。' | '、' | '！' | '？' | '!' | '?')
+                }) {
+                let converted = convert(&surface, context)
+                    .ok_or_else(|| format!("補正後の読みを変換できませんでした（問題 {id}）。"))?
+                    .candidates
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| surface.clone());
+                let cr = (surface != converted).then_some(surface);
+                (Some(converted), cr)
+            } else {
+                (Some(surface), None)
+            };
+            let score = score_typo(
+                *is_clean,
+                expected,
+                acceptable,
+                &reading,
+                &reading,
+                proposal.as_deref(),
+            );
+            return Ok(json!({
+                "id": id,
+                "main_output": reading,
+                "moshikashite_output": proposal,
+                "correction_reading": corrected_reading,
+                "status": score.status.as_str(),
+                "latency_ms": started.elapsed().as_secs_f64() * 1000.0
+            }));
+        }
+        let converted = convert(&reading, context)
+            .ok_or_else(|| format!("通常候補を生成できませんでした（問題 {id}）。"))?;
+        let baseline = converted
+            .candidates
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| reading.clone());
+        if let Some(corrected) = converted
+            .corrected_reading
+            .filter(|value| katakana_to_hiragana(value) != reading)
+        {
+            let score = score_typo(
+                *is_clean,
+                expected,
+                acceptable,
+                &reading,
+                &reading,
+                Some(&baseline),
+            );
+            return Ok(json!({
+                "id": id,
+                "main_output": baseline,
+                "moshikashite_output": baseline,
+                "correction_reading": corrected,
+                "status": score.status.as_str(),
+                "latency_ms": started.elapsed().as_secs_f64() * 1000.0
+            }));
+        }
+        let mut corrected_reading = None;
+        let proposal = if let Some(result) = heuristic_fallback(context, &reading, &baseline)
+            .filter(|r| !r.surface.is_empty() && r.surface != baseline)
+        {
+            let surface = result.surface;
+            if surface.chars().all(|c| {
+                matches!(c, '\u{3041}'..='\u{309e}' | '\u{30a1}'..='\u{30fe}' | '。' | '、' | '！' | '？' | '!' | '?')
+            }) {
+                let converted = convert(&surface, context)
+                    .ok_or_else(|| format!("補正後の読みを変換できませんでした（問題 {id}）。"))?
+                    .candidates
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| surface.clone());
+                corrected_reading = (surface != converted).then_some(surface);
+                Some(converted)
+            } else {
+                Some(surface)
+            }
+        } else {
+            None
+        };
+        let score = score_typo(
+            *is_clean,
+            expected,
+            acceptable,
+            &reading,
+            &baseline,
+            proposal.as_deref(),
+        );
+        Ok(json!({
+            "id": id,
+            "main_output": baseline,
+            "moshikashite_output": proposal,
+            "correction_reading": corrected_reading,
+            "status": score.status.as_str(),
+            "latency_ms": started.elapsed().as_secs_f64() * 1000.0
+        }))
+    })?
+}
+
 pub fn run_candidate_batch(
     cases: &[Case],
     mut convert: impl FnMut(&str, &str) -> Option<CandidateCompletion>,
@@ -733,6 +867,36 @@ mod tests {
         )
         .unwrap();
         assert_eq!(changed_clean["status"], "false_positive");
+
+        // Repair-first path skips converting the original typo reading once repair succeeds.
+        let mut convert_calls = 0usize;
+        let repaired_fast = run_typo_case_repair_first(
+            &case(false),
+            &dictionary,
+            |reading, context| {
+                convert_calls += 1;
+                assert_eq!(context, "");
+                assert_eq!(reading, "おかえり！");
+                Some(completion("お帰り！", None))
+            },
+            |_, reading, _| {
+                assert_eq!(reading, "おかいり！");
+                Some(super::super::TypoSuggestion {
+                    surface: "おかえり！".into(),
+                    token_reading: reading.into(),
+                    token_surface: "おかえり！".into(),
+                    learned: false,
+                    channel_confidence: None,
+                })
+            },
+            |_, _, _| panic!("heuristic fallback should not run when repair already succeeded"),
+        )
+        .unwrap();
+        assert_eq!(convert_calls, 1);
+        assert_eq!(repaired_fast["moshikashite_output"], "お帰り！");
+        assert_eq!(repaired_fast["correction_reading"], "おかえり！");
+        assert_eq!(repaired_fast["status"], "exact_match");
+
         std::fs::remove_file(dictionary).unwrap();
     }
 

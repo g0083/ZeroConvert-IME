@@ -591,33 +591,25 @@ pub unsafe extern "C" fn zerocon_assist_request(
                     let rows = cases
                         .iter()
                         .map(|case| {
-                            benchmark::run_typo_case(
-                                case,
-                                dictionary,
-                                convert,
-                                |context, reading, baseline, raw| {
-                                    if !enabled {
-                                        return None;
-                                    }
-                                    match ai_assist::corrector::suggest_composition_outcome(
-                                        context,
-                                        reading,
-                                        baseline,
-                                        raw,
-                                        "",
-                                        "",
-                                        None,
-                                        crate::assist_policy::AutoTypoCorrectionStrength::Standard,
-                                        &config,
-                                    ) {
-                                        ai_assist::corrector::CorrectionOutcome::Suggestion {
-                                            suggestion,
-                                            ..
-                                        } => Some(suggestion),
-                                        _ => None,
-                                    }
-                                },
-                            )
+                            if enabled {
+                                benchmark::run_typo_case_repair_first(
+                                    case,
+                                    dictionary,
+                                    convert,
+                                    |context, reading, raw| {
+                                        ai_assist::corrector::suggest_composition_with_input_hints(
+                                            context, reading, reading, raw, "", "", &config,
+                                        )
+                                    },
+                                    |context, reading, baseline| {
+                                        ai_assist::corrector::suggest_composition_heuristic(
+                                            context, reading, baseline, &config,
+                                        )
+                                    },
+                                )
+                            } else {
+                                benchmark::run_typo_case(case, dictionary, convert, |_, _, _, _| None)
+                            }
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     Ok(json!({"rows": rows}))

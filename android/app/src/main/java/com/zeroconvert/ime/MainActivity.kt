@@ -2191,11 +2191,31 @@ fun MainScreen(
                         }
                     }
                     if (progress.kind == BenchmarkKind.TYPO) {
-                        Text(
-                            text = "正常入力保持: ${progress.homophonePerfect} / ${progress.homophoneTotal}",
-                            color = palette.textSecondary,
-                            fontSize = 12.sp
-                        )
+                        val typoRate = if (progress.typoTotal > 0) {
+                            progress.typoCorrect.toFloat() / progress.typoTotal * 100f
+                        } else {
+                            0f
+                        }
+                        val cleanRate = if (progress.homophoneTotal > 0) {
+                            progress.homophonePerfect.toFloat() / progress.homophoneTotal * 100f
+                        } else {
+                            0f
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "タイポ補正: ${String.format("%.1f", typoRate)}%（${progress.typoCorrect}/${progress.typoTotal}）",
+                                color = palette.textSecondary,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = "正常保持: ${String.format("%.1f", cleanRate)}%（${progress.homophonePerfect}/${progress.homophoneTotal}）",
+                                color = palette.textSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                     if (progress.wallTimeMs > 0.0) {
                         Text(

@@ -3197,11 +3197,127 @@ class ZeroConvertInputMethodService : InputMethodService(),
         val dictionaryCorrection = !sensitive && !reconversion && !rangeConversion && isDictionaryTypoCorrectionState.value
         val touchCorrectionSnapshot = !sensitive && isTouchTypoCorrectionEnabledState.value
         val touchBiasesSnapshot = if (touchCorrectionSnapshot) japaneseTouchBiases.toList() else emptyList()
+        val parallelTypoCorrection = dictionaryCorrection && !suppressCorrection &&
+            !corrections.isApplied && fixedPrefix.isEmpty() &&
+            !hasTrailingIncompleteRomaji(surface)
+        val earlyRefinement = if (parallelTypoCorrection) {
+            corrections.buildAutoRefinementContext(snapshot, touchBiasesSnapshot)
+        } else {
+            null
+        }
+        val earlyInputMode = if (parallelTypoCorrection) {
+            com.zeroconvert.ime.engine.engineInputMode(
+                earlyRefinement?.originInput ?: snapshot,
+                japaneseLayoutState.value,
+                isFlickOnlyState.value
+            )
+        } else {
+            ""
+        }
+        val earlyRawInput = if (parallelTypoCorrection && earlyInputMode == "qwerty") {
+            com.zeroconvert.ime.engine.engineRawRomaji(snapshot)
+        } else {
+            ""
+        }
+        val earlyTouchHints = if (!parallelTypoCorrection) {
+            ""
+        } else if (com.zeroconvert.ime.engine.isFlickEngineMode(earlyInputMode)) {
+            com.zeroconvert.ime.engine.engineFlickTouchHints(snapshot, touchBiasesSnapshot)
+        } else {
+            com.zeroconvert.ime.engine.engineTouchHints(snapshot, touchBiasesSnapshot)
+        }
+        val earlyOriginReading = earlyRefinement?.originReading.orEmpty()
+        val earlyAppliedPrefix = earlyRefinement?.appliedPrefix.orEmpty()
+        val earlyOriginRaw = if (earlyRefinement != null && earlyInputMode == "qwerty") {
+            com.zeroconvert.ime.engine.engineRawRomaji(earlyRefinement.originInput)
+        } else {
+            ""
+        }
+        val earlyOriginTouchHints = if (earlyRefinement == null) {
+            ""
+        } else if (com.zeroconvert.ime.engine.isFlickEngineMode(earlyInputMode)) {
+            com.zeroconvert.ime.engine.engineFlickTouchHints(earlyRefinement.originInput, earlyRefinement.originBiases)
+        } else {
+            com.zeroconvert.ime.engine.engineTouchHints(earlyRefinement.originInput, earlyRefinement.originBiases)
+        }
+        val earlyAutoStrength = autoTypoCorrectionStrengthState.value.storageValue
+        val earlyAutoEnabled = autoTypoCorrectionStrengthState.value.isEnabled
+        val earlyTypoUpdate = java.util.concurrent.atomic.AtomicReference<com.zeroconvert.ime.assist.AssistUpdate?>(null)
         inferenceJob = serviceScope.launch(Dispatchers.IO) {
             try {
                 delay(debounceMs)
                 if (!KanaKanjiConverter.isInitialized) {
                     KanaKanjiConverter.ensureInitialized(applicationContext)
+                }
+                if (parallelTypoCorrection) {
+                    aiAssistJob = serviceScope.launch(Dispatchers.IO) {
+                        try {
+                            com.zeroconvert.ime.assist.TypoLearning.ensureLoaded(applicationContext)
+                            com.zeroconvert.ime.assist.AiAssistManager.streamAiAssist(
+                                reading = surface,
+                                baseline = surface,
+                                context = context,
+                                allowCorrection = true,
+                                allowPrediction = false,
+                                baselineReading = "",
+                                rawInput = earlyRawInput,
+                                touchHints = earlyTouchHints,
+                                inputMode = earlyInputMode,
+                                autoCorrectionStrength = earlyAutoStrength,
+                                originReading = earlyOriginReading,
+                                originRaw = earlyOriginRaw,
+                                originTouchHints = earlyOriginTouchHints,
+                                appliedPrefix = earlyAppliedPrefix,
+                            ) { update ->
+                                ensureActive()
+                                earlyTypoUpdate.set(update)
+                                if (editorContextMatches(connection, context, sensitive)) {
+                                    withContext(Dispatchers.Main) earlyAssistUpdate@ {
+                                        if (connection !== currentInputConnection ||
+                                            !requestGate.isCurrent(ticket, requestKey()) || isSensitiveInput()) return@earlyAssistUpdate
+                                        val suggestions = update.suggestions.filterNot {
+                                            it.revertToOrigin || corrections.isRejected(surface, it.text)
+                                        }
+                                        val selected = update.selected?.takeUnless {
+                                            it.revertToOrigin || corrections.isRejected(surface, it.text)
+                                        }
+                                        val automatic = update.automaticCorrection?.takeUnless {
+                                            !it.revertToOrigin && corrections.isRejected(surface, it.text)
+                                        }
+                                        if (automatic != null && earlyAutoEnabled) {
+                                            displayedAssistTicket = ticket
+                                            assistInputConnection = connection
+                                            if (automatic.revertToOrigin) {
+                                                performAutoRevertAiAssist(automatic.sourceReading)
+                                            } else {
+                                                aiAssistResultState.value = automatic
+                                                adoptAiAssist(explicit = false)
+                                                if (requestGate.isCurrent(ticket, requestKey())) {
+                                                    aiAssistResultState.value = selected
+                                                    displayedAssistTicket = if (suggestions.isNotEmpty()) ticket else null
+                                                    assistInputConnection = if (suggestions.isNotEmpty()) connection else null
+                                                }
+                                            }
+                                        } else if (displayedConversionTicket == ticket && suggestions.isNotEmpty()) {
+                                            val merged = ConversionCandidateMerge.withCorrection(
+                                                candidatesList,
+                                                suggestions.firstOrNull { it.type == com.zeroconvert.ime.assist.AiAssistType.TYPO_CORRECTION }
+                                            )
+                                            candidatesList.clear()
+                                            candidatesList.addAll(merged)
+                                            aiAssistResultState.value = selected
+                                            displayedAssistTicket = ticket
+                                            assistInputConnection = connection
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Parallel typo assist failed", e)
+                        }
+                    }
                 }
                 val results = converter.requestCandidates(snapshot, context, enableAI = !sensitive && !reconversion && !rangeConversion,
                     profile = profile, personalize = !sensitive, fixedSurfacePrefix = fixedPrefix,
@@ -3274,9 +3390,32 @@ class ZeroConvertInputMethodService : InputMethodService(),
                     }
                     if (!sensitive && !reconversion && !rangeConversion &&
                         (isDictionaryTypoCorrectionState.value || isAiAssistEnabled()) && !hasTrailingIncompleteRomaji(surface)) {
-                        val allowCorrection = !suppressCorrection && isDictionaryTypoCorrectionState.value &&
+                        val allowCorrection = !parallelTypoCorrection && !suppressCorrection &&
+                            isDictionaryTypoCorrectionState.value &&
                             !corrections.isApplied && fixedPrefix.isEmpty()
                         val allowPrediction = isAiAssistEnabled()
+                        if (parallelTypoCorrection) {
+                            earlyTypoUpdate.get()?.let { typoUpdate ->
+                                val suggestions = typoUpdate.suggestions.filterNot {
+                                    it.revertToOrigin || corrections.isRejected(surface, it.text)
+                                }
+                                if (suggestions.isNotEmpty()) {
+                                    val merged = ConversionCandidateMerge.withCorrection(
+                                        candidatesList,
+                                        suggestions.firstOrNull { it.type == com.zeroconvert.ime.assist.AiAssistType.TYPO_CORRECTION }
+                                    )
+                                    candidatesList.clear()
+                                    candidatesList.addAll(merged)
+                                    val selected = typoUpdate.selected?.takeUnless {
+                                        it.revertToOrigin || corrections.isRejected(surface, it.text)
+                                    }
+                                    aiAssistResultState.value = selected
+                                    displayedAssistTicket = ticket
+                                    assistInputConnection = connection
+                                }
+                            }
+                        }
+                        if (allowCorrection || allowPrediction) {
                         val baselineReading = inlineBase?.enginePredictionReading.orEmpty()
                         val refinement = if (allowCorrection) {
                             corrections.buildAutoRefinementContext(snapshot, touchBiasesSnapshot)
@@ -3343,16 +3482,26 @@ class ZeroConvertInputMethodService : InputMethodService(),
                                         val suggestions = update.suggestions.filterNot {
                                             it.revertToOrigin || corrections.isRejected(surface, it.text)
                                         }
-                                        val merged = ConversionCandidateMerge.withCorrection(candidatesList,
-                                            suggestions.firstOrNull { it.type == com.zeroconvert.ime.assist.AiAssistType.TYPO_CORRECTION })
+                                        val earlyTypo = if (parallelTypoCorrection) {
+                                            earlyTypoUpdate.get()?.suggestions
+                                                ?.filterNot { it.revertToOrigin || corrections.isRejected(surface, it.text) }
+                                                ?.firstOrNull { it.type == com.zeroconvert.ime.assist.AiAssistType.TYPO_CORRECTION }
+                                        } else {
+                                            null
+                                        }
+                                        val activeTypo = suggestions.firstOrNull {
+                                            it.type == com.zeroconvert.ime.assist.AiAssistType.TYPO_CORRECTION
+                                        } ?: earlyTypo
+                                        val merged = ConversionCandidateMerge.withCorrection(candidatesList, activeTypo)
                                         candidatesList.clear()
                                         candidatesList.addAll(merged)
-                                        val selected = update.selected?.takeUnless {
+                                        val selected = earlyTypo ?: update.selected?.takeUnless {
                                             it.revertToOrigin || corrections.isRejected(surface, it.text)
                                         }
+                                        val hasAnySuggestion = suggestions.isNotEmpty() || earlyTypo != null
                                         aiAssistResultState.value = selected
-                                        displayedAssistTicket = if (suggestions.isNotEmpty()) ticket else null
-                                        assistInputConnection = if (suggestions.isNotEmpty()) connection else null
+                                        displayedAssistTicket = if (hasAnySuggestion) ticket else null
+                                        assistInputConnection = if (hasAnySuggestion) connection else null
                                         val automatic = update.automaticCorrection?.takeUnless {
                                             !it.revertToOrigin && corrections.isRejected(surface, it.text)
                                         }
@@ -3374,6 +3523,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                             } catch (e: Exception) {
                                 Log.w(TAG, "AI assist stream failed", e)
                             }
+                        }
                         }
                     }
                     if ((isRealtimeInlineEnabled() || rangeConversion) && best.isNotEmpty() && !suppressDowngrade) {
