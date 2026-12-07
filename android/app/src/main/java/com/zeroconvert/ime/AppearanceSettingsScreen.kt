@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.TextButton
 import com.zeroconvert.ime.layout.KeyboardLayoutProfile
 import com.zeroconvert.ime.theme.BackgroundKind
@@ -107,7 +109,9 @@ fun AppearanceSettingsTab(
     isKeyBordersEnabled: Boolean,
     onKeyBordersEnabledChange: (Boolean) -> Unit,
     isDynamicTouchAssistEnabled: Boolean,
-    flickSensitivityDp: Int
+    flickSensitivityDp: Int,
+    topBarConfig: TopBarConfig = TopBarConfig.DEFAULT,
+    onTopBarConfigChange: (TopBarConfig) -> Unit = {}
 ) {
     val systemDark = isSystemInDarkTheme()
     val resolvedSkin = rememberResolvedKeyboardSkin(keyboardThemeId, customThemeRevision)
@@ -661,6 +665,14 @@ fun AppearanceSettingsTab(
         )
     }
 
+    SettingsSection("上部バーのボタン配置", appPalette) {
+        TopBarCustomizationSection(
+            config = topBarConfig,
+            palette = appPalette,
+            onChange = onTopBarConfigChange
+        )
+    }
+
     SettingsSection("設定画面の配色", appPalette) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -1151,6 +1163,391 @@ internal fun KeyboardThemeLivePreview(
                     }
                 }
             }
+        }
+    }
+}
+
+private sealed interface TopBarEditTarget {
+    object TopLeft : TopBarEditTarget
+    object TopRight : TopBarEditTarget
+    data class Bottom(val index: Int) : TopBarEditTarget
+    object AddBottom : TopBarEditTarget
+}
+
+@Composable
+private fun TopBarPreviewChip(
+    label: String,
+    selected: Boolean,
+    palette: ZeroConPalette,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isDashed: Boolean = false
+) {
+    val bg = when {
+        selected -> palette.primaryAccent.copy(alpha = 0.22f)
+        isDashed -> Color.Transparent
+        else -> palette.keyNormal
+    }
+    val borderColor = when {
+        selected -> palette.primaryAccent
+        else -> palette.borderSubtle
+    }
+    val textColor = if (selected) palette.primaryAccent else palette.textPrimary
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = bg,
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+        modifier = modifier
+            .height(30.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = textColor,
+                fontSize = 11.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun TopBarActionChoiceGrid(
+    options: List<TopBarAction>,
+    selected: TopBarAction?,
+    palette: ZeroConPalette,
+    onSelect: (TopBarAction) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        options.chunked(3).forEach { rowOptions ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                rowOptions.forEach { option ->
+                    val isSelected = option == selected
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isSelected) palette.primaryAccent.copy(alpha = 0.20f) else palette.surface,
+                        border = BorderStroke(
+                            if (isSelected) 1.5.dp else 1.dp,
+                            if (isSelected) palette.primaryAccent else palette.borderSubtle
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clickable { onSelect(option) }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = option.shortLabel,
+                                color = if (isSelected) palette.primaryAccent else palette.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                repeat(3 - rowOptions.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopBarCustomizationSection(
+    config: TopBarConfig,
+    palette: ZeroConPalette,
+    onChange: (TopBarConfig) -> Unit
+) {
+    var target by remember { mutableStateOf<TopBarEditTarget>(TopBarEditTarget.Bottom(0)) }
+    // Keep selection valid if bottomActions shrinks.
+    val activeTarget = when (val t = target) {
+        is TopBarEditTarget.Bottom -> {
+            if (config.bottomActions.isEmpty()) TopBarEditTarget.TopLeft
+            else TopBarEditTarget.Bottom(t.index.coerceIn(0, config.bottomActions.lastIndex))
+        }
+        TopBarEditTarget.AddBottom -> {
+            if (config.bottomActions.size >= TopBarConfig.MAX_BOTTOM_ACTIONS) {
+                TopBarEditTarget.Bottom(config.bottomActions.lastIndex.coerceAtLeast(0))
+            } else {
+                t
+            }
+        }
+        else -> t
+    }
+    if (activeTarget != target) {
+        target = activeTarget
+    }
+
+    Column(
+        modifier = Modifier.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "下のプレビューから変更したいボタンをタップして編集します。",
+            color = palette.textMuted,
+            fontSize = 12.sp,
+            lineHeight = 17.sp
+        )
+
+        // Interactive mini preview matching the real keyboard top bars
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.surface.copy(alpha = 0.6f))
+                .border(1.dp, palette.borderSubtle, RoundedCornerShape(12.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Row 2 preview: conditional candidate strip (appears only when candidates exist)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .border(1.dp, palette.borderSubtle.copy(alpha = 0.5f), RoundedCornerShape(8.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "2段目: 変換候補（候補がある時だけ展開）",
+                    color = palette.textMuted,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 6.dp)
+                )
+            }
+
+            // Row 1 preview: fixed left anchor + right-aligned custom buttons (+ add) + fixed right anchor
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.keyModifier.copy(alpha = 0.35f))
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                TopBarPreviewChip(
+                    label = config.topLeft.shortLabel,
+                    selected = activeTarget == TopBarEditTarget.TopLeft,
+                    palette = palette,
+                    onClick = { target = TopBarEditTarget.TopLeft }
+                )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (config.bottomActions.size < TopBarConfig.MAX_BOTTOM_ACTIONS) {
+                        TopBarPreviewChip(
+                            label = "+ 追加",
+                            selected = activeTarget == TopBarEditTarget.AddBottom,
+                            palette = palette,
+                            isDashed = true,
+                            onClick = { target = TopBarEditTarget.AddBottom }
+                        )
+                    }
+                    config.bottomActions.forEachIndexed { index, action ->
+                        TopBarPreviewChip(
+                            label = action.shortLabel,
+                            selected = activeTarget == TopBarEditTarget.Bottom(index),
+                            palette = palette,
+                            onClick = { target = TopBarEditTarget.Bottom(index) }
+                        )
+                    }
+                }
+                TopBarPreviewChip(
+                    label = config.topRight.shortLabel,
+                    selected = activeTarget == TopBarEditTarget.TopRight,
+                    palette = palette,
+                    onClick = { target = TopBarEditTarget.TopRight }
+                )
+            }
+        }
+
+        // Context editor panel for the selected slot
+        SettingsInnerCard(palette = palette) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                when (activeTarget) {
+                    TopBarEditTarget.TopLeft -> {
+                        Text(
+                            text = "1段目 左端（常時固定）: ${config.topLeft.label}",
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TopBarActionChoiceGrid(
+                            options = TopBarConfig.TOP_ANCHOR_OPTIONS,
+                            selected = config.topLeft,
+                            palette = palette,
+                            onSelect = { action ->
+                                onChange(config.copy(topLeft = action).sanitize())
+                            }
+                        )
+                    }
+                    TopBarEditTarget.TopRight -> {
+                        Text(
+                            text = "1段目 右端（常時固定）: ${config.topRight.label}",
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "絵文字やクリップボードを配置した端に、各パネルの戻るボタンが自動で揃います。",
+                            color = palette.textMuted,
+                            fontSize = 11.5.sp
+                        )
+                        TopBarActionChoiceGrid(
+                            options = TopBarConfig.TOP_ANCHOR_OPTIONS,
+                            selected = config.topRight,
+                            palette = palette,
+                            onSelect = { action ->
+                                onChange(config.copy(topRight = action).sanitize())
+                            }
+                        )
+                    }
+                    is TopBarEditTarget.Bottom -> {
+                        val idx = activeTarget.index
+                        val current = config.bottomActions[idx]
+                        Text(
+                            text = "1段目 中央右寄せ（左から ${idx + 1} 番目）: ${current.label}",
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (idx > 0) {
+                                SettingsSecondaryButton(
+                                    text = "← 左へ",
+                                    palette = palette,
+                                    onClick = {
+                                        val next = config.bottomActions.toMutableList()
+                                        val moved = next.removeAt(idx)
+                                        next.add(idx - 1, moved)
+                                        onChange(config.copy(bottomActions = next).sanitize())
+                                        target = TopBarEditTarget.Bottom(idx - 1)
+                                    }
+                                )
+                            }
+                            if (idx < config.bottomActions.lastIndex) {
+                                SettingsSecondaryButton(
+                                    text = "右へ →",
+                                    palette = palette,
+                                    onClick = {
+                                        val next = config.bottomActions.toMutableList()
+                                        val moved = next.removeAt(idx)
+                                        next.add(idx + 1, moved)
+                                        onChange(config.copy(bottomActions = next).sanitize())
+                                        target = TopBarEditTarget.Bottom(idx + 1)
+                                    }
+                                )
+                            }
+                            SettingsSecondaryButton(
+                                text = "削除",
+                                palette = palette,
+                                onClick = {
+                                    val next = config.bottomActions.toMutableList()
+                                    next.removeAt(idx)
+                                    val sanitized = config.copy(bottomActions = next).sanitize()
+                                    onChange(sanitized)
+                                    target = if (sanitized.bottomActions.isEmpty()) {
+                                        TopBarEditTarget.TopLeft
+                                    } else {
+                                        TopBarEditTarget.Bottom(idx.coerceAtMost(sanitized.bottomActions.lastIndex))
+                                    }
+                                }
+                            )
+                        }
+                        TopBarActionChoiceGrid(
+                            options = TopBarConfig.BOTTOM_ACTION_OPTIONS,
+                            selected = current,
+                            palette = palette,
+                            onSelect = { updatedAction ->
+                                val next = config.bottomActions.toMutableList()
+                                next[idx] = updatedAction
+                                val sanitized = config.copy(bottomActions = next).sanitize()
+                                onChange(sanitized)
+                                val newIdx = sanitized.bottomActions.indexOf(updatedAction)
+                                if (newIdx >= 0) {
+                                    target = TopBarEditTarget.Bottom(newIdx)
+                                }
+                            }
+                        )
+                    }
+                    TopBarEditTarget.AddBottom -> {
+                        val available = TopBarConfig.BOTTOM_ACTION_OPTIONS.filter { it !in config.bottomActions }
+                        Text(
+                            text = "1段目に追加するボタンを選択（最大${TopBarConfig.MAX_BOTTOM_ACTIONS}個）",
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TopBarActionChoiceGrid(
+                            options = available,
+                            selected = null,
+                            palette = palette,
+                            onSelect = { addedAction ->
+                                val sanitized = config.copy(
+                                    bottomActions = config.bottomActions + addedAction
+                                ).sanitize()
+                                onChange(sanitized)
+                                val newIdx = sanitized.bottomActions.indexOf(addedAction)
+                                if (newIdx >= 0) {
+                                    target = TopBarEditTarget.Bottom(newIdx)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "メニューまたは設定は最低1つ残ります。",
+                color = palette.textMuted,
+                fontSize = 11.5.sp,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
+            SettingsSecondaryButton(
+                text = "デフォルトに戻す",
+                palette = palette,
+                onClick = {
+                    onChange(TopBarConfig.DEFAULT)
+                    target = TopBarEditTarget.Bottom(0)
+                }
+            )
         }
     }
 }

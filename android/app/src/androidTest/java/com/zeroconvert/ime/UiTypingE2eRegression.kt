@@ -251,6 +251,10 @@ internal class UiTypingE2eRegression(
 
         try {
             waitUntil("Test editor has no window focus") { onUi { field.hasWindowFocus() } }
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                uiAutomation.executeShellCommand("ime set ${targetContext.packageName}/.ZeroConvertInputMethodService")
+            ).use { it.readBytes() }
+            SystemClock.sleep(400)
             onUi {
                 prefs.edit().putString(layoutKey, JapaneseInputLayout.QWERTY.name).apply()
                 field.showSoftInputOnFocus = true
@@ -294,6 +298,13 @@ internal class UiTypingE2eRegression(
                         val baseDelayMs = caseObj.optLong("key_delay_ms", defaultDelayMs)
                         val steps = caseObj.getJSONArray("steps")
                         val expectedTokens = caseObj.optJSONArray("must_contain_any")
+                        val enableTranslation = caseObj.optBoolean("enable_translation", false)
+                        val allowAsyncEditor = caseObj.optBoolean("allow_async_editor", enableTranslation)
+                        val prevTranslationEnabled = prefs.getBoolean(ZeroConvertInputMethodService.KEY_TRANSLATION_ENABLED, false)
+                        if (enableTranslation && !prevTranslationEnabled) {
+                            onUi { prefs.edit().putBoolean(ZeroConvertInputMethodService.KEY_TRANSLATION_ENABLED, true).apply() }
+                            SystemClock.sleep(300)
+                        }
                         val caseErrors = mutableListOf<String>()
                         val started = SystemClock.elapsedRealtime()
                         var keyCount = 0
@@ -324,8 +335,43 @@ internal class UiTypingE2eRegression(
                                         }
                                         val curLen = onUi { field.text.length }
                                         if (curLen > peakLen) peakLen = curLen
-                                        if (text.length >= 6 && curLen == 0) {
+                                        if (!allowAsyncEditor && text.length >= 6 && curLen == 0) {
                                             caseErrors.add("editor text dropped to 0 chars after typing '${text.take(12)}'")
+                                        }
+                                    }
+                                    "click" -> {
+                                        val target = step.getString("text")
+                                        val timeout = step.optLong("timeout_ms", 2500L)
+                                        if (target == "翻訳") {
+                                            clickText("クリップボード候補を閉じる", 250)
+                                        }
+                                        val clicked = clickText(target, timeout)
+                                        if (!clicked) {
+                                            val labels = mutableListOf<String>()
+                                            findNode { n ->
+                                                val t = n.text?.toString()
+                                                val d = n.contentDescription?.toString()
+                                                if (!t.isNullOrEmpty()) labels.add("T:$t")
+                                                if (!d.isNullOrEmpty()) labels.add("D:$d")
+                                                false
+                                            }
+                                            error("Target '$target' missing during $name; visible=${labels.distinct().take(40)}")
+                                        }
+                                        keyCount++
+                                        SystemClock.sleep(step.optLong("after_ms", 200L))
+                                    }
+                                    "wait_for_text" -> {
+                                        val timeout = step.optLong("timeout_ms", 15_000L)
+                                        val minWaitLen = step.optInt("min_length", 1)
+                                        val deadline = SystemClock.uptimeMillis() + timeout
+                                        var latest = ""
+                                        while (SystemClock.uptimeMillis() < deadline) {
+                                            latest = onUi { field.text.toString() }
+                                            if (latest.trim().length >= minWaitLen) break
+                                            SystemClock.sleep(150)
+                                        }
+                                        if (latest.trim().length < minWaitLen) {
+                                            caseErrors.add("wait_for_text timed out (len=${latest.length}, text='$latest')")
                                         }
                                     }
                                     "backspace" -> {

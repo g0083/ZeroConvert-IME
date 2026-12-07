@@ -83,18 +83,31 @@ class ExpandedCandidateLayoutTest {
 
         val translating = CandidateBarDisplayPolicy.resolve(
             hasCandidates = true,
-            isCandidatesExpanded = true,
+            isCandidatesExpanded = false,
             hasSelectionCount = false,
             translationActive = true,
             selectionTranslationActive = false,
             clipboardSuggestionDismissed = false
         )
-        assertEquals(CandidateBarContentMode.TRANSLATION, translating.mode)
+        assertEquals(CandidateBarContentMode.CANDIDATE_STRIP, translating.mode)
         assertFalse(translating.showClipboardSuggestion)
         assertFalse(translating.showKeyboardPlacementMenu)
-        assertFalse(translating.showCandidateToggle)
+        assertTrue(translating.showCandidateToggle)
         assertFalse(translating.showSelectionCopy)
         assertFalse(translating.showSelectionSelectAll)
+
+        val selectionTranslating = CandidateBarDisplayPolicy.resolve(
+            hasCandidates = true,
+            isCandidatesExpanded = true,
+            hasSelectionCount = true,
+            translationActive = false,
+            selectionTranslationActive = true,
+            clipboardSuggestionDismissed = false
+        )
+        assertEquals(CandidateBarContentMode.SELECTION_TRANSLATION, selectionTranslating.mode)
+        assertFalse(selectionTranslating.showClipboardSuggestion)
+        assertFalse(selectionTranslating.showKeyboardPlacementMenu)
+        assertFalse(selectionTranslating.showCandidateToggle)
     }
 
     @Test fun barPolicyShowsCopyAndSelectAllOnlyWhenSelecting() {
@@ -190,6 +203,45 @@ class ExpandedCandidateLayoutTest {
                 hasAssist = false,
                 correctionApplied = false,
                 hasAnyAction = false
+            )
+        )
+    }
+
+    @Test fun topAssistBarDisplayPolicyPrioritizesReadingAndShowsClipboardWhenIdleOrPostCommit() {
+        assertEquals(
+            TopAssistBarCenterMode.READING_AND_ASSIST,
+            TopAssistBarDisplayPolicy.resolve(
+                reading = "きょう",
+                hasClipboardSuggestions = true,
+                translationActive = false,
+                selectionTranslationActive = false
+            )
+        )
+        assertEquals(
+            TopAssistBarCenterMode.CLIPBOARD_SUGGESTIONS,
+            TopAssistBarDisplayPolicy.resolve(
+                reading = "",
+                hasClipboardSuggestions = true,
+                translationActive = false,
+                selectionTranslationActive = false
+            )
+        )
+        assertEquals(
+            TopAssistBarCenterMode.EMPTY,
+            TopAssistBarDisplayPolicy.resolve(
+                reading = "",
+                hasClipboardSuggestions = false,
+                translationActive = false,
+                selectionTranslationActive = false
+            )
+        )
+        assertEquals(
+            TopAssistBarCenterMode.EMPTY,
+            TopAssistBarDisplayPolicy.resolve(
+                reading = "",
+                hasClipboardSuggestions = true,
+                translationActive = true,
+                selectionTranslationActive = false
             )
         )
     }

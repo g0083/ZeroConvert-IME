@@ -314,6 +314,11 @@ fun MainScreen(
     var keyboardBottomPaddingDp by remember {
         mutableStateOf(imePrefs.getInt(ZeroConvertInputMethodService.KEY_KEYBOARD_BOTTOM_PADDING_DP, 0).coerceIn(0, 32))
     }
+    var topBarConfig by remember {
+        mutableStateOf(
+            TopBarConfig.parse(imePrefs.getString(ZeroConvertInputMethodService.KEY_TOP_BAR_CONFIG, null))
+        )
+    }
     var splitGapPercent by rememberSaveable {
         mutableStateOf(QwertySplitLayout.clampGapPercent(imePrefs.getInt(
             ZeroConvertInputMethodService.KEY_SPLIT_GAP_PERCENT, QwertySplitLayout.DEFAULT_GAP_PERCENT
@@ -2392,7 +2397,15 @@ fun MainScreen(
                     .apply()
             },
             isDynamicTouchAssistEnabled = isDynamicTouchAssistEnabled,
-            flickSensitivityDp = flickSensitivityDp
+            flickSensitivityDp = flickSensitivityDp,
+            topBarConfig = topBarConfig,
+            onTopBarConfigChange = { updated ->
+                val sanitized = updated.sanitize()
+                topBarConfig = sanitized
+                imePrefs.edit()
+                    .putString(ZeroConvertInputMethodService.KEY_TOP_BAR_CONFIG, sanitized.serialize())
+                    .apply()
+            }
         )
     }
 
