@@ -142,11 +142,7 @@ pub fn default_fallback(topology: &CpuTopology, _model_size_bytes: u64) -> CpuRu
         .take(2)
         .map(|&(_, count)| u32::try_from(count).unwrap_or(0))
         .sum();
-    let preferred = if perf >= 2 {
-        perf
-    } else {
-        top2_sum.max(perf)
-    };
+    let preferred = if perf >= 2 { perf } else { top2_sum.max(perf) };
     let threads = if logical <= 1 {
         1
     } else {
@@ -400,7 +396,10 @@ pub fn parse_sysfs_topology(
             .enumerate()
             .map(|(idx, c)| ((total_clusters - 1 - idx) as u8, c.len()))
             .collect();
-        let perf = efficiency_classes.first().map(|&(_, n)| n).unwrap_or(logical_cores);
+        let perf = efficiency_classes
+            .first()
+            .map(|&(_, n)| n)
+            .unwrap_or(logical_cores);
         return CpuTopology {
             logical_cores,
             physical_cores: logical_cores,
@@ -424,7 +423,10 @@ pub fn parse_sysfs_topology(
             .enumerate()
             .map(|(idx, c)| ((total_clusters - 1 - idx) as u8, c.len()))
             .collect();
-        let perf = efficiency_classes.first().map(|&(_, n)| n).unwrap_or(logical_cores);
+        let perf = efficiency_classes
+            .first()
+            .map(|&(_, n)| n)
+            .unwrap_or(logical_cores);
         return CpuTopology {
             logical_cores,
             physical_cores: logical_cores,
@@ -710,9 +712,14 @@ mod tests {
 
         let sysfs_elite = parse_sysfs_topology(
             &[
-                Some(3_532_800), Some(3_532_800), Some(3_532_800),
-                Some(3_532_800), Some(3_532_800), Some(3_532_800),
-                Some(4_320_000), Some(4_320_000),
+                Some(3_532_800),
+                Some(3_532_800),
+                Some(3_532_800),
+                Some(3_532_800),
+                Some(3_532_800),
+                Some(3_532_800),
+                Some(4_320_000),
+                Some(4_320_000),
             ],
             &[],
             8,
@@ -720,7 +727,9 @@ mod tests {
         assert_eq!(sysfs_elite.signature(), "sysfs_freq:8:8:1=2+0=6");
         assert_eq!(sysfs_elite.performance_physical_cores, 2);
         let elite_pairs = parallel_candidate_pairs(&sysfs_elite, 3, Some(3), true);
-        assert!(elite_pairs.iter().any(|p| p.decode_threads == 3 && p.typo_batch_threads == 6));
+        assert!(elite_pairs
+            .iter()
+            .any(|p| p.decode_threads == 3 && p.typo_batch_threads == 6));
 
         let winner = select_best_parallel(&[
             ParallelTuningMeasurement {

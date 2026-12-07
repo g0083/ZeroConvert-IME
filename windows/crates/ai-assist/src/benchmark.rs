@@ -268,7 +268,6 @@ pub fn latency_percentiles(latencies_ms: &[f64]) -> (f64, f64, f64) {
     (at(50.0), at(95.0), at(99.0))
 }
 
-
 pub const QUICK_CASE_GROUP_SIZE: usize = 10;
 pub const QUICK_WARMUP_INTERVAL: usize = 10;
 pub const QUICK_MEASUREMENT_PASSES: usize = 3;
@@ -454,10 +453,7 @@ pub fn summarize_results(
 
             for row in rows {
                 let status = row["status"].as_str().unwrap_or("");
-                let is_ok = matches!(
-                    status,
-                    "exact_match" | "variant_match" | "clean_preserved"
-                );
+                let is_ok = matches!(status, "exact_match" | "variant_match" | "clean_preserved");
                 if is_ok {
                     overall_correct += 1;
                 }
@@ -465,9 +461,7 @@ pub fn summarize_results(
                     .as_i64()
                     .and_then(|id| item_by_id.get(&id))
                     .and_then(|it| it["is_clean"].as_bool())
-                    .unwrap_or_else(|| {
-                        matches!(status, "clean_preserved" | "false_positive")
-                    });
+                    .unwrap_or_else(|| matches!(status, "clean_preserved" | "false_positive"));
                 if is_clean_item {
                     clean_total += 1;
                     if status == "clean_preserved" {
@@ -1413,7 +1407,9 @@ mod tests {
         assert_eq!(medians[0]["latency_ms"], 20.0);
         assert_eq!(medians[0]["nbest_ms"], 4.0);
 
-        let items = vec![json!({"id": 1, "subset": "basic", "subset_label": "基本", "category": "同音異義語"})];
+        let items = vec![
+            json!({"id": 1, "subset": "basic", "subset_label": "基本", "category": "同音異義語"}),
+        ];
         let summary = summarize_results("conversion", &medians, Some(&items), 123.4);
         assert_eq!(summary["total"], 1);
         assert_eq!(summary["correct"], 1);
@@ -1422,4 +1418,3 @@ mod tests {
         assert_eq!(summary["homophone_correct"], 1);
     }
 }
-

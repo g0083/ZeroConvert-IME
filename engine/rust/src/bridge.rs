@@ -167,120 +167,123 @@ fn dispatch_shared_benchmark_or_tuning(envelope: &Value) -> Option<Result<Value,
     let op = envelope["op"].as_str()?;
     let run = || -> Result<Value, String> {
         if op == "benchmarkQuickWorkload" {
-        let total_cases = envelope["totalCases"]
-            .as_u64()
-            .ok_or("missing totalCases")? as usize;
-        let (warmup, measured) = ai_assist::benchmark::quick_workload_indices(total_cases)?;
-        return Ok(json!({
-            "warmupIndices": warmup,
-            "measuredIndices": measured,
-            "passes": ai_assist::benchmark::QUICK_MEASUREMENT_PASSES,
-        }));
-    }
+            let total_cases = envelope["totalCases"]
+                .as_u64()
+                .ok_or("missing totalCases")? as usize;
+            let (warmup, measured) = ai_assist::benchmark::quick_workload_indices(total_cases)?;
+            return Ok(json!({
+                "warmupIndices": warmup,
+                "measuredIndices": measured,
+                "passes": ai_assist::benchmark::QUICK_MEASUREMENT_PASSES,
+            }));
+        }
         if op == "benchmarkSelectMedianPasses" {
-        let passes: Vec<Vec<Value>> = serde_json::from_value(envelope["passes"].clone())
-            .map_err(|e| e.to_string())?;
-        let rows = ai_assist::benchmark::select_median_passes(&passes)?;
-        return Ok(json!({ "rows": rows }));
-    }
+            let passes: Vec<Vec<Value>> =
+                serde_json::from_value(envelope["passes"].clone()).map_err(|e| e.to_string())?;
+            let rows = ai_assist::benchmark::select_median_passes(&passes)?;
+            return Ok(json!({ "rows": rows }));
+        }
         if op == "benchmarkSummarize" {
-        let kind = envelope["kind"].as_str().ok_or("missing kind")?;
-        let rows: Vec<Value> = serde_json::from_value(envelope["rows"].clone())
-            .map_err(|e| e.to_string())?;
-        let items: Option<Vec<Value>> = envelope
-            .get("items")
-            .filter(|v| !v.is_null())
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|e| e.to_string())?;
-        let wall_ms = envelope["wallMs"].as_f64().unwrap_or(0.0);
-        return Ok(ai_assist::benchmark::summarize_results(
-            kind,
-            &rows,
-            items.as_deref(),
-            wall_ms,
-        ));
-    }
+            let kind = envelope["kind"].as_str().ok_or("missing kind")?;
+            let rows: Vec<Value> =
+                serde_json::from_value(envelope["rows"].clone()).map_err(|e| e.to_string())?;
+            let items: Option<Vec<Value>> = envelope
+                .get("items")
+                .filter(|v| !v.is_null())
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| e.to_string())?;
+            let wall_ms = envelope["wallMs"].as_f64().unwrap_or(0.0);
+            return Ok(ai_assist::benchmark::summarize_results(
+                kind,
+                &rows,
+                items.as_deref(),
+                wall_ms,
+            ));
+        }
         if op == "cpuTuningParseTopology" {
-        let freqs: Vec<Option<u32>> = serde_json::from_value(
-            envelope
-                .get("perCoreMaxFreqKHz")
-                .cloned()
-                .unwrap_or_else(|| json!([])),
-        )
-        .map_err(|e| e.to_string())?;
-        let caps: Vec<Option<u32>> = serde_json::from_value(
-            envelope
-                .get("perCoreCapacity")
-                .cloned()
-                .unwrap_or_else(|| json!([])),
-        )
-        .map_err(|e| e.to_string())?;
-        let available = envelope["availableProcessors"].as_u64().unwrap_or(1) as usize;
-        let topo = crate::cpu_tuning::parse_sysfs_topology(&freqs, &caps, available);
-        let sig = topo.signature();
-        let mut out = serde_json::to_value(&topo).map_err(|e| e.to_string())?;
-        out["signature"] = json!(sig);
-        out["schemaVersion"] = json!(crate::cpu_tuning::CURRENT_TUNING_VERSION);
-        return Ok(out);
-    }
+            let freqs: Vec<Option<u32>> = serde_json::from_value(
+                envelope
+                    .get("perCoreMaxFreqKHz")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            )
+            .map_err(|e| e.to_string())?;
+            let caps: Vec<Option<u32>> = serde_json::from_value(
+                envelope
+                    .get("perCoreCapacity")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            )
+            .map_err(|e| e.to_string())?;
+            let available = envelope["availableProcessors"].as_u64().unwrap_or(1) as usize;
+            let topo = crate::cpu_tuning::parse_sysfs_topology(&freqs, &caps, available);
+            let sig = topo.signature();
+            let mut out = serde_json::to_value(&topo).map_err(|e| e.to_string())?;
+            out["signature"] = json!(sig);
+            out["schemaVersion"] = json!(crate::cpu_tuning::CURRENT_TUNING_VERSION);
+            return Ok(out);
+        }
         if op == "cpuTuningCandidateConfigs" {
-        let topo: crate::cpu_tuning::CpuTopology =
-            serde_json::from_value(envelope["topology"].clone()).map_err(|e| e.to_string())?;
-        let model_bytes = envelope["modelSizeBytes"].as_u64().unwrap_or(0);
-        let configs = crate::cpu_tuning::candidate_configs(&topo, model_bytes);
-        return Ok(json!({ "configs": configs }));
-    }
+            let topo: crate::cpu_tuning::CpuTopology =
+                serde_json::from_value(envelope["topology"].clone()).map_err(|e| e.to_string())?;
+            let model_bytes = envelope["modelSizeBytes"].as_u64().unwrap_or(0);
+            let configs = crate::cpu_tuning::candidate_configs(&topo, model_bytes);
+            return Ok(json!({ "configs": configs }));
+        }
         if op == "cpuTuningSelectBest" {
-        let measurements: Vec<crate::cpu_tuning::RuntimeTuningMeasurement> =
-            serde_json::from_value(envelope["measurements"].clone())
-                .map_err(|e| e.to_string())?;
-        let winner = crate::cpu_tuning::select_best(&measurements);
-        return Ok(json!({ "winner": winner }));
-    }
+            let measurements: Vec<crate::cpu_tuning::RuntimeTuningMeasurement> =
+                serde_json::from_value(envelope["measurements"].clone())
+                    .map_err(|e| e.to_string())?;
+            let winner = crate::cpu_tuning::select_best(&measurements);
+            return Ok(json!({ "winner": winner }));
+        }
         if op == "cpuTuningParallelPairs" {
-        let topo: crate::cpu_tuning::CpuTopology =
-            serde_json::from_value(envelope["topology"].clone()).map_err(|e| e.to_string())?;
-        let best_decode = envelope["bestConversionDecode"].as_u64().unwrap_or(2) as u32;
-        let best_batch = envelope["bestConversionBatch"].as_u64().map(|v| v as u32);
-        let dmf = envelope["directModelFirst"].as_bool().unwrap_or(true);
-        let pairs = crate::cpu_tuning::parallel_candidate_pairs(&topo, best_decode, best_batch, dmf);
-        return Ok(json!({ "pairs": pairs }));
-    }
+            let topo: crate::cpu_tuning::CpuTopology =
+                serde_json::from_value(envelope["topology"].clone()).map_err(|e| e.to_string())?;
+            let best_decode = envelope["bestConversionDecode"].as_u64().unwrap_or(2) as u32;
+            let best_batch = envelope["bestConversionBatch"].as_u64().map(|v| v as u32);
+            let dmf = envelope["directModelFirst"].as_bool().unwrap_or(true);
+            let pairs =
+                crate::cpu_tuning::parallel_candidate_pairs(&topo, best_decode, best_batch, dmf);
+            return Ok(json!({ "pairs": pairs }));
+        }
         if op == "cpuTuningSelectBestParallel" {
-        let measurements: Vec<crate::cpu_tuning::ParallelTuningMeasurement> =
-            serde_json::from_value(envelope["measurements"].clone())
-                .map_err(|e| e.to_string())?;
-        let winner = crate::cpu_tuning::select_best_parallel(&measurements);
-        return Ok(json!({ "winner": winner }));
-    }
+            let measurements: Vec<crate::cpu_tuning::ParallelTuningMeasurement> =
+                serde_json::from_value(envelope["measurements"].clone())
+                    .map_err(|e| e.to_string())?;
+            let winner = crate::cpu_tuning::select_best_parallel(&measurements);
+            return Ok(json!({ "winner": winner }));
+        }
         if op == "cpuTuningDeriveTypoThreads" {
-        let topo: crate::cpu_tuning::CpuTopology =
-            serde_json::from_value(envelope["topology"].clone()).map_err(|e| e.to_string())?;
-        let conv_decode = envelope["conversionDecodeThreads"].as_u64().unwrap_or(2) as u32;
-        let conv_batch = envelope["conversionBatchThreads"].as_u64().map(|v| v as u32);
-        let (typo_decode, typo_batch) =
-            crate::cpu_tuning::derive_typo_threads(&topo, conv_decode, conv_batch);
-        return Ok(json!({
-            "typoDecodeThreads": typo_decode,
-            "typoBatchThreads": typo_batch,
-        }));
-    }
+            let topo: crate::cpu_tuning::CpuTopology =
+                serde_json::from_value(envelope["topology"].clone()).map_err(|e| e.to_string())?;
+            let conv_decode = envelope["conversionDecodeThreads"].as_u64().unwrap_or(2) as u32;
+            let conv_batch = envelope["conversionBatchThreads"]
+                .as_u64()
+                .map(|v| v as u32);
+            let (typo_decode, typo_batch) =
+                crate::cpu_tuning::derive_typo_threads(&topo, conv_decode, conv_batch);
+            return Ok(json!({
+                "typoDecodeThreads": typo_decode,
+                "typoBatchThreads": typo_batch,
+            }));
+        }
         if op == "cpuTuningDefaultFallback" {
-        let topo: crate::cpu_tuning::CpuTopology =
-            serde_json::from_value(envelope["topology"].clone()).map_err(|e| e.to_string())?;
-        let model_bytes = envelope["modelSizeBytes"].as_u64().unwrap_or(0);
-        let fallback = crate::cpu_tuning::default_fallback(&topo, model_bytes);
-        return Ok(json!({
-            "decodeThreads": fallback.decode_threads,
-            "batchThreads": fallback.batch_threads,
-            "typoDecodeThreads": fallback.typo_decode_threads,
-            "typoBatchThreads": fallback.typo_batch_threads,
-            "directModelFirst": fallback.direct_model_first,
-            "schemaVersion": fallback.tuning_version,
-        }));
-    }
+            let topo: crate::cpu_tuning::CpuTopology =
+                serde_json::from_value(envelope["topology"].clone()).map_err(|e| e.to_string())?;
+            let model_bytes = envelope["modelSizeBytes"].as_u64().unwrap_or(0);
+            let fallback = crate::cpu_tuning::default_fallback(&topo, model_bytes);
+            return Ok(json!({
+                "decodeThreads": fallback.decode_threads,
+                "batchThreads": fallback.batch_threads,
+                "typoDecodeThreads": fallback.typo_decode_threads,
+                "typoBatchThreads": fallback.typo_batch_threads,
+                "directModelFirst": fallback.direct_model_first,
+                "schemaVersion": fallback.tuning_version,
+            }));
+        }
         unreachable!()
     };
     if matches!(
@@ -2348,7 +2351,10 @@ mod tests {
         assert_eq!(workload["passes"], 3);
 
         let policy_raw = unsafe {
-            let req = CString::new(json!({ "op": "benchmarkQuickWorkload", "totalCases": 840 }).to_string()).unwrap();
+            let req = CString::new(
+                json!({ "op": "benchmarkQuickWorkload", "totalCases": 840 }).to_string(),
+            )
+            .unwrap();
             let ptr = zerocon_assist_policy(req.as_ptr());
             let out = CStr::from_ptr(ptr).to_str().unwrap().to_owned();
             zerocon_engine_free(ptr);
@@ -2358,4 +2364,3 @@ mod tests {
         assert_eq!(policy_val["measuredIndices"].as_array().unwrap().len(), 84);
     }
 }
-
