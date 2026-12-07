@@ -2457,43 +2457,36 @@ class ZeroConvertInputMethodService : InputMethodService(),
     ): Boolean {
         val preview = composingEditor.preview
         if (preview.isEmpty()) return false
-        val previewOffset = when {
-            candidatesStart >= 0 && candidatesEnd >= candidatesStart &&
-                candidatesEnd - candidatesStart == preview.length -> {
-                val offset = absoluteCaret - candidatesStart
-                if (offset !in 0..preview.length) return false
-                offset
-            }
-            composingEditor.composingStartHint != null -> {
-                val hint = composingEditor.composingStartHint!!
-                val offset = absoluteCaret - hint
-                if (offset !in 0..preview.length) return false
-                offset
-            }
-            else -> {
-                val range = currentInputConnection?.safeGetExtractedText(
-                    android.view.inputmethod.ExtractedTextRequest().apply {
-                        hintMaxChars = MAX_LEFT_CONTEXT_LEN * 2 + preview.length
-                        hintMaxLines = 1
-                    }, 0
-                ) ?: return false
-                if (range.startOffset < 0 || absoluteCaret < range.startOffset) return false
-                val caretInSnippet = absoluteCaret - range.startOffset
-                val snippet = range.text?.toString()
-                if (snippet != null && !snippet.startsWith(preview)) {
-                    // ExtractedText.startOffset is the start of the extracted snippet,
-                    // not necessarily the composing span. Locate preview around the caret.
-                    val searchStart = (caretInSnippet - preview.length).coerceAtLeast(0)
-                    val candidateOrigin = snippet.indexOf(preview, searchStart)
-                    if (candidateOrigin < 0 || caretInSnippet < candidateOrigin || caretInSnippet > candidateOrigin + preview.length) {
-                        return false
-                    }
-                    caretInSnippet - candidateOrigin
-                } else {
-                    if (caretInSnippet !in 0..preview.length) return false
-                    caretInSnippet
+        val previewOffset = composingEditor.resolveExternalCaretOffset(
+            preview,
+            absoluteCaret,
+            candidatesStart,
+            candidatesEnd
+        ) ?: if (composingEditor.canFallbackToExtractedText(candidatesStart, candidatesEnd)) {
+            val range = currentInputConnection?.safeGetExtractedText(
+                android.view.inputmethod.ExtractedTextRequest().apply {
+                    hintMaxChars = MAX_LEFT_CONTEXT_LEN * 2 + preview.length
+                    hintMaxLines = 1
+                }, 0
+            ) ?: return false
+            if (range.startOffset < 0 || absoluteCaret < range.startOffset) return false
+            val caretInSnippet = absoluteCaret - range.startOffset
+            val snippet = range.text?.toString()
+            if (snippet != null && !snippet.startsWith(preview)) {
+                // ExtractedText.startOffset is the start of the extracted snippet,
+                // not necessarily the composing span. Locate preview around the caret.
+                val searchStart = (caretInSnippet - preview.length).coerceAtLeast(0)
+                val candidateOrigin = snippet.indexOf(preview, searchStart)
+                if (candidateOrigin < 0 || caretInSnippet < candidateOrigin || caretInSnippet > candidateOrigin + preview.length) {
+                    return false
                 }
+                caretInSnippet - candidateOrigin
+            } else {
+                if (caretInSnippet !in 0..preview.length) return false
+                caretInSnippet
             }
+        } else {
+            return false
         }
         val snappedPreviewOffset = ComposingEditorState.snapBoundary(preview, previewOffset)
         val target = readingOffsetForPreviewOffset(snappedPreviewOffset)
@@ -2518,41 +2511,34 @@ class ZeroConvertInputMethodService : InputMethodService(),
     ): Boolean {
         val preview = englishComposing
         if (preview.isEmpty()) return false
-        val previewOffset = when {
-            candidatesStart >= 0 && candidatesEnd >= candidatesStart &&
-                candidatesEnd - candidatesStart == preview.length -> {
-                val offset = absoluteCaret - candidatesStart
-                if (offset !in 0..preview.length) return false
-                offset
-            }
-            composingEditor.composingStartHint != null -> {
-                val hint = composingEditor.composingStartHint!!
-                val offset = absoluteCaret - hint
-                if (offset !in 0..preview.length) return false
-                offset
-            }
-            else -> {
-                val range = currentInputConnection?.safeGetExtractedText(
-                    android.view.inputmethod.ExtractedTextRequest().apply {
-                        hintMaxChars = MAX_LEFT_CONTEXT_LEN * 2 + preview.length
-                        hintMaxLines = 1
-                    }, 0
-                ) ?: return false
-                if (range.startOffset < 0 || absoluteCaret < range.startOffset) return false
-                val caretInSnippet = absoluteCaret - range.startOffset
-                val snippet = range.text?.toString()
-                if (snippet != null && !snippet.startsWith(preview)) {
-                    val searchStart = (caretInSnippet - preview.length).coerceAtLeast(0)
-                    val candidateOrigin = snippet.indexOf(preview, searchStart)
-                    if (candidateOrigin < 0 || caretInSnippet < candidateOrigin || caretInSnippet > candidateOrigin + preview.length) {
-                        return false
-                    }
-                    caretInSnippet - candidateOrigin
-                } else {
-                    if (caretInSnippet !in 0..preview.length) return false
-                    caretInSnippet
+        val previewOffset = composingEditor.resolveExternalCaretOffset(
+            preview,
+            absoluteCaret,
+            candidatesStart,
+            candidatesEnd
+        ) ?: if (composingEditor.canFallbackToExtractedText(candidatesStart, candidatesEnd)) {
+            val range = currentInputConnection?.safeGetExtractedText(
+                android.view.inputmethod.ExtractedTextRequest().apply {
+                    hintMaxChars = MAX_LEFT_CONTEXT_LEN * 2 + preview.length
+                    hintMaxLines = 1
+                }, 0
+            ) ?: return false
+            if (range.startOffset < 0 || absoluteCaret < range.startOffset) return false
+            val caretInSnippet = absoluteCaret - range.startOffset
+            val snippet = range.text?.toString()
+            if (snippet != null && !snippet.startsWith(preview)) {
+                val searchStart = (caretInSnippet - preview.length).coerceAtLeast(0)
+                val candidateOrigin = snippet.indexOf(preview, searchStart)
+                if (candidateOrigin < 0 || caretInSnippet < candidateOrigin || caretInSnippet > candidateOrigin + preview.length) {
+                    return false
                 }
+                caretInSnippet - candidateOrigin
+            } else {
+                if (caretInSnippet !in 0..preview.length) return false
+                caretInSnippet
             }
+        } else {
+            return false
         }
         englishCursorPosition = ComposingEditorState.snapBoundary(preview, previewOffset)
         composingEditor.adoptCursor(englishCursorPosition)
@@ -2663,11 +2649,21 @@ class ZeroConvertInputMethodService : InputMethodService(),
             newSelStart >= candidatesStart && newSelEnd <= candidatesEnd
         val isExternalMove = !ownedSelection && !selfMoveRecent && !isInsideComposing &&
             (candidatesStart == -1 || newSelStart < candidatesStart || newSelEnd > candidatesEnd)
-        if (!composingText.isEmpty && isExternalMove && !committingTranslation && !isTranslationMode()) {
+        if ((!composingText.isEmpty || englishComposing.isNotEmpty()) && selected &&
+            !committingTranslation && !isTranslationMode()
+        ) {
+            // A non-empty editor selection cannot safely share a composing span:
+            // editors commonly drop or split the composing span on selection or
+            // deselection, which would duplicate text on the next commit. Finish
+            // the composition cleanly while preserving the editor selection.
+            clearInput()
+            currentInputConnection?.finishComposingText()
+        } else if (!composingText.isEmpty && isExternalMove && !committingTranslation && !isTranslationMode()) {
             // A composition must not be finished as raw kana just because a
             // selection callback could not be attributed to this IME. Resync the
-            // reading cursor into the reported caret and keep the composition
-            // alive; only a move out of the range is treated as external.
+            // reading cursor into the reported caret only when the editor still
+            // holds a matching composing span; otherwise end the composition so
+            // a later commit cannot duplicate already-committed text.
             if (!resyncReadingCursorToEditor(newSelStart, candidatesStart, candidatesEnd)) {
                 clearInput()
                 currentInputConnection?.finishComposingText()
