@@ -348,4 +348,38 @@ class ComposingEditorStateTest {
         assertFalse(state.matchesPreview("今日は", 2))
         assertFalse(state.matchesPreview("", 0))
     }
+
+    @Test fun clearedComposingSpanAfterObservingRangeDoesNotResyncFromStartHint() {
+        val state = ComposingEditorState()
+        val editor = Editor(prefix = "前文")
+        assertTrue(state.write(editor, "テスト", 3))
+        state.observeRange(2, 5)
+        assertTrue(state.hasObservedComposingRange)
+
+        // Editor dropped the composing span (e.g. after selecting and tapping the end):
+        // must not fall back to startHint or ExtractedText, or a later commitText would duplicate.
+        assertNull(state.resolveExternalCaretOffset("テスト", 5, -1, -1))
+        assertFalse(state.canFallbackToExtractedText(-1, -1))
+    }
+
+    @Test fun mismatchedComposingSpanLengthDoesNotFallBackToStartHint() {
+        val state = ComposingEditorState()
+        val editor = Editor(prefix = "")
+        assertTrue(state.write(editor, "今日はいい天気", 7))
+        state.observeRange(0, 7)
+
+        // Editor reports a shortened composing span [0, 3] instead of [0, 7]:
+        // must reject instead of falling back to startHint and duplicating the tail.
+        assertNull(state.resolveExternalCaretOffset("今日はいい天気", 7, 0, 3))
+        assertFalse(state.canFallbackToExtractedText(0, 3))
+        assertEquals(3, state.resolveExternalCaretOffset("今日はいい天気", 3, 0, 7))
+    }
+
+    @Test fun editorThatNeverReportsComposingRangeStillAllowsExtractedTextFallback() {
+        val state = ComposingEditorState()
+        state.recordPreview("テスト", expectTailCursor = true)
+        assertFalse(state.hasObservedComposingRange)
+        assertNull(state.resolveExternalCaretOffset("テスト", 13, -1, -1))
+        assertTrue(state.canFallbackToExtractedText(-1, -1))
+    }
 }
