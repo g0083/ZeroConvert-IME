@@ -82,21 +82,26 @@ class RuntimeThreadTunerTest {
     fun candidateConfigsStayWithinTwoToFourThreadsAndClampLowCoreDevices() {
         val octa = CpuTopology(8, listOf(2, 6), listOf(4320000, 3532800), "sysfs_freq")
         val octaConfigs = RuntimeThreadTuner.candidateConfigs(octa, 32L * 1024 * 1024)
-        assertEquals(8, octaConfigs.size)
-        assertEquals(listOf(2, 2, 3, 3, 4, 4, 4, 4), octaConfigs.map { it.decodeThreads })
-        assertEquals(listOf(2, 2, 3, 3, 4, 4, 5, 5), octaConfigs.map { it.batchThreads })
-        assertTrue(octaConfigs.any { it.decodeThreads == 2 && it.directModelFirst })
-        assertTrue(octaConfigs.any { it.decodeThreads == 4 && it.batchThreads == 5 && !it.directModelFirst })
+        assertEquals(4, octaConfigs.size)
+        assertEquals(listOf(2, 3, 4, 4), octaConfigs.map { it.decodeThreads })
+        assertEquals(listOf(2, 3, 4, 5), octaConfigs.map { it.batchThreads })
+        assertTrue(octaConfigs.all { it.directModelFirst })
+
+        val octaLargeConfigs = RuntimeThreadTuner.candidateConfigs(octa, 60L * 1024 * 1024)
+        assertEquals(4, octaLargeConfigs.size)
+        assertTrue(octaLargeConfigs.all { it.directModelFirst })
 
         val quad = CpuTopology(4, listOf(4), listOf(2000000), "sysfs_freq")
         val quadConfigs = RuntimeThreadTuner.candidateConfigs(quad, 32L * 1024 * 1024)
-        assertEquals(4, quadConfigs.size)
-        assertEquals(listOf(2, 2, 3, 3), quadConfigs.map { it.batchThreads })
+        assertEquals(2, quadConfigs.size)
+        assertEquals(listOf(2, 3), quadConfigs.map { it.batchThreads })
+        assertTrue(quadConfigs.all { it.directModelFirst })
 
         val dual = CpuTopology(2, listOf(2), listOf(2000000), "sysfs_freq")
         val dualConfigs = RuntimeThreadTuner.candidateConfigs(dual, 32L * 1024 * 1024)
-        assertEquals(2, dualConfigs.size)
-        assertEquals(listOf(2, 2), dualConfigs.map { it.decodeThreads })
+        assertEquals(1, dualConfigs.size)
+        assertEquals(listOf(2), dualConfigs.map { it.decodeThreads })
+        assertTrue(dualConfigs.all { it.directModelFirst })
     }
 
     @Test
@@ -155,7 +160,7 @@ class RuntimeThreadTunerTest {
         val onePlusThreePlusFour = CpuTopology(8, listOf(1, 3, 4), listOf(3300000, 3150000, 2270000), "sysfs_freq")
         val fbLarge = RuntimeThreadTuner.defaultFallback(onePlusThreePlusFour, 55L * 1024 * 1024)
         assertEquals(4, fbLarge.decodeThreads)
-        assertEquals(false, fbLarge.directModelFirst)
+        assertEquals(true, fbLarge.directModelFirst)
 
         val k1 = RuntimeThreadTuner.cacheKey("rev1", twoPlusSix.signature, "nano.gguf", 32000000L, appVersionCode = 19)
         val k2 = RuntimeThreadTuner.cacheKey("rev2", twoPlusSix.signature, "nano.gguf", 32000000L, appVersionCode = 19)

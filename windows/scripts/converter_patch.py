@@ -604,7 +604,7 @@ ZENZ_CONTEXT_REPLACEMENTS = (
         '        if let override = ZenzaiRuntimeTuning.resolvedDirectModelFirstOverride {\n'
         '            return override\n'
         '        }\n'
-        '        return self.isGpuOffloaded || (self.modelWeightBytes > 0 && self.modelWeightBytes < 42 * 1024 * 1024)\n'
+        '        return true\n'
         '    }\n\n'
         '    static func resolvedThreads(isGpuOffloaded: Bool) -> (decode: Int, batch: Int) {\n'
         '        let logicalCores = max(1, ProcessInfo.processInfo.processorCount)\n'

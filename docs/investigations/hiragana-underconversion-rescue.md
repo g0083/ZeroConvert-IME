@@ -1,7 +1,7 @@
 # ひらがな残留の原因調査・救済強化・自動確定境界の改善
 
 > [!NOTE]
-> **状態**: 実装済み（2026-12-07・共有エンジンおよび自動確定ポリシーはコミット `2ebe2f2` で反映済み。CPU チューニングの `direct_model_first` 保護は作業ツリー適用済み・別作業と合流予定）
+> **状態**: 実装済み（2026-12-07・共有エンジン／自動確定ポリシー／全モデル `direct_model_first = true` 固定まで `main` 反映済み）
 > **現行仕様・実装先**: [`windows/scripts/converter_patch.py`](../../windows/scripts/converter_patch.py)、[`windows/crates/shared/src/conversion_policy.rs`](../../windows/crates/shared/src/conversion_policy.rs)、[`windows/crates/shared/src/cpu_tuning.rs`](../../windows/crates/shared/src/cpu_tuning.rs)、[`android/app/src/main/java/com/zeroconvert/ime/engine/RuntimeThreadTuner.kt`](../../android/app/src/main/java/com/zeroconvert/ime/engine/RuntimeThreadTuner.kt)、[`docs/windows-conversion-logic.md`](../windows-conversion-logic.md)
 
 ## 1. 背景とスコープ
@@ -42,8 +42,8 @@
   - 読点: Fast は `total >= 12, commit >= 5, remaining >= 5, stable >= 3, margin >= 1600`、Standard は `total >= 13, commit >= 5, remaining >= 6, stable >= 3, margin >= 1800` へ引き上げ。
 - Fast モードで漢字／カタカナ直後の単一ひらがな境界（`is_single_hiragana_after_kanji_or_katakana`）に当たる場合は `total >= 12, commit >= 5, remaining >= 5, stable >= 3` を要求し、単語途中切断を防止。
 
-### 3.3 CPU 自動チューニングの `direct_model_first` 保護（作業ツリー適用済み）
-- [`windows/crates/shared/src/cpu_tuning.rs`](../../windows/crates/shared/src/cpu_tuning.rs)（`CURRENT_TUNING_VERSION = 4`）および [`android/app/src/main/java/com/zeroconvert/ime/engine/RuntimeThreadTuner.kt`](../../android/app/src/main/java/com/zeroconvert/ime/engine/RuntimeThreadTuner.kt)（`TUNING_SCHEMA_VERSION = 7`）で、42 MiB 未満の軽量モデルは `direct_model_first = true` のみを候補とするよう変更。
+### 3.3 CPU 自動チューニングの `direct_model_first = true` 固定（全モデル対象）
+- [`windows/crates/shared/src/cpu_tuning.rs`](../../windows/crates/shared/src/cpu_tuning.rs)（`CURRENT_TUNING_VERSION = 4`）、[`android/app/src/main/java/com/zeroconvert/ime/engine/RuntimeThreadTuner.kt`](../../android/app/src/main/java/com/zeroconvert/ime/engine/RuntimeThreadTuner.kt)（`TUNING_SCHEMA_VERSION = 7`）、および [`windows/scripts/converter_patch.py`](../../windows/scripts/converter_patch.py)（`prefersDirectModelFirst` 既定値 `true`）で、モデルサイズを問わず常に `direct_model_first = true` を使用するよう統一した。
 
 ## 4. 検証結果
 
@@ -68,5 +68,4 @@
 
 ## 5. 残課題・引き継ぎ事項
 
-- `cpu_tuning.rs` / `RuntimeThreadTuner.kt` / `RuntimeThreadTunerTest.kt` の `direct_model_first` 保護は、同ファイル内のタイポ用スレッドチューニング変更と合わせてコミットする。
 - 自然な日本語 60 文では普通の動詞のひらがな残留はほぼ解消しており、残りの誤変換の主因は小型モデル特有の同音異義語・カタカナ語（例: `レイテンシ -> 冷天使`、`メモリ -> 目盛り`、`ラストシーン -> ラスト死因`）へ移行している。実運用で新たなひらがな残留事例が見つかった場合は `artifacts/natural_verb_eval_60.jsonl` へ追加して回帰確認する。

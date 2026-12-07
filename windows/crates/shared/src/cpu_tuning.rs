@@ -2,8 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const MODEL_FIRST_DEFAULT_THRESHOLD_BYTES: u64 = 42 * 1024 * 1024;
-pub const CURRENT_TUNING_VERSION: u32 = 3;
+pub const CURRENT_TUNING_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CpuTopology {
@@ -887,19 +886,16 @@ pub fn candidate_configs(
         }
     }
 
-    let preferred_direct_first =
-        model_size_bytes > 0 && model_size_bytes < MODEL_FIRST_DEFAULT_THRESHOLD_BYTES;
-    let modes = [preferred_direct_first, !preferred_direct_first];
-
-    let mut candidates = Vec::with_capacity(distinct_pairs.len() * 2);
+    let _ = model_size_bytes;
+    // Always keep Direct Model-First enabled across all models so hybrid rerank,
+    // Viterbi under-conversion rescue, and token-margin auto-commit remain active.
+    let mut candidates = Vec::with_capacity(distinct_pairs.len());
     for (decode, batch) in distinct_pairs {
-        for direct_model_first in modes {
-            candidates.push(RuntimeTuningCandidate {
-                decode_threads: decode,
-                batch_threads: Some(batch),
-                direct_model_first,
-            });
-        }
+        candidates.push(RuntimeTuningCandidate {
+            decode_threads: decode,
+            batch_threads: Some(batch),
+            direct_model_first: true,
+        });
     }
     candidates
 }
@@ -980,15 +976,10 @@ mod tests {
             pairs,
             vec![
                 (2, Some(2), true),
-                (2, Some(2), false),
                 (4, Some(4), true),
-                (4, Some(4), false),
                 (6, Some(6), true),
-                (6, Some(6), false),
                 (4, Some(6), true),
-                (4, Some(6), false),
                 (6, Some(12), true),
-                (6, Some(12), false),
             ]
         );
 
@@ -1000,11 +991,8 @@ mod tests {
                 .map(|c| (c.decode_threads, c.batch_threads, c.direct_model_first))
                 .collect::<Vec<_>>(),
             vec![
-                (2, Some(2), false),
                 (2, Some(2), true),
-                (4, Some(4), false),
                 (4, Some(4), true),
-                (4, Some(6), false),
                 (4, Some(6), true),
             ]
         );

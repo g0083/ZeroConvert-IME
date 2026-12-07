@@ -72,8 +72,7 @@ internal data class TuningDecision(
 internal object RuntimeThreadTuner {
     private const val TAG = "RuntimeThreadTuner"
     private const val PREFS_NAME = "runtime_tuning_prefs"
-    internal const val TUNING_SCHEMA_VERSION = 6
-    private const val MODEL_FIRST_DEFAULT_THRESHOLD_BYTES = 42L * 1024L * 1024L
+    internal const val TUNING_SCHEMA_VERSION = 7
     private val probeLock = Any()
 
     fun readTopology(): CpuTopology {
@@ -291,7 +290,7 @@ internal object RuntimeThreadTuner {
         } else {
             preferred.coerceIn(2, minOf(4, topology.logicalCores))
         }
-        val directModelFirst = modelSizeBytes in 1L until MODEL_FIRST_DEFAULT_THRESHOLD_BYTES
+        val directModelFirst = true
         val (typoDecode, typoBatch) = deriveTypoThreads(topology, threads, threads)
         return TuningDecision(
             decodeThreads = threads,
@@ -311,8 +310,9 @@ internal object RuntimeThreadTuner {
         val threadCounts = (2..maxDecode)
             .map { it.coerceIn(1, cores) }
             .distinct()
-        val preferredDirectFirst = modelSizeBytes in 1L until MODEL_FIRST_DEFAULT_THRESHOLD_BYTES
-        val modes = listOf(preferredDirectFirst, !preferredDirectFirst)
+        // Always keep Direct Model-First enabled across all models so hybrid rerank,
+        // Viterbi under-conversion rescue, and token-margin auto-commit remain active.
+        val modes = listOf(true)
         val parallelBudget = if (cores >= 6) cores - 1 else cores
         val minTypoBatch = if (cores >= 6) maxOf(2, cores / 4) else 1
         val parallelMaxBatch = minOf(12, maxOf(4, parallelBudget - minTypoBatch))
