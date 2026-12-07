@@ -450,6 +450,81 @@ fn run_stage2_parallel_probe(
 }
 
 
+pub fn detect_topology() -> CpuTopology {
+    let fallback = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .max(1);
+    #[cfg(windows)]
+    {
+        if let Some(cores) = query_windows_processor_cores() {
+            return parse_processor_cores(&cores, fallback);
+        }
+    }
+    parse_processor_cores(&[], fallback)
+}
+
+#[cfg(windows)]
+fn query_windows_processor_cores() -> Option<Vec<(u8, usize)>> {
+    use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows::Win32::System::SystemInformation::{
+        GetLogicalProcessorInformationEx, RelationProcessorCore,
+        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    };
+
+    let mut bytes_required: u32 = 0;
+    let first = unsafe {
+        GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut bytes_required)
+    };
+    if let Err(err) = first {
+        if err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult() || bytes_required == 0 {
+            return None;
+        }
+    } else if bytes_required == 0 {
+        return None;
+    }
+
+    let mut buffer = vec![0u8; bytes_required as usize];
+    let second = unsafe {
+        GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            Some(buffer.as_mut_ptr() as *mut SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX),
+            &mut bytes_required,
+        )
+    };
+    if second.is_err() {
+        return None;
+    }
+
+    let used = (bytes_required as usize).min(buffer.len());
+    let mut offset = 0usize;
+    let mut cores = Vec::new();
+    let min_size = std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>();
+    while offset + min_size <= used {
+        let info = unsafe {
+            std::ptr::read_unaligned(
+                buffer.as_ptr().add(offset) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX
+            )
+        };
+        if info.Size == 0 || offset + info.Size as usize > used {
+            break;
+        }
+        if info.Relationship == RelationProcessorCore {
+            let proc_rel = unsafe { info.Anonymous.Processor };
+            let logical_in_core = (proc_rel.GroupMask[0].Mask.count_ones() as usize).max(1);
+            cores.push((proc_rel.EfficiencyClass, logical_in_core));
+        }
+        offset += info.Size as usize;
+    }
+
+    if cores.is_empty() {
+        None
+    } else {
+        Some(cores)
+    }
+}
+
+
 #[cfg(test)]
 mod host_tests {
     use super::*;
