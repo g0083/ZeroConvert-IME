@@ -139,6 +139,12 @@ Java_com_zeroconvert_ime_engine_WindowsEngine_nativePreloadAssistDictionary(JNIE
     keyboard_assist_preload_dictionary(dictionary_path.c_str());
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_zeroconvert_ime_engine_WindowsEngine_nativeConfigureAssistThreads(
+        JNIEnv *, jobject, jint decode_threads, jint batch_threads) {
+    keyboard_assist_configure_threads(decode_threads, batch_threads);
+}
+
 static jstring assist_request(JNIEnv *env, jstring input, jobject inference, jlong benchmark_inference = 0) {
     auto cls = env->GetObjectClass(inference);
     auto method = env->GetMethodID(cls, "complete", "(ZLjava/lang/String;J)Ljava/lang/String;");
@@ -197,9 +203,10 @@ Java_com_zeroconvert_ime_benchmark_BenchmarkSession_nativeCloseCandidates(JNIEnv
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_zeroconvert_ime_benchmark_BenchmarkSession_nativeConfigureCandidates(
-        JNIEnv *, jobject, jint decode_threads, jint batch_threads, jint direct_model_first_mode) {
+        JNIEnv *, jobject, jint decode_threads, jint batch_threads, jint direct_model_first_mode,
+        jint typo_decode_threads, jint typo_batch_threads) {
     ZeroConConfigureRuntimeTuning(decode_threads, batch_threads, direct_model_first_mode);
-    keyboard_assist_configure_threads(decode_threads, batch_threads);
+    keyboard_assist_configure_threads(typo_decode_threads, typo_batch_threads);
 }
 
 extern "C" JNIEXPORT jstring JNICALL

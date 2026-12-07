@@ -1094,48 +1094,63 @@ mod tests {
 
     #[test]
     fn confirm_promotes_automatic_correction_to_accepted_and_drops_undo() {
-        let applied = dispatch(&serde_json::json!({
-            "op": "apply",
-            "reading": "おkせり",
-            "surface": "おかえり",
-            "explicit": false,
-            "pendingRomaji": false,
-        }).to_string())
+        let applied = dispatch(
+            &serde_json::json!({
+                "op": "apply",
+                "reading": "おkせり",
+                "surface": "おかえり",
+                "explicit": false,
+                "pendingRomaji": false,
+            })
+            .to_string(),
+        )
         .unwrap();
         assert_eq!(applied["result"], true);
         assert_eq!(applied["state"]["holdAutoCommit"], true);
 
-        let confirmed = dispatch(&serde_json::json!({
-            "op": "confirm",
-            "state": applied["state"],
-        }).to_string())
+        let confirmed = dispatch(
+            &serde_json::json!({
+                "op": "confirm",
+                "state": applied["state"],
+            })
+            .to_string(),
+        )
         .unwrap();
         assert_eq!(confirmed["result"], true);
         assert_eq!(confirmed["state"]["holdAutoCommit"], false);
         assert!(confirmed["state"]["undo"].is_null());
 
         // Confirming a second time has nothing left to confirm.
-        let second = dispatch(&serde_json::json!({
-            "op": "confirm",
-            "state": confirmed["state"],
-        }).to_string())
+        let second = dispatch(
+            &serde_json::json!({
+                "op": "confirm",
+                "state": confirmed["state"],
+            })
+            .to_string(),
+        )
         .unwrap();
         assert_eq!(second["result"], false);
 
         // Protected prefix remains active until commit, and commit yields the accepted pair.
-        let fixed = dispatch(&serde_json::json!({
-            "op": "fixedPrefix",
-            "state": confirmed["state"],
-            "reading": "おかえりなさい",
-        }).to_string())
+        let fixed = dispatch(
+            &serde_json::json!({
+                "op": "fixedPrefix",
+                "state": confirmed["state"],
+                "reading": "おかえりなさい",
+            })
+            .to_string(),
+        )
         .unwrap();
         assert_eq!(fixed["result"], "おかえり");
 
-        let committed = dispatch(&serde_json::json!({
-            "op": "committed",
-            "state": confirmed["state"],
-            "surface": "おかえりなさい",
-        }).to_string())
+        let committed = dispatch(
+            &serde_json::json!({
+                "op": "committed",
+                "state": confirmed["state"],
+                "surface": "おかえりなさい",
+            })
+            .to_string(),
+        )
         .unwrap();
         assert_eq!(
             committed["result"],

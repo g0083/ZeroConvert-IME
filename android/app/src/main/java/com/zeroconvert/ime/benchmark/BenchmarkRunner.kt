@@ -88,6 +88,8 @@ data class BenchmarkProgress(
     val wallTimeMs: Double = 0.0,
     val conversionScope: ConversionBenchmarkScope = ConversionBenchmarkScope.MODEL,
     val avgNBestMs: Double? = null,
+    val typoCorrect: Int = 0,
+    val typoTotal: Int = 0,
 )
 
 object BenchmarkRunner {
@@ -276,6 +278,8 @@ object BenchmarkRunner {
             var groupCorrect = 0
             var groupTotal = 0
             var falsePositives = 0
+            var typoCorrect = 0
+            var typoTotal = 0
             var totalLatency = 0.0
             var totalNBest = 0.0
             var started = 0L
@@ -287,6 +291,7 @@ object BenchmarkRunner {
                     if (started == 0L) 0.0 else (System.nanoTime() - started) / 1e6,
                     scope,
                     if (scope == ConversionBenchmarkScope.CANDIDATES && current > 0) totalNBest / current else null,
+                    typoCorrect, typoTotal,
                 ))
             }
             update("モデルを準備中…", running = true, finished = false)
@@ -320,13 +325,18 @@ object BenchmarkRunner {
                                 }
                                 BenchmarkKind.TYPO -> {
                                     val status = TypoStatus.fromWire(row.getString("status"))
+                                    val hit = status == TypoStatus.CLEAN_PRESERVED ||
+                                        status == TypoStatus.EXACT_MATCH ||
+                                        status == TypoStatus.VARIANT_MATCH
                                     if (item.getBoolean("is_clean")) {
                                         groupTotal++
                                         if (status == TypoStatus.CLEAN_PRESERVED) groupCorrect++
                                         if (status == TypoStatus.FALSE_POSITIVE) falsePositives++
+                                    } else {
+                                        typoTotal++
+                                        if (hit) typoCorrect++
                                     }
-                                    (status == TypoStatus.CLEAN_PRESERVED || status == TypoStatus.EXACT_MATCH ||
-                                        status == TypoStatus.VARIANT_MATCH) to
+                                    hit to
                                         (if (row.isNull("moshikashite_output")) row.getString("main_output")
                                         else row.getString("moshikashite_output"))
                                 }

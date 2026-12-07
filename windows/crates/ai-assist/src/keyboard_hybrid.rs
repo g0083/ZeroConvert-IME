@@ -177,7 +177,11 @@ fn resolve_cpu_tuning_threads_from_str(
     if canonical_model_key(tuned_model) != canonical_model_key(selected_model) {
         return (None, None);
     }
-    let Some(decode_raw) = tuning.get("decode_threads").and_then(Value::as_u64) else {
+    let decode_raw = tuning
+        .get("typo_decode_threads")
+        .and_then(Value::as_u64)
+        .or_else(|| tuning.get("decode_threads").and_then(Value::as_u64));
+    let Some(decode_raw) = decode_raw else {
         return (None, None);
     };
     let Ok(decode_u32) = u32::try_from(decode_raw) else {
@@ -187,8 +191,9 @@ fn resolve_cpu_tuning_threads_from_str(
         return (None, None);
     }
     let batch_u32 = tuning
-        .get("batch_threads")
+        .get("typo_batch_threads")
         .and_then(Value::as_u64)
+        .or_else(|| tuning.get("batch_threads").and_then(Value::as_u64))
         .and_then(|n| u32::try_from(n).ok())
         .map(|n| n.clamp(1, 64))
         .unwrap_or(decode_u32);
@@ -453,12 +458,17 @@ impl BenchmarkKeyboard {
                 .and_then(|s| s.trim().parse::<u32>().ok())
                 .map(|n| n.clamp(lo, hi))
         };
+        let (_, _, _, cfg_decode, cfg_batch) = if gpu_layers == 0 {
+            read_runtime_preferences_with_tuning()
+        } else {
+            (String::new(), String::new(), 0, None, None)
+        };
         let spec = WorkerSpec {
             model,
             runtime_dir,
             gpu_layers,
-            decode_threads: env_thread("AZOOKEY_KEYBOARD_PRIOR_THREADS", 1, 32),
-            batch_threads: env_thread("AZOOKEY_KEYBOARD_PRIOR_THREADS_BATCH", 1, 64),
+            decode_threads: env_thread("AZOOKEY_KEYBOARD_PRIOR_THREADS", 1, 32).or(cfg_decode),
+            batch_threads: env_thread("AZOOKEY_KEYBOARD_PRIOR_THREADS_BATCH", 1, 64).or(cfg_batch),
         };
         Worker::start_with_spec(&executable, spec, dictionary).map(Self)
     }

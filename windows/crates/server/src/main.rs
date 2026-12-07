@@ -4901,10 +4901,12 @@ fn maybe_spawn_idle_cpu_tuning_probe(service: MyAzookeyService) {
             .await;
             log_event_lazy!(
                 ServerLogLevel::Info,
-                "[cpu_tuning] applied idle CPU tuning model={} decode={} batch={:?} model_first={}",
+                "[cpu_tuning] applied idle CPU tuning model={} decode={} batch={:?} typo_decode={:?} typo_batch={:?} model_first={}",
                 tuned.model_id,
                 tuned.decode_threads,
                 tuned.batch_threads,
+                tuned.typo_decode_threads,
+                tuned.typo_batch_threads,
                 tuned.direct_model_first
             );
         }
@@ -6115,8 +6117,8 @@ mod english_learning_rpc_tests {
     #[test]
     fn normalize_composition_snapshot_expands_text_and_validates_bounds() {
         use crate::{
-            normalize_composition_snapshot, NormalizedElement, NormalizedPiece,
-            INPUT_STYLE_DIRECT, INPUT_STYLE_ROMAN2KANA,
+            normalize_composition_snapshot, NormalizedElement, NormalizedPiece, INPUT_STYLE_DIRECT,
+            INPUT_STYLE_ROMAN2KANA,
         };
         let snapshot = shared::proto::CompositionSnapshot {
             elements: vec![

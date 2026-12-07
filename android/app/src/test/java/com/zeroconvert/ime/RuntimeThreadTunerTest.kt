@@ -1,6 +1,7 @@
 package com.zeroconvert.ime
 
 import com.zeroconvert.ime.engine.CpuTopology
+import com.zeroconvert.ime.engine.ParallelTuningMeasurement
 import com.zeroconvert.ime.engine.RuntimeThreadTuner
 import com.zeroconvert.ime.engine.TuningCandidate
 import com.zeroconvert.ime.engine.TuningMeasurement
@@ -83,14 +84,14 @@ class RuntimeThreadTunerTest {
         val octaConfigs = RuntimeThreadTuner.candidateConfigs(octa, 32L * 1024 * 1024)
         assertEquals(8, octaConfigs.size)
         assertEquals(listOf(2, 2, 3, 3, 4, 4, 4, 4), octaConfigs.map { it.decodeThreads })
-        assertEquals(listOf(2, 2, 3, 3, 4, 4, 6, 6), octaConfigs.map { it.batchThreads })
+        assertEquals(listOf(2, 2, 3, 3, 4, 4, 5, 5), octaConfigs.map { it.batchThreads })
         assertTrue(octaConfigs.any { it.decodeThreads == 2 && it.directModelFirst })
-        assertTrue(octaConfigs.any { it.decodeThreads == 4 && it.batchThreads == 6 && !it.directModelFirst })
+        assertTrue(octaConfigs.any { it.decodeThreads == 4 && it.batchThreads == 5 && !it.directModelFirst })
 
         val quad = CpuTopology(4, listOf(4), listOf(2000000), "sysfs_freq")
         val quadConfigs = RuntimeThreadTuner.candidateConfigs(quad, 32L * 1024 * 1024)
-        assertEquals(6, quadConfigs.size)
-        assertEquals(listOf(2, 2, 3, 3, 4, 4), quadConfigs.map { it.batchThreads })
+        assertEquals(4, quadConfigs.size)
+        assertEquals(listOf(2, 2, 3, 3), quadConfigs.map { it.batchThreads })
 
         val dual = CpuTopology(2, listOf(2), listOf(2000000), "sysfs_freq")
         val dualConfigs = RuntimeThreadTuner.candidateConfigs(dual, 32L * 1024 * 1024)
@@ -178,5 +179,65 @@ class RuntimeThreadTunerTest {
         )
         assertEquals(1, parsed.size)
         assertEquals(14_500_000L, parsed[0].meanNs)
+    }
+
+    @Test
+    fun deriveTypoThreadsScalesDynamicallyWithoutStarvingBatch() {
+        val octa = CpuTopology(8, listOf(2, 6), listOf(4320000, 3532800), "sysfs_freq")
+        assertEquals(4 to 6, RuntimeThreadTuner.deriveTypoThreads(octa, 2, 2))
+        assertEquals(4 to 6, RuntimeThreadTuner.deriveTypoThreads(octa, 3, 3))
+        assertEquals(4 to 6, RuntimeThreadTuner.deriveTypoThreads(octa, 4, 4))
+
+        val dodeca = CpuTopology(12, listOf(4, 4, 4), listOf(3500000, 2800000, 2000000), "sysfs_freq")
+        assertEquals(6 to 8, RuntimeThreadTuner.deriveTypoThreads(dodeca, 4, 4))
+
+        val quad = CpuTopology(4, listOf(4), listOf(2000000), "sysfs_freq")
+        assertEquals(2 to 2, RuntimeThreadTuner.deriveTypoThreads(quad, 2, 2))
+        assertEquals(2 to 2, RuntimeThreadTuner.deriveTypoThreads(quad, 3, 3))
+
+        val dual = CpuTopology(2, listOf(2), listOf(2000000), "sysfs_freq")
+        assertEquals(1 to 1, RuntimeThreadTuner.deriveTypoThreads(dual, 2, 2))
+    }
+
+    @Test
+    fun parallelCandidatePairsAndSelectionChooseEmpiricalWinners() {
+        val octa = CpuTopology(8, listOf(2, 6), listOf(4320000, 3532800), "sysfs_freq")
+        val pairs = RuntimeThreadTuner.parallelCandidatePairs(octa, 3, 3, true)
+        assertEquals(
+            listOf(2 to 6, 3 to 4, 3 to 6, 4 to 4, 4 to 6),
+            pairs.map { it.decodeThreads to it.typoBatchThreads },
+        )
+        assertTrue(pairs.all { it.typoDecodeThreads == 4 })
+
+        val dodeca = CpuTopology(12, listOf(4, 4, 4), listOf(3500000, 2800000, 2000000), "sysfs_freq")
+        val dodecaPairs = RuntimeThreadTuner.parallelCandidatePairs(dodeca, 4, 4, true)
+        assertTrue(dodecaPairs.any { it.typoBatchThreads == 8 })
+        assertTrue(dodecaPairs.all { it.decodeThreads + it.typoDecodeThreads <= 12 })
+
+        // Empirical 2+6 profile: c2+t4 wins over c4+t4 and c4+t2
+        val padWinner = RuntimeThreadTuner.selectBestParallel(
+            listOf(
+                ParallelTuningMeasurement(2, 2, 4, 4, true, 33_200_000L, 33_000_000L, 2),
+                ParallelTuningMeasurement(3, 3, 4, 4, true, 37_800_000L, 27_200_000L, 2),
+                ParallelTuningMeasurement(4, 4, 4, 4, true, 40_900_000L, 26_800_000L, 2),
+                ParallelTuningMeasurement(4, 4, 2, 2, true, 42_900_000L, 31_800_000L, 2),
+            )
+        )
+        assertNotNull(padWinner)
+        assertEquals(2, padWinner?.decodeThreads)
+        assertEquals(4, padWinner?.typoBatchThreads)
+
+        // Empirical 4+4 profile: c3+t3 wins over c4+t2
+        val edgeWinner = RuntimeThreadTuner.selectBestParallel(
+            listOf(
+                ParallelTuningMeasurement(2, 2, 4, 4, false, 57_000_000L, 92_100_000L, 2),
+                ParallelTuningMeasurement(3, 3, 3, 3, false, 56_400_000L, 86_100_000L, 2),
+                ParallelTuningMeasurement(3, 3, 4, 4, false, 58_100_000L, 88_900_000L, 2),
+                ParallelTuningMeasurement(4, 4, 2, 2, false, 64_000_000L, 94_200_000L, 2),
+            )
+        )
+        assertNotNull(edgeWinner)
+        assertEquals(3, edgeWinner?.decodeThreads)
+        assertEquals(3, edgeWinner?.typoBatchThreads)
     }
 }

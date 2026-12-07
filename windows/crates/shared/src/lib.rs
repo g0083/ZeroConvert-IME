@@ -891,6 +891,8 @@ mod tests {
             tuning_version: super::cpu_tuning::CURRENT_TUNING_VERSION,
             decode_threads: 4,
             batch_threads: Some(6),
+            typo_decode_threads: Some(4),
+            typo_batch_threads: Some(6),
             direct_model_first: true,
             model_id: "nano_v4_5_iq4_emb8".into(),
             topology_signature: "win32_processor_info:16:8:0=8".into(),

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 const MODEL_FIRST_DEFAULT_THRESHOLD_BYTES: u64 = 42 * 1024 * 1024;
-pub const CURRENT_TUNING_VERSION: u32 = 2;
+pub const CURRENT_TUNING_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CpuTopology {
@@ -53,6 +53,27 @@ pub struct RuntimeTuningMeasurement {
     pub completed_samples: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParallelTuningCandidate {
+    pub decode_threads: u32,
+    pub batch_threads: u32,
+    pub typo_decode_threads: u32,
+    pub typo_batch_threads: u32,
+    pub direct_model_first: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParallelTuningMeasurement {
+    pub decode_threads: u32,
+    pub batch_threads: u32,
+    pub typo_decode_threads: u32,
+    pub typo_batch_threads: u32,
+    pub direct_model_first: bool,
+    pub parallel_mean_ns: u64,
+    pub solo_mean_ns: u64,
+    pub completed_samples: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CpuRuntimeTuningConfig {
     #[serde(default)]
@@ -60,6 +81,10 @@ pub struct CpuRuntimeTuningConfig {
     pub decode_threads: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_threads: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typo_decode_threads: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typo_batch_threads: Option<u32>,
     pub direct_model_first: bool,
     pub model_id: String,
     pub topology_signature: String,
@@ -81,15 +106,188 @@ impl CpuRuntimeTuningConfig {
     }
 }
 
+pub fn derive_typo_threads(
+    topology: &CpuTopology,
+    conversion_decode_threads: u32,
+    conversion_batch_threads: Option<u32>,
+) -> (u32, u32) {
+    let logical = u32::try_from(topology.logical_cores.max(1)).unwrap_or(u32::MAX);
+    if logical <= 3 {
+        return (1, 1);
+    }
+    let perf = u32::try_from(topology.performance_physical_cores.max(1)).unwrap_or(u32::MAX);
+    let half_logical = (logical / 2).max(2);
+    let typo_batch = perf.max(half_logical).min(half_logical.max(4)).min(logical);
+    let conv_decode = conversion_decode_threads.clamp(1, logical);
+    let conv_batch = conversion_batch_threads
+        .unwrap_or(conv_decode)
+        .clamp(conv_decode, logical);
+    let remaining = logical.saturating_sub(conv_decode.min(conv_batch)).max(2);
+    let typo_decode = typo_batch.min(remaining).max(2);
+    (typo_decode, typo_batch)
+}
+
+pub fn parallel_candidate_pairs(
+    topology: &CpuTopology,
+    best_conversion_decode: u32,
+    best_conversion_batch: Option<u32>,
+    direct_model_first: bool,
+) -> Vec<ParallelTuningCandidate> {
+    let logical = u32::try_from(topology.logical_cores.max(1)).unwrap_or(u32::MAX);
+    if logical <= 3 {
+        let (td, tb) = derive_typo_threads(topology, best_conversion_decode, best_conversion_batch);
+        let conv_d = best_conversion_decode.clamp(1, logical);
+        let conv_b = best_conversion_batch
+            .unwrap_or(conv_d)
+            .clamp(conv_d, logical);
+        return vec![ParallelTuningCandidate {
+            decode_threads: conv_d,
+            batch_threads: conv_b,
+            typo_decode_threads: td,
+            typo_batch_threads: tb,
+            direct_model_first,
+        }];
+    }
+    let half_logical = (logical / 2).clamp(2, 8);
+    let perf = u32::try_from(topology.performance_physical_cores.max(1))
+        .unwrap_or(u32::MAX)
+        .clamp(2, half_logical);
+    let mut conv_options = vec![
+        (half_logical / 2).max(2),
+        if half_logical >= 3 {
+            half_logical - 1
+        } else {
+            2
+        },
+        perf,
+        half_logical,
+        best_conversion_decode,
+    ];
+    for c in &mut conv_options {
+        *c = (*c).clamp(1, logical);
+    }
+    conv_options.sort_unstable();
+    conv_options.dedup();
+    if conv_options.len() > 3 {
+        let best = best_conversion_decode.clamp(1, logical);
+        let low = *conv_options.first().unwrap_or(&2);
+        let high = *conv_options.last().unwrap_or(&half_logical);
+        let mut trimmed = vec![low, best, high];
+        trimmed.sort_unstable();
+        trimmed.dedup();
+        conv_options = trimmed;
+    }
+
+    let mut typo_options = Vec::new();
+    if half_logical >= 3 {
+        typo_options.push((half_logical - 1).max(2));
+    }
+    typo_options.push(half_logical);
+    typo_options.sort_unstable();
+    typo_options.dedup();
+
+    let mut pairs = Vec::new();
+    for &conv in &conv_options {
+        for &typo in &typo_options {
+            if conv.saturating_add(typo) > logical {
+                continue;
+            }
+            if conv + 1 < half_logical
+                && typo < half_logical
+                && conv.saturating_add(half_logical) <= logical
+            {
+                continue;
+            }
+            pairs.push(ParallelTuningCandidate {
+                decode_threads: conv,
+                batch_threads: conv,
+                typo_decode_threads: typo,
+                typo_batch_threads: typo,
+                direct_model_first,
+            });
+        }
+    }
+    if pairs.is_empty() {
+        let (td, tb) = derive_typo_threads(topology, best_conversion_decode, best_conversion_batch);
+        let conv_d = best_conversion_decode.clamp(1, logical);
+        let conv_b = best_conversion_batch
+            .unwrap_or(conv_d)
+            .clamp(conv_d, logical);
+        pairs.push(ParallelTuningCandidate {
+            decode_threads: conv_d,
+            batch_threads: conv_b,
+            typo_decode_threads: td,
+            typo_batch_threads: tb,
+            direct_model_first,
+        });
+    }
+    pairs
+}
+
+pub fn select_best_parallel(
+    measurements: &[ParallelTuningMeasurement],
+) -> Option<ParallelTuningMeasurement> {
+    let valid: Vec<&ParallelTuningMeasurement> = measurements
+        .iter()
+        .filter(|m| m.completed_samples > 0 && m.parallel_mean_ns > 0)
+        .collect();
+    let combined = |m: &ParallelTuningMeasurement| -> u64 {
+        if m.solo_mean_ns > 0 {
+            m.parallel_mean_ns
+                .saturating_mul(65)
+                .saturating_add(m.solo_mean_ns.saturating_mul(35))
+                / 100
+        } else {
+            m.parallel_mean_ns
+        }
+    };
+    let min_score = valid.iter().map(|m| combined(m)).min()?;
+    let threshold = min_score.saturating_add(min_score / 25);
+    valid
+        .into_iter()
+        .filter(|m| combined(m) <= threshold)
+        .min_by_key(|m| {
+            (
+                m.batch_threads.saturating_add(m.typo_batch_threads),
+                combined(m),
+                m.parallel_mean_ns,
+            )
+        })
+        .cloned()
+}
+
 pub fn build_tuning_config(
     winner: &RuntimeTuningMeasurement,
+    model_id: &str,
+    topology: &CpuTopology,
+) -> CpuRuntimeTuningConfig {
+    let (typo_decode, typo_batch) =
+        derive_typo_threads(topology, winner.decode_threads, winner.batch_threads);
+    CpuRuntimeTuningConfig {
+        tuning_version: CURRENT_TUNING_VERSION,
+        decode_threads: winner.decode_threads,
+        batch_threads: winner.batch_threads,
+        typo_decode_threads: Some(typo_decode),
+        typo_batch_threads: Some(typo_batch),
+        direct_model_first: winner.direct_model_first,
+        model_id: crate::runtime_assets::canonical_model_id(model_id)
+            .unwrap_or(model_id)
+            .to_owned(),
+        topology_signature: topology.signature(),
+    }
+}
+
+pub fn build_parallel_tuning_config(
+    winner: &ParallelTuningMeasurement,
     model_id: &str,
     topology: &CpuTopology,
 ) -> CpuRuntimeTuningConfig {
     CpuRuntimeTuningConfig {
         tuning_version: CURRENT_TUNING_VERSION,
         decode_threads: winner.decode_threads,
-        batch_threads: winner.batch_threads,
+        batch_threads: Some(winner.batch_threads),
+        typo_decode_threads: Some(winner.typo_decode_threads),
+        typo_batch_threads: Some(winner.typo_batch_threads),
         direct_model_first: winner.direct_model_first,
         model_id: crate::runtime_assets::canonical_model_id(model_id)
             .unwrap_or(model_id)
@@ -273,16 +471,49 @@ pub fn probe_cpu_tuning_via_worker(
                 break;
             }
         }
-        drop(stdin);
-
         let payload = reply.ok_or_else(|| "missing probe_tuning response".to_string())?;
         let measurements: Option<Vec<RuntimeTuningMeasurement>> =
             serde_json::from_str(&payload).map_err(|e| e.to_string())?;
         let Some(measurements) = measurements else {
+            drop(stdin);
             return Ok(None);
         };
-        Ok(select_best(&measurements)
-            .map(|winner| build_tuning_config(&winner, model_id, &topology)))
+        let Some(stage1_winner) = select_best(&measurements) else {
+            drop(stdin);
+            return Ok(None);
+        };
+
+        let reverse_dict = dictionary.join("Reverse").join("reverse-v2.bin");
+        let prior_exe = [
+            runtime_dir.join("keyboard-prior.exe"),
+            server_dir.join("keyboard-prior.exe"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file());
+
+        let parallel_winner = if let Some(prior_exe) = prior_exe.filter(|_| reverse_dict.is_file())
+        {
+            run_stage2_parallel_probe(
+                &mut stdin,
+                &mut stdout,
+                &prior_exe,
+                runtime_dir,
+                model,
+                &reverse_dict,
+                &topology,
+                &stage1_winner,
+                &measurements,
+                flags,
+            )
+        } else {
+            None
+        };
+        drop(stdin);
+
+        Ok(Some(match parallel_winner {
+            Some(best) => build_parallel_tuning_config(&best, model_id, &topology),
+            None => build_tuning_config(&stage1_winner, model_id, &topology),
+        }))
     })();
 
     let _ = cancel_tx.send(());
@@ -291,6 +522,225 @@ pub fn probe_cpu_tuning_via_worker(
     }
     let _ = child.wait();
     result
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn run_stage2_parallel_probe(
+    conv_stdin: &mut std::process::ChildStdin,
+    conv_stdout: &mut std::io::BufReader<std::process::ChildStdout>,
+    prior_exe: &Path,
+    runtime_dir: &Path,
+    model: &Path,
+    reverse_dict: &Path,
+    topology: &CpuTopology,
+    stage1_winner: &RuntimeTuningMeasurement,
+    stage1_measurements: &[RuntimeTuningMeasurement],
+    creation_flags: u32,
+) -> Option<ParallelTuningMeasurement> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    let pairs = parallel_candidate_pairs(
+        topology,
+        stage1_winner.decode_threads,
+        stage1_winner.batch_threads,
+        stage1_winner.direct_model_first,
+    );
+    if pairs.len() <= 1 {
+        return None;
+    }
+
+    let existing_path = std::env::var("PATH").unwrap_or_default();
+    let prior_path_env = format!("{};{existing_path}", runtime_dir.display());
+    let probe_phrases: [(&str, &str, &str, &str); 2] = [
+        (
+            "ゴカクニンクダサ",
+            "お忙しいところ恐れ入りますが、",
+            "ごかくにんくださ",
+            "ごかくにんくださ",
+        ),
+        (
+            "ゴツゴンウハイカガデョウカ",
+            "打ち合わせの日程について、",
+            "gotsugonnuhaikagadeshouka",
+            "ごつごんうはいかがでょうか",
+        ),
+    ];
+
+    let mut results = Vec::with_capacity(pairs.len());
+    let mut line = String::new();
+
+    for pair in pairs {
+        // Apply conversion thread configuration on the open conversion worker.
+        if serde_json::to_writer(
+            &mut *conv_stdin,
+            &serde_json::json!({
+                "op": "configure_tuning",
+                "decodeThreads": pair.decode_threads,
+                "batchThreads": pair.batch_threads,
+                "directModelFirst": pair.direct_model_first,
+            }),
+        )
+        .is_err()
+            || writeln!(conv_stdin).is_err()
+            || conv_stdin.flush().is_err()
+        {
+            return None;
+        }
+        let mut acked = false;
+        loop {
+            line.clear();
+            if conv_stdout.read_line(&mut line).ok().unwrap_or(0) == 0 {
+                break;
+            }
+            if line.trim_end().starts_with("benchmark:") {
+                acked = true;
+                break;
+            }
+        }
+        if !acked {
+            return None;
+        }
+
+        // Launch keyboard-prior.exe with this pair's typo thread counts.
+        let mut prior_child = match Command::new(prior_exe)
+            .arg("--assist")
+            .arg(model)
+            .arg(reverse_dict)
+            .current_dir(runtime_dir)
+            .env("PATH", &prior_path_env)
+            .env("AZOOKEY_LLAMA_BACKEND_DIR", runtime_dir)
+            .env("AZOOKEY_KEYBOARD_PRIOR_GPU_LAYERS", "0")
+            .env(
+                "AZOOKEY_KEYBOARD_PRIOR_THREADS",
+                pair.typo_decode_threads.to_string(),
+            )
+            .env(
+                "AZOOKEY_KEYBOARD_PRIOR_THREADS_BATCH",
+                pair.typo_batch_threads.to_string(),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(creation_flags)
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+
+        let mut prior_stdin = match prior_child.stdin.take() {
+            Some(s) => s,
+            None => {
+                let _ = prior_child.kill();
+                let _ = prior_child.wait();
+                continue;
+            }
+        };
+        let mut prior_stdout = match prior_child.stdout.take() {
+            Some(s) => BufReader::new(s),
+            None => {
+                drop(prior_stdin);
+                let _ = prior_child.kill();
+                let _ = prior_child.wait();
+                continue;
+            }
+        };
+
+        let mut prior_ready = false;
+        let mut prior_line = String::new();
+        while prior_stdout.read_line(&mut prior_line).ok().unwrap_or(0) > 0 {
+            if prior_line.starts_with("ready ") {
+                prior_ready = true;
+                break;
+            }
+            prior_line.clear();
+        }
+        if !prior_ready {
+            drop(prior_stdin);
+            let _ = prior_child.kill();
+            let _ = prior_child.wait();
+            continue;
+        }
+
+        let mut total_ns: u64 = 0;
+        let mut completed: u32 = 0;
+        let mut pair_ok = true;
+        for &(katakana, ctx, raw, hira) in &probe_phrases {
+            let started = Instant::now();
+            let conv_req = match serde_json::to_string(&(katakana, ctx)) {
+                Ok(s) => s,
+                Err(_) => {
+                    pair_ok = false;
+                    break;
+                }
+            };
+            let (conv_ok, prior_ok) = std::thread::scope(|s| {
+                let t_prior = s.spawn(|| -> bool {
+                    if writeln!(prior_stdin, "{raw}\t{hira}\t{ctx}").is_err()
+                        || prior_stdin.flush().is_err()
+                    {
+                        return false;
+                    }
+                    let mut out = String::new();
+                    prior_stdout.read_line(&mut out).ok().unwrap_or(0) > 0
+                });
+                let conv_ok = (|| -> bool {
+                    if writeln!(conv_stdin, "{conv_req}").is_err() || conv_stdin.flush().is_err() {
+                        return false;
+                    }
+                    let mut out = String::new();
+                    loop {
+                        out.clear();
+                        if conv_stdout.read_line(&mut out).ok().unwrap_or(0) == 0 {
+                            return false;
+                        }
+                        if out.trim_end().starts_with("benchmark:") {
+                            return true;
+                        }
+                    }
+                })();
+                let prior_ok = t_prior.join().unwrap_or(false);
+                (conv_ok, prior_ok)
+            });
+            if !conv_ok || !prior_ok {
+                pair_ok = false;
+                break;
+            }
+            total_ns = total_ns.saturating_add(started.elapsed().as_nanos() as u64);
+            completed += 1;
+        }
+
+        drop(prior_stdin);
+        let _ = prior_child.wait();
+
+        if pair_ok && completed > 0 {
+            let solo_mean_ns = stage1_measurements
+                .iter()
+                .find(|m| {
+                    m.direct_model_first == pair.direct_model_first
+                        && m.decode_threads == pair.decode_threads
+                        && m.batch_threads.unwrap_or(m.decode_threads) == pair.batch_threads
+                })
+                .map(|m| m.mean_ns)
+                .unwrap_or(stage1_winner.mean_ns);
+            results.push(ParallelTuningMeasurement {
+                decode_threads: pair.decode_threads,
+                batch_threads: pair.batch_threads,
+                typo_decode_threads: pair.typo_decode_threads,
+                typo_batch_threads: pair.typo_batch_threads,
+                direct_model_first: pair.direct_model_first,
+                parallel_mean_ns: total_ns / u64::from(completed),
+                solo_mean_ns,
+                completed_samples: completed,
+            });
+        }
+    }
+
+    select_best_parallel(&results)
 }
 
 /// Aggregates `(efficiency_class, logical_threads)` records per physical core.
@@ -638,6 +1088,8 @@ mod tests {
             tuning_version: CURRENT_TUNING_VERSION,
             decode_threads: 4,
             batch_threads: Some(6),
+            typo_decode_threads: Some(4),
+            typo_batch_threads: Some(6),
             direct_model_first: true,
             model_id: "standard_v4_5".into(),
             topology_signature: "win32_processor_info:20:14:1=6+0=8".into(),
@@ -645,5 +1097,53 @@ mod tests {
         assert!(current.is_valid_for("standard_v4_5_q8", "win32_processor_info:20:14:1=6+0=8"));
         assert!(!current.is_valid_for("nano_v4_5_iq4_emb8", "win32_processor_info:20:14:1=6+0=8"));
         assert!(!current.is_valid_for("standard_v4_5_q8", "win32_processor_info:16:8:0=8"));
+    }
+
+    #[test]
+    fn parallel_candidate_pairs_and_selection_scale_without_hardcoded_caps() {
+        let laptop_4c = parse_processor_cores(&vec![(0u8, 2); 4], 8);
+        let pairs_8 = parallel_candidate_pairs(&laptop_4c, 3, Some(3), true);
+        assert!(pairs_8
+            .iter()
+            .all(|p| p.batch_threads + p.typo_batch_threads <= 8));
+        assert!(pairs_8
+            .iter()
+            .any(|p| p.decode_threads == 2 && p.typo_batch_threads == 4));
+        assert!(pairs_8
+            .iter()
+            .any(|p| p.decode_threads == 3 && p.typo_batch_threads == 4));
+
+        let desktop_20 = parse_processor_cores(&hybrid(6, 2, 8), 20);
+        let pairs_20 = parallel_candidate_pairs(&desktop_20, 4, Some(6), true);
+        assert!(pairs_20
+            .iter()
+            .all(|p| p.batch_threads + p.typo_batch_threads <= 20));
+        assert!(pairs_20.iter().any(|p| p.typo_batch_threads > 4));
+
+        let winner = select_best_parallel(&[
+            ParallelTuningMeasurement {
+                decode_threads: 2,
+                batch_threads: 2,
+                typo_decode_threads: 4,
+                typo_batch_threads: 4,
+                direct_model_first: true,
+                parallel_mean_ns: 33_200_000,
+                solo_mean_ns: 33_000_000,
+                completed_samples: 2,
+            },
+            ParallelTuningMeasurement {
+                decode_threads: 4,
+                batch_threads: 4,
+                typo_decode_threads: 4,
+                typo_batch_threads: 4,
+                direct_model_first: true,
+                parallel_mean_ns: 40_900_000,
+                solo_mean_ns: 26_800_000,
+                completed_samples: 2,
+            },
+        ])
+        .unwrap();
+        assert_eq!(winner.decode_threads, 2);
+        assert_eq!(winner.typo_batch_threads, 4);
     }
 }

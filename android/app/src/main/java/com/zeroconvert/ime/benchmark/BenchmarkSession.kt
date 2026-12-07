@@ -23,11 +23,11 @@ internal class BenchmarkSession(
     val batchSize: Int
 
     init {
+        System.loadLibrary("zenz_jni")
         WindowsEngine.suspendRuntimeTuningForBenchmark()
         var candidatesHandle = 0L
         var inferenceHandle = 0L
         try {
-            System.loadLibrary("zenz_jni")
             batchSize = JSONObject(nativeRun("{\"op\":\"benchmark_info\"}", 0)).getInt("batch_size")
             val model = ModelManager.selectedModelFile(context)
             checkNotNull(model) { "選択中のモデルをダウンロードしてください。" }
@@ -41,12 +41,6 @@ internal class BenchmarkSession(
             } else {
                 0L
             }
-            inferenceHandle = if (scope == ConversionBenchmarkScope.MODEL || typoEnabled) {
-                nativeOpen(model.absolutePath, libraryDir, if (typoEnabled) dictionary else "")
-                    .also { check(it != 0L) { "ベンチマークの推論を初期化できませんでした。" } }
-            } else {
-                0L
-            }
             if (scope == ConversionBenchmarkScope.CANDIDATES || scope == ConversionBenchmarkScope.TYPO) {
                 val decision = RuntimeThreadTuner.resolveOrProbeForBenchmark(context, model) { configsJson ->
                     nativeProbeCandidates(candidatesHandle, configsJson)
@@ -54,8 +48,16 @@ internal class BenchmarkSession(
                 nativeConfigureCandidates(
                     decision.decodeThreads,
                     decision.batchThreads ?: -1,
-                    if (decision.directModelFirst) 1 else 0
+                    if (decision.directModelFirst) 1 else 0,
+                    decision.typoDecodeThreads,
+                    decision.typoBatchThreads,
                 )
+            }
+            inferenceHandle = if (scope == ConversionBenchmarkScope.MODEL || typoEnabled) {
+                nativeOpen(model.absolutePath, libraryDir, if (typoEnabled) dictionary else "")
+                    .also { check(it != 0L) { "ベンチマークの推論を初期化できませんでした。" } }
+            } else {
+                0L
             }
             candidates = candidatesHandle
             inference = inferenceHandle
@@ -102,6 +104,12 @@ internal class BenchmarkSession(
                                               typoBenchmark: Boolean, typoEnabled: Boolean): Long
     private external fun nativeCandidates(handle: Long, reading: String, context: String): String
     private external fun nativeCloseCandidates(handle: Long)
-    private external fun nativeConfigureCandidates(decodeThreads: Int, batchThreads: Int, directModelFirstMode: Int)
+    private external fun nativeConfigureCandidates(
+        decodeThreads: Int,
+        batchThreads: Int,
+        directModelFirstMode: Int,
+        typoDecodeThreads: Int,
+        typoBatchThreads: Int,
+    )
     private external fun nativeProbeCandidates(handle: Long, configsJson: String): String
 }

@@ -35,6 +35,25 @@ internal data class TuningMeasurement(
     val completedSamples: Int,
 )
 
+internal data class ParallelTuningCandidate(
+    val decodeThreads: Int,
+    val batchThreads: Int,
+    val typoDecodeThreads: Int,
+    val typoBatchThreads: Int,
+    val directModelFirst: Boolean,
+)
+
+internal data class ParallelTuningMeasurement(
+    val decodeThreads: Int,
+    val batchThreads: Int,
+    val typoDecodeThreads: Int,
+    val typoBatchThreads: Int,
+    val directModelFirst: Boolean,
+    val parallelMeanNs: Long,
+    val soloMeanNs: Long,
+    val completedSamples: Int,
+)
+
 internal data class TuningDecision(
     val decodeThreads: Int,
     val batchThreads: Int?,
@@ -42,6 +61,8 @@ internal data class TuningDecision(
     val meanNs: Long,
     val measuredConfigs: Int,
     val source: String,
+    val typoDecodeThreads: Int = decodeThreads,
+    val typoBatchThreads: Int = batchThreads ?: decodeThreads,
 )
 
 /**
@@ -51,7 +72,7 @@ internal data class TuningDecision(
 internal object RuntimeThreadTuner {
     private const val TAG = "RuntimeThreadTuner"
     private const val PREFS_NAME = "runtime_tuning_prefs"
-    internal const val TUNING_SCHEMA_VERSION = 2
+    internal const val TUNING_SCHEMA_VERSION = 6
     private const val MODEL_FIRST_DEFAULT_THRESHOLD_BYTES = 42L * 1024L * 1024L
     private val probeLock = Any()
 
@@ -152,6 +173,113 @@ internal object RuntimeThreadTuner {
         return clusters
     }
 
+    /**
+     * Derives dynamic thread counts for the parallel typo-correction scorer
+     * (`keyboard_assist`) given device CPU topology and the conversion engine's
+     * chosen thread counts, keeping batch prefill well-fed without hardcoded caps.
+     */
+    fun deriveTypoThreads(
+        topology: CpuTopology,
+        conversionDecodeThreads: Int,
+        conversionBatchThreads: Int?,
+    ): Pair<Int, Int> {
+        val cores = topology.logicalCores.coerceAtLeast(1)
+        if (cores <= 3) return 1 to 1
+        val halfCores = maxOf(2, cores / 2)
+        val convDecode = conversionDecodeThreads.coerceIn(1, cores)
+        val convBatch = (conversionBatchThreads ?: convDecode).coerceIn(convDecode, cores)
+        val typoBatch = if (cores >= 6) minOf(8, maxOf(halfCores, cores - 2)) else halfCores
+        val remaining = (cores - minOf(convDecode, convBatch)).coerceAtLeast(2)
+        val typoDecode = minOf(halfCores, remaining).coerceAtLeast(2)
+        return typoDecode to typoBatch
+    }
+
+    /**
+     * Builds compact, topology-scaled `(conversion, typo)` thread pairs for
+     * Stage 2 parallel probing without any hardcoded thread cap.
+     */
+    fun parallelCandidatePairs(
+        topology: CpuTopology,
+        bestConversionDecode: Int,
+        bestConversionBatch: Int?,
+        directModelFirst: Boolean,
+    ): List<ParallelTuningCandidate> {
+        val cores = topology.logicalCores.coerceAtLeast(1)
+        if (cores <= 3) {
+            val (td, tb) = deriveTypoThreads(topology, bestConversionDecode, bestConversionBatch)
+            return listOf(
+                ParallelTuningCandidate(
+                    decodeThreads = bestConversionDecode.coerceIn(1, cores),
+                    batchThreads = (bestConversionBatch ?: bestConversionDecode).coerceIn(1, cores),
+                    typoDecodeThreads = td,
+                    typoBatchThreads = tb,
+                    directModelFirst = directModelFirst,
+                )
+            )
+        }
+        val halfCores = maxOf(2, cores / 2)
+        val wideTypoBatch = if (cores >= 6) minOf(8, maxOf(halfCores, cores - 2)) else halfCores
+        val convOptions = buildList {
+            add(maxOf(2, halfCores / 2))
+            if (halfCores >= 3) add(halfCores - 1)
+            add(halfCores)
+            add(bestConversionDecode)
+        }.map { it.coerceIn(1, cores) }.distinct().sorted()
+        val typoBatchOptions = listOf(halfCores, wideTypoBatch).distinct().sorted()
+        val pairs = buildList {
+            for (conv in convOptions) {
+                for (typoBatch in typoBatchOptions) {
+                    if (conv + halfCores > cores) continue
+                    // Skip narrower typoBatch when smaller conv already leaves ample cores.
+                    if (conv < halfCores - 1 && typoBatch < wideTypoBatch) continue
+                    add(
+                        ParallelTuningCandidate(
+                            decodeThreads = conv,
+                            batchThreads = conv,
+                            typoDecodeThreads = halfCores,
+                            typoBatchThreads = typoBatch,
+                            directModelFirst = directModelFirst,
+                        )
+                    )
+                }
+            }
+        }
+        if (pairs.isNotEmpty()) return pairs
+        val (td, tb) = deriveTypoThreads(topology, bestConversionDecode, bestConversionBatch)
+        return listOf(
+            ParallelTuningCandidate(
+                decodeThreads = bestConversionDecode.coerceIn(1, cores),
+                batchThreads = (bestConversionBatch ?: bestConversionDecode).coerceIn(1, cores),
+                typoDecodeThreads = td,
+                typoBatchThreads = tb,
+                directModelFirst = directModelFirst,
+            )
+        )
+    }
+
+    /**
+     * Picks the best `(conversion, typo)` pair balancing parallel conversion+typo
+     * wall time (65%) and solo conversion latency (35%), with a 4% fewer-thread tie-breaker.
+     */
+    fun selectBestParallel(measurements: List<ParallelTuningMeasurement>): ParallelTuningMeasurement? {
+        val valid = measurements.filter { it.completedSamples > 0 && it.parallelMeanNs > 0L }
+        if (valid.isEmpty()) return null
+        fun combinedScore(m: ParallelTuningMeasurement): Long =
+            if (m.soloMeanNs > 0L) (m.parallelMeanNs * 65L + m.soloMeanNs * 35L) / 100L
+            else m.parallelMeanNs
+        val minScore = valid.minOf(::combinedScore)
+        val threshold = minScore + minScore / 25L
+        return valid
+            .filter { combinedScore(it) <= threshold }
+            .minWithOrNull(
+                compareBy<ParallelTuningMeasurement>(
+                    { it.batchThreads + it.typoBatchThreads },
+                    ::combinedScore,
+                    { it.parallelMeanNs },
+                )
+            )
+    }
+
     fun defaultFallback(topology: CpuTopology, modelSizeBytes: Long): TuningDecision {
         val preferred = if (topology.topPerformanceCores >= 2) {
             topology.topPerformanceCores
@@ -164,6 +292,7 @@ internal object RuntimeThreadTuner {
             preferred.coerceIn(2, minOf(4, topology.logicalCores))
         }
         val directModelFirst = modelSizeBytes in 1L until MODEL_FIRST_DEFAULT_THRESHOLD_BYTES
+        val (typoDecode, typoBatch) = deriveTypoThreads(topology, threads, threads)
         return TuningDecision(
             decodeThreads = threads,
             batchThreads = threads,
@@ -171,19 +300,24 @@ internal object RuntimeThreadTuner {
             meanNs = 0L,
             measuredConfigs = 0,
             source = "fallback",
+            typoDecodeThreads = typoDecode,
+            typoBatchThreads = typoBatch,
         )
     }
 
     fun candidateConfigs(topology: CpuTopology, modelSizeBytes: Long): List<TuningCandidate> {
         val cores = topology.logicalCores.coerceAtLeast(1)
-        val threadCounts = (2..4)
+        val maxDecode = if (cores >= 4) minOf(4, cores - 1) else cores
+        val threadCounts = (2..maxDecode)
             .map { it.coerceIn(1, cores) }
             .distinct()
         val preferredDirectFirst = modelSizeBytes in 1L until MODEL_FIRST_DEFAULT_THRESHOLD_BYTES
         val modes = listOf(preferredDirectFirst, !preferredDirectFirst)
-        val defaultBatch = minOf(12, maxOf(4, cores - 2))
-        val includeDefaultBatch = cores >= 6 && defaultBatch > 4
-        return buildList(threadCounts.size * 2 + if (includeDefaultBatch) 2 else 0) {
+        val parallelBudget = if (cores >= 6) cores - 1 else cores
+        val minTypoBatch = if (cores >= 6) maxOf(2, cores / 4) else 1
+        val parallelMaxBatch = minOf(12, maxOf(4, parallelBudget - minTypoBatch))
+        val includeWideBatch = cores >= 6 && parallelMaxBatch > 4
+        return buildList(threadCounts.size * 2 + if (includeWideBatch) 2 else 0) {
             for (threads in threadCounts) {
                 for (directModelFirst in modes) {
                     add(
@@ -195,12 +329,12 @@ internal object RuntimeThreadTuner {
                     )
                 }
             }
-            if (includeDefaultBatch) {
+            if (includeWideBatch) {
                 for (directModelFirst in modes) {
                     add(
                         TuningCandidate(
                             decodeThreads = 4,
-                            batchThreads = defaultBatch,
+                            batchThreads = parallelMaxBatch,
                             directModelFirst = directModelFirst,
                         )
                     )
@@ -329,6 +463,9 @@ internal object RuntimeThreadTuner {
         } else {
             null
         }
+        val (fallbackTypoDecode, fallbackTypoBatch) = deriveTypoThreads(topology, decodeThreads, batchThreads)
+        val typoDecodeThreads = json.optInt("typoDecodeThreads", -1).takeIf { it > 0 } ?: fallbackTypoDecode
+        val typoBatchThreads = json.optInt("typoBatchThreads", -1).takeIf { it > 0 } ?: fallbackTypoBatch
         return TuningDecision(
             decodeThreads = decodeThreads,
             batchThreads = batchThreads,
@@ -336,6 +473,8 @@ internal object RuntimeThreadTuner {
             meanNs = json.optLong("meanNs", 0L),
             measuredConfigs = json.optInt("measuredConfigs", 0),
             source = "cached",
+            typoDecodeThreads = typoDecodeThreads,
+            typoBatchThreads = typoBatchThreads,
         )
     }
 
@@ -355,6 +494,8 @@ internal object RuntimeThreadTuner {
             .put("appVersionCode", com.zeroconvert.ime.BuildConfig.VERSION_CODE)
             .put("decodeThreads", decision.decodeThreads)
             .apply { decision.batchThreads?.let { put("batchThreads", it) } }
+            .put("typoDecodeThreads", decision.typoDecodeThreads)
+            .put("typoBatchThreads", decision.typoBatchThreads)
             .put("directModelFirst", decision.directModelFirst)
             .put("meanNs", decision.meanNs)
             .put("measuredConfigs", decision.measuredConfigs)
@@ -409,6 +550,7 @@ internal object RuntimeThreadTuner {
         val measurements = parseMeasurements(raw)
         val best = selectBest(measurements)
             ?: return defaultFallback(topology, model.length())
+        val (typoDecode, typoBatch) = deriveTypoThreads(topology, best.decodeThreads, best.batchThreads)
         val decision = TuningDecision(
             decodeThreads = best.decodeThreads,
             batchThreads = best.batchThreads,
@@ -416,12 +558,15 @@ internal object RuntimeThreadTuner {
             meanNs = best.meanNs,
             measuredConfigs = measurements.size,
             source = "probed",
+            typoDecodeThreads = typoDecode,
+            typoBatchThreads = typoBatch,
         )
         saveCached(context, revision, topology, model, decision, measurements)
         Log.i(
             TAG,
             "Benchmark auto-tuned ${model.name}: decode=${decision.decodeThreads} " +
-                "batch=${decision.batchThreads} directModelFirst=${decision.directModelFirst} " +
+                "batch=${decision.batchThreads} typoDecode=${decision.typoDecodeThreads} " +
+                "typoBatch=${decision.typoBatchThreads} directModelFirst=${decision.directModelFirst} " +
                 "meanMs=${"%.2f".format(decision.meanNs / 1_000_000.0)} " +
                 "topology=${topology.signature} freqsKHz=${topology.clusterMaxFreqKHz}"
         )
