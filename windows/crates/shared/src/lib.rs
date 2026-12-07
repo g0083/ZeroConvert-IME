@@ -3,6 +3,7 @@ pub mod assist_policy;
 pub mod composing_buffer;
 pub mod conversion_policy;
 pub mod cpu_tuning;
+pub mod cpu_tuning_policy;
 pub mod english_dictionary;
 pub mod english_learning;
 pub mod learning_policy;
