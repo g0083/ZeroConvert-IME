@@ -13,7 +13,9 @@ internal object TrailingTextFit {
 
     internal data class FittedReading(
         val text: String,
-        val cursor: Int
+        val cursor: Int,
+        val clippedLeft: Boolean = false,
+        val clippedRight: Boolean = false
     )
 
     // Initialized on first overflow only; ordinary short readings never build the pattern.
@@ -44,7 +46,12 @@ internal object TrailingTextFit {
      * Any cut side(s) are marked with "…", and [FittedReading.cursor] is mapped into
      * the returned [FittedReading.text].
      */
-    fun fitWithCursor(text: String, cursor: Int, fits: (String) -> Boolean): FittedReading {
+    fun fitWithCursor(
+        text: String,
+        cursor: Int,
+        ellipsis: String = ELLIPSIS,
+        fits: (String) -> Boolean
+    ): FittedReading {
         if (text.isEmpty()) return FittedReading("", 0)
         val starts = graphemeStarts(text)
         val graphemeCount = starts.size
@@ -61,11 +68,18 @@ internal object TrailingTextFit {
             val endG = cursorG + rightTake
             val startOffset = if (startG < graphemeCount) starts[startG] else text.length
             val endOffset = if (endG < graphemeCount) starts[endG] else text.length
-            val leftEllipsis = if (startG > 0) ELLIPSIS else ""
-            val rightEllipsis = if (endG < graphemeCount) ELLIPSIS else ""
+            val clippedLeft = startG > 0
+            val clippedRight = endG < graphemeCount
+            val leftEllipsis = if (clippedLeft) ellipsis else ""
+            val rightEllipsis = if (clippedRight) ellipsis else ""
             val windowText = leftEllipsis + text.substring(startOffset, endOffset) + rightEllipsis
             val mappedCursor = leftEllipsis.length + (snappedCursor - startOffset)
-            return FittedReading(windowText, mappedCursor)
+            return FittedReading(
+                text = windowText,
+                cursor = mappedCursor,
+                clippedLeft = clippedLeft,
+                clippedRight = clippedRight
+            )
         }
 
         var low = 0
@@ -83,8 +97,10 @@ internal object TrailingTextFit {
         }
         if (best != null) return best
         return FittedReading(
-            text = ELLIPSIS,
-            cursor = if (cursorG >= graphemeCount) ELLIPSIS.length else 0
+            text = ellipsis,
+            cursor = if (cursorG >= graphemeCount) ellipsis.length else 0,
+            clippedLeft = cursorG > 0,
+            clippedRight = cursorG < graphemeCount
         )
     }
 

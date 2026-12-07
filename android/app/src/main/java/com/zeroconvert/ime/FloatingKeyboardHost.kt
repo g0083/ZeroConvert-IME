@@ -206,6 +206,64 @@ internal class FloatingKeyboardHost(
         )
     }
 
+    fun computeDockedTopHeadroomInsets(
+        outInsets: Insets,
+        visibleTopOffsetPx: Int
+    ) {
+        panel.getLocationInWindow(panelLocation)
+        val panelLeft = panelLocation[0]
+        val panelTop = panelLocation[1]
+        val panelRight = panelLeft + panel.width
+        val panelBottom = panelTop + panel.height
+        val visibleTop = (panelTop + visibleTopOffsetPx).coerceIn(panelTop, panelBottom)
+        outInsets.contentTopInsets = visibleTop
+        outInsets.visibleTopInsets = visibleTop
+        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+        outInsets.touchableRegion.set(panelLeft, visibleTop, panelRight, panelBottom)
+    }
+
+    fun computeDockedTopBarInsets(
+        outInsets: Insets,
+        topBarHeightPx: Int,
+        leftTabWidthPx: Int,
+        rightTabWidthPx: Int,
+        centerOccupied: Boolean
+    ) {
+        panel.getLocationInWindow(panelLocation)
+        val panelLeft = panelLocation[0]
+        val panelTop = panelLocation[1]
+        val panelRight = panelLeft + panel.width
+        val panelBottom = panelTop + panel.height
+        val row1Top = (panelTop + topBarHeightPx).coerceIn(panelTop, panelBottom)
+        // Keep app content above row 2 so chat input bars (e.g. LINE) are never overlapped by ear tabs.
+        outInsets.contentTopInsets = panelTop
+        outInsets.visibleTopInsets = panelTop
+        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+        if (centerOccupied || topBarHeightPx <= 0) {
+            outInsets.touchableRegion.set(panelLeft, panelTop, panelRight, panelBottom)
+        } else {
+            outInsets.touchableRegion.set(panelLeft, row1Top, panelRight, panelBottom)
+            if (leftTabWidthPx > 0) {
+                outInsets.touchableRegion.op(
+                    panelLeft,
+                    panelTop,
+                    (panelLeft + leftTabWidthPx).coerceAtMost(panelRight),
+                    row1Top,
+                    android.graphics.Region.Op.UNION
+                )
+            }
+            if (rightTabWidthPx > 0) {
+                outInsets.touchableRegion.op(
+                    (panelRight - rightTabWidthPx).coerceAtLeast(panelLeft),
+                    panelTop,
+                    panelRight,
+                    row1Top,
+                    android.graphics.Region.Op.UNION
+                )
+            }
+        }
+    }
+
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         if (state.isFloating && drag == null && event.actionMasked == MotionEvent.ACTION_DOWN) {
             val x = event.x - panel.left

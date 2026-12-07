@@ -66,13 +66,16 @@ android {
     }
 
     val isPreviewBuild = providers.gradleProperty("previewBuild").orNull == "true"
+    val previewAppName = providers.gradleProperty("previewAppName").orNull
+        ?.takeIf { it.isNotBlank() }
+        ?: "ZeroConvert Preview"
 
     buildTypes {
         getByName("debug") {
             if (isPreviewBuild) {
                 applicationIdSuffix = ".preview"
-                resValue("string", "app_name", "ZeroConvert Preview")
-                resValue("string", "ime_name", "ZeroConvert Preview")
+                resValue("string", "app_name", previewAppName)
+                resValue("string", "ime_name", previewAppName)
             }
         }
         release {

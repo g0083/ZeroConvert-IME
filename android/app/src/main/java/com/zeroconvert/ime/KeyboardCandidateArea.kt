@@ -4,15 +4,24 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
@@ -22,6 +31,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -32,8 +42,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -56,6 +71,86 @@ import com.zeroconvert.ime.assist.AiAssistResult
 import com.zeroconvert.ime.assist.AiAssistType
 import com.zeroconvert.ime.assist.CorrectionSession
 import com.zeroconvert.ime.theme.toComposeColor
+
+internal fun Modifier.fadingHorizontalEdges(
+    fadeLeft: Boolean,
+    fadeRight: Boolean,
+    fadeWidth: Dp = 18.dp
+): Modifier {
+    if (!fadeLeft && !fadeRight) return this
+    return this
+        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+        .drawWithContent {
+            drawContent()
+            val w = size.width
+            if (w <= 0f) return@drawWithContent
+            val fadePx = fadeWidth.toPx().coerceAtMost(w * 0.45f)
+            if (fadeLeft && fadePx > 0f) {
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(Color.Transparent, Color.Black),
+                        startX = 0f,
+                        endX = fadePx
+                    ),
+                    topLeft = Offset.Zero,
+                    size = Size(fadePx, size.height),
+                    blendMode = BlendMode.DstIn
+                )
+            }
+            if (fadeRight && fadePx > 0f) {
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(Color.Black, Color.Transparent),
+                        startX = w - fadePx,
+                        endX = w
+                    ),
+                    topLeft = Offset(w - fadePx, 0f),
+                    size = Size(fadePx, size.height),
+                    blendMode = BlendMode.DstIn
+                )
+            }
+        }
+}
+
+internal fun Modifier.fadingVerticalEdges(
+    fadeTop: Boolean,
+    fadeBottom: Boolean,
+    fadeHeight: Dp = 14.dp
+): Modifier {
+    if (!fadeTop && !fadeBottom) return this
+    return this
+        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+        .drawWithContent {
+            drawContent()
+            val h = size.height
+            if (h <= 0f) return@drawWithContent
+            val fadePx = fadeHeight.toPx().coerceAtMost(h * 0.4f)
+            if (fadeTop && fadePx > 0f) {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black),
+                        startY = 0f,
+                        endY = fadePx
+                    ),
+                    topLeft = Offset.Zero,
+                    size = Size(size.width, fadePx),
+                    blendMode = BlendMode.DstIn
+                )
+            }
+            if (fadeBottom && fadePx > 0f) {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.Black, Color.Transparent),
+                        startY = h - fadePx,
+                        endY = h
+                    ),
+                    topLeft = Offset(0f, h - fadePx),
+                    size = Size(size.width, fadePx),
+                    blendMode = BlendMode.DstIn
+                )
+            }
+        }
+}
 
 /**
  * Height of the reading and candidate bars: 80% of the key height setting, so the bars stay
@@ -219,7 +314,19 @@ fun KeyboardAssistBar(
     onSelectAll: (() -> Unit)? = null,
     onOpenClipboard: (() -> Unit)? = null,
     isClipboardActive: Boolean = false,
-    appliedCorrection: CorrectionSession.AppliedDisplay? = null
+    appliedCorrection: CorrectionSession.AppliedDisplay? = null,
+    topLeftSlot: (@Composable () -> Unit)? = null,
+    topRightSlot: (@Composable () -> Unit)? = null,
+    clipboardSuggestions: List<ClipboardEntry> = emptyList(),
+    clipboardChipColor: Color = palette.keyModifier.copy(alpha = 0.9f),
+    clipboardTextColor: Color = palette.textPrimary,
+    onClipboardPaste: ((ClipboardEntry) -> Unit)? = null,
+    onDismissClipboardSuggestions: (() -> Unit)? = null,
+    translationActive: Boolean = false,
+    selectionTranslationActive: Boolean = false,
+    hasLeftAnchor: Boolean = topLeftSlot != null,
+    hasRightAnchor: Boolean = topRightSlot != null,
+    onCenterOccupiedChange: ((Boolean) -> Unit)? = null
 ) {
     val hasQuickActions = AssistBarActionPolicy.shouldShowQuickActions(
         reading = reading,
@@ -236,6 +343,133 @@ fun KeyboardAssistBar(
         topStart = keyboardTheme.keySurface.cornerRadiusDp.dp,
         topEnd = keyboardTheme.keySurface.cornerRadiusDp.dp
     )
+    if (topLeftSlot != null || topRightSlot != null) {
+        val centerMode = TopAssistBarDisplayPolicy.resolve(
+            reading = reading,
+            hasClipboardSuggestions = clipboardSuggestions.isNotEmpty() && onClipboardPaste != null,
+            translationActive = translationActive,
+            selectionTranslationActive = selectionTranslationActive
+        )
+        val centerOccupied = centerMode != TopAssistBarCenterMode.EMPTY
+        LaunchedEffect(centerOccupied) {
+            onCenterOccupiedChange?.invoke(centerOccupied)
+        }
+        val tabWidthDp = 52.dp
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(KeyboardBarHeight)
+                .clip(topCornerShape)
+                .background(barBg)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (hasLeftAnchor && topLeftSlot != null) {
+                    Box(
+                        modifier = Modifier
+                            .width(tabWidthDp)
+                            .fillMaxHeight()
+                            .padding(horizontal = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        topLeftSlot()
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    AnimatedContent(
+                        targetState = centerMode,
+                        transitionSpec = {
+                            fadeIn(tween(75, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(tween(55, easing = FastOutSlowInEasing))
+                        },
+                        label = "TopAssistBarCenterContent"
+                    ) { mode ->
+                        when (mode) {
+                            TopAssistBarCenterMode.EMPTY -> {
+                                Spacer(modifier = Modifier.fillMaxSize())
+                            }
+                            TopAssistBarCenterMode.CLIPBOARD_SUGGESTIONS -> {
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ClipboardSuggestionStrip(
+                                        suggestions = clipboardSuggestions,
+                                        chipColor = clipboardChipColor,
+                                        textColor = clipboardTextColor,
+                                        palette = palette,
+                                        onSelect = { entry -> onClipboardPaste?.invoke(entry) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                    )
+                                    if (onDismissClipboardSuggestions != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(start = 2.dp)
+                                                .size(28.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .semantics {
+                                                    role = Role.Button
+                                                    contentDescription = "クリップボード候補を閉じる"
+                                                }
+                                                .pointerDownHaptic()
+                                                .clickable(onClick = onDismissClipboardSuggestions),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = null,
+                                                tint = palette.textSecondary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            TopAssistBarCenterMode.READING_AND_ASSIST -> {
+                                ReadingAndAssistContentRow(
+                                    reading = reading,
+                                    assist = assist,
+                                    correctionApplied = correctionApplied,
+                                    palette = palette,
+                                    onAdopt = onAdopt,
+                                    onUndo = onUndo,
+                                    cursor = cursor,
+                                    onCommitReading = onCommitReading,
+                                    onConfirmAppliedCorrection = onConfirmAppliedCorrection,
+                                    appliedCorrection = appliedCorrection
+                                )
+                            }
+                        }
+                    }
+                }
+                if (hasRightAnchor && topRightSlot != null) {
+                    Box(
+                        modifier = Modifier
+                            .width(tabWidthDp)
+                            .fillMaxHeight()
+                            .padding(horizontal = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        topRightSlot()
+                    }
+                }
+            }
+            Box(modifier = Modifier.fillMaxWidth().height(0.5.dp).background(dividerColor))
+        }
+        return
+    }
     if (reading.isEmpty() && hasQuickActions) {
         Column(
             modifier = Modifier
@@ -284,12 +518,10 @@ fun KeyboardAssistBar(
         val measurer = rememberTextMeasurer()
         val density = LocalDensity.current
         val showAppliedDiff = reading.isNotEmpty() && correctionApplied && appliedCorrection != null
-        val expandAppliedDiff = showAppliedDiff && assist == null
-        // Fixed left half during normal typing so an assist result appearing never reflows the reading.
-        // After auto-correction with no active assist, expand up to the Undo button so the diff is readable.
+        val expandReading = assist == null && !hasQuickActions
         val commitReading = onCommitReading.takeIf { reading.isNotEmpty() }
         BoxWithConstraints(
-            modifier = (if (expandAppliedDiff) Modifier.weight(1f) else Modifier.fillMaxWidth(0.5f))
+            modifier = (if (expandReading) Modifier.weight(1f) else Modifier.fillMaxWidth(0.5f))
                 .fillMaxHeight()
                 .padding(horizontal = 8.dp),
             contentAlignment = Alignment.CenterStart
@@ -313,10 +545,12 @@ fun KeyboardAssistBar(
                     palette.textPrimary,
                     highlightBg
                 ) {
-                    val toAnnotated: (FocusedCorrectionParts) -> AnnotatedString = { parts ->
+                    val toAnnotated: (String, FocusedCorrectionParts) -> AnnotatedString = { prefix, parts ->
                         buildAnnotatedString {
-                            withStyle(SpanStyle(color = palette.warningAmber)) {
-                                append(label)
+                            if (prefix.isNotEmpty()) {
+                                withStyle(SpanStyle(color = palette.warningAmber)) {
+                                    append(prefix)
+                                }
                             }
                             append(
                                 parts.toAnnotatedString(
@@ -327,32 +561,49 @@ fun KeyboardAssistBar(
                             )
                         }
                     }
-                    val parts = if (availableWidth < 0) {
-                        FocusedCorrectionFormat.fitApplied(applied.originalReading, applied.appliedSurface) { true }
+                    val fullParts = FocusedCorrectionFormat.fitApplied(applied.originalReading, applied.appliedSurface, ellipsis = "") { true }
+                    val effectiveAppliedLabel = if (availableWidth < 0 || label.isEmpty()) {
+                        label
                     } else {
-                        FocusedCorrectionFormat.fitApplied(applied.originalReading, applied.appliedSurface) { candidate ->
+                        val fitsWithLabel = measurer.measure(
+                            toAnnotated(label, fullParts),
+                            textStyle,
+                            softWrap = false,
+                            maxLines = 1
+                        ).size.width <= availableWidth
+                        if (fitsWithLabel) label else ""
+                    }
+                    val parts = if (availableWidth < 0) {
+                        fullParts
+                    } else {
+                        FocusedCorrectionFormat.fitApplied(applied.originalReading, applied.appliedSurface, ellipsis = "") { candidate ->
                             measurer.measure(
-                                toAnnotated(candidate),
+                                toAnnotated(effectiveAppliedLabel, candidate),
                                 textStyle,
                                 softWrap = false,
                                 maxLines = 1
                             ).size.width <= availableWidth
                         }
                     }
-                    toAnnotated(parts)
+                    toAnnotated(effectiveAppliedLabel, parts) to parts
                 }
+                val (renderedAppliedText, appliedParts) = renderedApplied
                 val appliedClickAction: Pair<String, () -> Unit>? = when {
                     onConfirmAppliedCorrection != null -> "補正を確定" to onConfirmAppliedCorrection
                     commitReading != null -> "そのまま確定" to commitReading
                     else -> null
                 }
                 Text(
-                    text = renderedApplied,
+                    text = renderedAppliedText,
                     fontSize = fontSize,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Clip,
                     modifier = Modifier
+                        .fadingHorizontalEdges(
+                            fadeLeft = appliedParts.clippedLeft,
+                            fadeRight = appliedParts.clippedRight
+                        )
                         .then(
                             if (appliedClickAction == null) {
                                 Modifier
@@ -368,10 +619,31 @@ fun KeyboardAssistBar(
                 val caretReservePx = with(density) { 2.dp.roundToPx() }
                 val textAvailableWidth = if (availableWidth >= 0) (availableWidth - caretReservePx).coerceAtLeast(0) else -1
                 val clampedCursor = cursor.coerceIn(0, reading.length)
+                val effectiveLabel = remember(
+                    reading,
+                    label,
+                    correctionApplied,
+                    textAvailableWidth,
+                    textStyle,
+                    density.density,
+                    density.fontScale
+                ) {
+                    if (label.isEmpty() || reading.isEmpty() || textAvailableWidth < 0 || correctionApplied) {
+                        label
+                    } else {
+                        val fitsWithLabel = measurer.measure(
+                            label + reading,
+                            textStyle,
+                            softWrap = false,
+                            maxLines = 1
+                        ).size.width <= textAvailableWidth
+                        if (fitsWithLabel) label else ""
+                    }
+                }
                 val fitted = remember(
                     reading,
                     clampedCursor,
-                    label,
+                    effectiveLabel,
                     textAvailableWidth,
                     textStyle,
                     density.density,
@@ -380,14 +652,14 @@ fun KeyboardAssistBar(
                     if (reading.isEmpty() || textAvailableWidth < 0) {
                         TrailingTextFit.FittedReading(reading, clampedCursor)
                     } else {
-                        TrailingTextFit.fitWithCursor(reading, clampedCursor) { candidate ->
-                            measurer.measure(label + candidate, textStyle, softWrap = false, maxLines = 1)
+                        TrailingTextFit.fitWithCursor(reading, clampedCursor, ellipsis = "") { candidate ->
+                            measurer.measure(effectiveLabel + candidate, textStyle, softWrap = false, maxLines = 1)
                                 .size.width <= textAvailableWidth
                         }
                     }
                 }
-                val fullText = label + fitted.text
-                val caretIndex = (label.length + fitted.cursor).coerceIn(0, fullText.length)
+                val fullText = effectiveLabel + fitted.text
+                val caretIndex = (effectiveLabel.length + fitted.cursor).coerceIn(0, fullText.length)
                 val caretColor = if (correctionApplied) palette.warningAmber else palette.primaryAccentSoft
                 var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
                 val fallbackClickAction: Pair<String, () -> Unit>? = when {
@@ -404,6 +676,10 @@ fun KeyboardAssistBar(
                     overflow = TextOverflow.Clip,
                     onTextLayout = { textLayout = it },
                     modifier = Modifier
+                        .fadingHorizontalEdges(
+                            fadeLeft = fitted.clippedLeft,
+                            fadeRight = fitted.clippedRight
+                        )
                         // The reading is shown as typed, so tapping it accepts it without converting.
                         .then(
                             if (fallbackClickAction == null) {
@@ -445,8 +721,7 @@ fun KeyboardAssistBar(
                 )
             }
         }
-        // The assist slot keeps its width while idle so results never reflow the reading.
-        if (!expandAppliedDiff) Box(
+        if (!expandReading) Box(
             modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 2.dp),
             contentAlignment = Alignment.CenterEnd
         ) {
@@ -465,12 +740,25 @@ fun KeyboardAssistBar(
                         .pointerDownHaptic()
                         .clickable(onClick = onAdopt)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    val titleStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
+                    val textFontSize = 14.sp
+                    val baseStyle = LocalTextStyle.current.copy(fontSize = textFontSize)
+                    val titleGapDp = 6.dp
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.CenterStart
                     ) {
-                        Text(text = title, color = color, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                        val totalWidthPx = if (constraints.hasBoundedWidth) {
+                            with(density) { maxWidth.roundToPx() }
+                        } else {
+                            -1
+                        }
+                        val titleReservePx = remember(title, titleStyle, density.density, density.fontScale) {
+                            measurer.measure(title, titleStyle, softWrap = false, maxLines = 1).size.width +
+                                with(density) { titleGapDp.roundToPx() }
+                        }
                         if (isTypo) {
                             val sourceText = if (CorrectionSession.isReadingOnlyCorrection(assist.text)) {
                                 assist.sourceReading.ifEmpty { reading }
@@ -479,69 +767,149 @@ fun KeyboardAssistBar(
                                     assist.sourceReading.ifEmpty { reading }
                                 }
                             }
-                            val textFontSize = 14.sp
-                            val baseStyle = LocalTextStyle.current.copy(fontSize = textFontSize)
                             val highlightBg = color.copy(alpha = 0.24f)
                             val originalColor = palette.textPrimary.copy(alpha = 0.72f)
-                            BoxWithConstraints(
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                                contentAlignment = Alignment.CenterStart
+                            val toAnnotated: (FocusedCorrectionParts) -> AnnotatedString = remember(
+                                originalColor,
+                                palette.textPrimary,
+                                highlightBg
                             ) {
-                                val availableWidth = if (constraints.hasBoundedWidth) {
-                                    with(density) { maxWidth.roundToPx() }
-                                } else {
-                                    -1
+                                { parts ->
+                                    parts.toAnnotatedString(
+                                        originalColor = originalColor,
+                                        targetColor = palette.textPrimary,
+                                        highlightBackground = highlightBg
+                                    )
                                 }
-                                val rendered = remember(
-                                    sourceText,
-                                    assist.text,
-                                    availableWidth,
-                                    baseStyle,
-                                    density.density,
-                                    density.fontScale,
-                                    originalColor,
-                                    palette.textPrimary,
-                                    highlightBg
-                                ) {
-                                    val toAnnotated: (FocusedCorrectionParts) -> AnnotatedString = { parts ->
-                                        parts.toAnnotatedString(
-                                            originalColor = originalColor,
-                                            targetColor = palette.textPrimary,
-                                            highlightBackground = highlightBg
-                                        )
+                            }
+                            val showTitle = remember(
+                                sourceText,
+                                assist.text,
+                                totalWidthPx,
+                                titleReservePx,
+                                baseStyle,
+                                density.density,
+                                density.fontScale,
+                                toAnnotated
+                            ) {
+                                if (totalWidthPx < 0) {
+                                    true
+                                } else {
+                                    val fullParts = FocusedCorrectionFormat.fit(sourceText, assist.text, ellipsis = "") { true }
+                                    val fullWidth = measurer.measure(
+                                        toAnnotated(fullParts),
+                                        baseStyle,
+                                        softWrap = false,
+                                        maxLines = 1
+                                    ).size.width
+                                    titleReservePx + fullWidth <= totalWidthPx
+                                }
+                            }
+                            val contentWidthPx = if (totalWidthPx < 0) {
+                                -1
+                            } else {
+                                (totalWidthPx - if (showTitle) titleReservePx else 0).coerceAtLeast(0)
+                            }
+                            val rendered = remember(
+                                sourceText,
+                                assist.text,
+                                contentWidthPx,
+                                baseStyle,
+                                density.density,
+                                density.fontScale,
+                                toAnnotated
+                            ) {
+                                val parts = if (contentWidthPx < 0) {
+                                    FocusedCorrectionFormat.fit(sourceText, assist.text, ellipsis = "") { true }
+                                } else {
+                                    FocusedCorrectionFormat.fit(sourceText, assist.text, ellipsis = "") { candidate ->
+                                        measurer.measure(
+                                            toAnnotated(candidate),
+                                            baseStyle,
+                                            softWrap = false,
+                                            maxLines = 1
+                                        ).size.width <= contentWidthPx
                                     }
-                                    val parts = if (availableWidth < 0) {
-                                        FocusedCorrectionFormat.fit(sourceText, assist.text) { true }
-                                    } else {
-                                        FocusedCorrectionFormat.fit(sourceText, assist.text) { candidate ->
-                                            measurer.measure(
-                                                toAnnotated(candidate),
-                                                baseStyle,
-                                                softWrap = false,
-                                                maxLines = 1
-                                            ).size.width <= availableWidth
-                                        }
-                                    }
-                                    toAnnotated(parts)
+                                }
+                                toAnnotated(parts) to parts
+                            }
+                            val (renderedText, renderedParts) = rendered
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(titleGapDp)
+                            ) {
+                                if (showTitle) {
+                                    Text(text = title, color = color, fontSize = 12.sp, maxLines = 1, softWrap = false)
                                 }
                                 Text(
-                                    text = rendered,
+                                    text = renderedText,
                                     fontSize = textFontSize,
                                     maxLines = 1,
                                     softWrap = false,
-                                    overflow = TextOverflow.Clip
+                                    overflow = TextOverflow.Clip,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fadingHorizontalEdges(
+                                            fadeLeft = renderedParts.clippedLeft,
+                                            fadeRight = renderedParts.clippedRight
+                                        )
                                 )
                             }
                         } else {
-                            Text(
-                                text = assist.continuation.ifEmpty { assist.text },
-                                color = palette.textPrimary,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
+                            val previewText = assist.continuation.ifEmpty { assist.text }
+                            val previewWidthPx = remember(
+                                previewText,
+                                baseStyle,
+                                density.density,
+                                density.fontScale
+                            ) {
+                                measurer.measure(
+                                    previewText,
+                                    baseStyle,
+                                    softWrap = false,
+                                    maxLines = 1
+                                ).size.width
+                            }
+                            val showTitle = totalWidthPx < 0 || titleReservePx + previewWidthPx <= totalWidthPx
+                            val previewScrollState = rememberScrollState()
+                            val previewFadeLeft by remember(previewScrollState) {
+                                derivedStateOf { previewScrollState.canScrollBackward }
+                            }
+                            val previewFadeRight by remember(previewScrollState) {
+                                derivedStateOf { previewScrollState.canScrollForward }
+                            }
+                            LaunchedEffect(previewText) {
+                                if (previewScrollState.value != 0) previewScrollState.scrollTo(0)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(titleGapDp)
+                            ) {
+                                if (showTitle) {
+                                    Text(text = title, color = color, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fadingHorizontalEdges(
+                                            fadeLeft = previewFadeLeft,
+                                            fadeRight = previewFadeRight
+                                        )
+                                        .horizontalScroll(previewScrollState),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Text(
+                                        text = previewText,
+                                        color = palette.textPrimary,
+                                        fontSize = textFontSize,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Visible
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -680,16 +1048,25 @@ fun KeyboardContentArea(
         modifier = Modifier.fillMaxWidth().height(keyboardContentHeight(keyHeight, rowCount) + extraHeight)
     ) {
         CompositionLocalProvider(LocalKeyboardKeyHeight provides keyHeight) {
-            if (expanded) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = 4.dp, bottom = 6.dp, start = 3.dp, end = 3.dp)
-                ) {
-                    expandedContent()
+            AnimatedContent(
+                targetState = expanded,
+                transitionSpec = {
+                    fadeIn(tween(75, easing = FastOutSlowInEasing)) togetherWith
+                        fadeOut(tween(55, easing = FastOutSlowInEasing))
+                },
+                label = "KeyboardExpandedCandidatesTransition"
+            ) { isExpanded ->
+                if (isExpanded) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = 4.dp, bottom = 6.dp, start = 3.dp, end = 3.dp)
+                    ) {
+                        expandedContent()
+                    }
+                } else {
+                    ModeSwitchGuideOverlay(keyboardContent)
                 }
-            } else {
-                ModeSwitchGuideOverlay(keyboardContent)
             }
         }
     }
@@ -764,7 +1141,6 @@ internal data class CandidateBarDisplayPolicy(
             clipboardSuggestionDismissed: Boolean = false
         ): CandidateBarDisplayPolicy {
             val mode = when {
-                translationActive -> CandidateBarContentMode.TRANSLATION
                 selectionTranslationActive -> CandidateBarContentMode.SELECTION_TRANSLATION
                 hasSelectionCount -> CandidateBarContentMode.SELECTION_ACTIONS
                 hasCandidates && !isCandidatesExpanded -> CandidateBarContentMode.CANDIDATE_STRIP
@@ -807,6 +1183,480 @@ internal object AssistBarActionPolicy {
         if (!hasAnyAction) return false
         if (reading.isEmpty()) return true
         return !hasAssist && !correctionApplied
+    }
+}
+
+internal enum class TopAssistBarCenterMode {
+    EMPTY,
+    READING_AND_ASSIST,
+    CLIPBOARD_SUGGESTIONS
+}
+
+internal object TopAssistBarDisplayPolicy {
+    fun resolve(
+        reading: String,
+        hasClipboardSuggestions: Boolean,
+        translationActive: Boolean,
+        selectionTranslationActive: Boolean
+    ): TopAssistBarCenterMode = when {
+        reading.isNotEmpty() -> TopAssistBarCenterMode.READING_AND_ASSIST
+        !translationActive && !selectionTranslationActive && hasClipboardSuggestions ->
+            TopAssistBarCenterMode.CLIPBOARD_SUGGESTIONS
+        else -> TopAssistBarCenterMode.EMPTY
+    }
+}
+
+@Composable
+internal fun ReadingAndAssistContentRow(
+    reading: String,
+    assist: AiAssistResult?,
+    correctionApplied: Boolean,
+    palette: ZeroConPalette,
+    onAdopt: () -> Unit,
+    onUndo: () -> Unit,
+    cursor: Int,
+    onCommitReading: (() -> Unit)?,
+    onConfirmAppliedCorrection: (() -> Unit)?,
+    appliedCorrection: CorrectionSession.AppliedDisplay?
+) {
+    Row(
+        modifier = Modifier.fillMaxSize(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val label = when {
+            reading.isEmpty() -> ""
+            correctionApplied -> "補正済み: "
+            else -> "原文: "
+        }
+        val fontSize = 13.sp
+        val measurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        val showAppliedDiff = reading.isNotEmpty() && correctionApplied && appliedCorrection != null
+        val hasAssist = reading.isNotEmpty() && assist != null
+        val expandReading = !hasAssist
+        val commitReading = onCommitReading.takeIf { reading.isNotEmpty() }
+        BoxWithConstraints(
+            modifier = (if (expandReading) Modifier.weight(1f) else Modifier.fillMaxWidth(0.5f))
+                .fillMaxHeight()
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            val availableWidth = if (constraints.hasBoundedWidth) with(density) { maxWidth.roundToPx() } else -1
+            val textStyle = LocalTextStyle.current.copy(fontSize = fontSize)
+            if (showAppliedDiff) {
+                val applied = appliedCorrection!!
+                val originalColor = palette.textPrimary.copy(alpha = 0.78f)
+                val highlightBg = palette.warningAmber.copy(alpha = 0.24f)
+                val renderedApplied = remember(
+                    label,
+                    applied.originalReading,
+                    applied.appliedSurface,
+                    availableWidth,
+                    textStyle,
+                    density.density,
+                    density.fontScale,
+                    palette.warningAmber,
+                    originalColor,
+                    palette.textPrimary,
+                    highlightBg
+                ) {
+                    val toAnnotated: (String, FocusedCorrectionParts) -> AnnotatedString = { prefix, parts ->
+                        buildAnnotatedString {
+                            if (prefix.isNotEmpty()) {
+                                withStyle(SpanStyle(color = palette.warningAmber)) {
+                                    append(prefix)
+                                }
+                            }
+                            append(
+                                parts.toAnnotatedString(
+                                    originalColor = originalColor,
+                                    targetColor = palette.textPrimary,
+                                    highlightBackground = highlightBg
+                                )
+                            )
+                        }
+                    }
+                    val fullParts = FocusedCorrectionFormat.fitApplied(applied.originalReading, applied.appliedSurface, ellipsis = "") { true }
+                    val effectiveAppliedLabel = if (availableWidth < 0 || label.isEmpty()) {
+                        label
+                    } else {
+                        val fitsWithLabel = measurer.measure(
+                            toAnnotated(label, fullParts),
+                            textStyle,
+                            softWrap = false,
+                            maxLines = 1
+                        ).size.width <= availableWidth
+                        if (fitsWithLabel) label else ""
+                    }
+                    val parts = if (availableWidth < 0) {
+                        fullParts
+                    } else {
+                        FocusedCorrectionFormat.fitApplied(applied.originalReading, applied.appliedSurface, ellipsis = "") { candidate ->
+                            measurer.measure(
+                                toAnnotated(effectiveAppliedLabel, candidate),
+                                textStyle,
+                                softWrap = false,
+                                maxLines = 1
+                            ).size.width <= availableWidth
+                        }
+                    }
+                    toAnnotated(effectiveAppliedLabel, parts) to parts
+                }
+                val (renderedAppliedText, appliedParts) = renderedApplied
+                val appliedClickAction: Pair<String, () -> Unit>? = when {
+                    onConfirmAppliedCorrection != null -> "補正を確定" to onConfirmAppliedCorrection
+                    commitReading != null -> "そのまま確定" to commitReading
+                    else -> null
+                }
+                Text(
+                    text = renderedAppliedText,
+                    fontSize = fontSize,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                    modifier = Modifier
+                        .fadingHorizontalEdges(
+                            fadeLeft = appliedParts.clippedLeft,
+                            fadeRight = appliedParts.clippedRight
+                        )
+                        .then(
+                            if (appliedClickAction == null) {
+                                Modifier
+                            } else {
+                                Modifier.pointerDownHaptic().clickable(onClickLabel = appliedClickAction.first) {
+                                    appliedClickAction.second()
+                                }
+                            }
+                        )
+                        .padding(vertical = 4.dp)
+                )
+            } else {
+                val caretReservePx = with(density) { 2.dp.roundToPx() }
+                val textAvailableWidth = if (availableWidth >= 0) (availableWidth - caretReservePx).coerceAtLeast(0) else -1
+                val clampedCursor = cursor.coerceIn(0, reading.length)
+                val effectiveLabel = remember(
+                    reading,
+                    label,
+                    correctionApplied,
+                    textAvailableWidth,
+                    textStyle,
+                    density.density,
+                    density.fontScale
+                ) {
+                    if (label.isEmpty() || reading.isEmpty() || textAvailableWidth < 0 || correctionApplied) {
+                        label
+                    } else {
+                        val fitsWithLabel = measurer.measure(
+                            label + reading,
+                            textStyle,
+                            softWrap = false,
+                            maxLines = 1
+                        ).size.width <= textAvailableWidth
+                        if (fitsWithLabel) label else ""
+                    }
+                }
+                val fullText = effectiveLabel + reading
+                val caretIndex = (effectiveLabel.length + clampedCursor).coerceIn(0, fullText.length)
+                val caretColor = if (correctionApplied) palette.warningAmber else palette.primaryAccentSoft
+                val textLayoutRef = remember { arrayOfNulls<TextLayoutResult>(1) }
+                val readingScrollState = rememberScrollState()
+                val fadeLeft by remember(readingScrollState) {
+                    derivedStateOf { readingScrollState.canScrollBackward }
+                }
+                val fadeRight by remember(readingScrollState) {
+                    derivedStateOf { readingScrollState.canScrollForward }
+                }
+                LaunchedEffect(fullText, caretIndex, availableWidth) {
+                    if (reading.isEmpty()) {
+                        if (readingScrollState.value != 0) readingScrollState.scrollTo(0)
+                    } else if (clampedCursor >= reading.length) {
+                        val maxScroll = readingScrollState.maxValue
+                        if (readingScrollState.value != maxScroll) readingScrollState.scrollTo(maxScroll)
+                    } else if (availableWidth > 0) {
+                        val layout = textLayoutRef[0]
+                        if (layout != null && layout.layoutInput.text.text == fullText) {
+                            val caretX = layout.getCursorRect(caretIndex).left.toInt()
+                            val target = (caretX - availableWidth / 2).coerceIn(0, readingScrollState.maxValue)
+                            if (readingScrollState.value != target) readingScrollState.scrollTo(target)
+                        }
+                    }
+                }
+                val fallbackClickAction: Pair<String, () -> Unit>? = when {
+                    correctionApplied && onConfirmAppliedCorrection != null -> "補正を確定" to onConfirmAppliedCorrection
+                    commitReading != null -> "そのまま確定" to commitReading
+                    else -> null
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fadingHorizontalEdges(
+                            fadeLeft = fadeLeft,
+                            fadeRight = fadeRight
+                        )
+                        .horizontalScroll(readingScrollState),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        text = fullText,
+                        color = if (correctionApplied) palette.warningAmber else palette.textSecondary,
+                        fontSize = fontSize,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Visible,
+                        onTextLayout = { textLayoutRef[0] = it },
+                        modifier = Modifier
+                            .then(
+                                if (fallbackClickAction == null) {
+                                    Modifier
+                                } else {
+                                    Modifier.pointerDownHaptic().clickable(onClickLabel = fallbackClickAction.first) {
+                                        fallbackClickAction.second()
+                                    }
+                                }
+                            )
+                            .padding(vertical = 4.dp)
+                            .drawWithContent {
+                                drawContent()
+                                if (reading.isNotEmpty()) {
+                                    val layout = textLayoutRef[0]
+                                    if (layout != null &&
+                                        layout.layoutInput.text.text == fullText &&
+                                        caretIndex in 0..fullText.length
+                                    ) {
+                                        val caretRect = layout.getCursorRect(caretIndex)
+                                        val strokeWidth = 1.75.dp.toPx()
+                                        val halfStroke = strokeWidth / 2f
+                                        val maxX = (size.width - halfStroke).coerceAtLeast(halfStroke)
+                                        val x = caretRect.left.coerceIn(halfStroke, maxX)
+                                        val verticalInset = 1.dp.toPx()
+                                        val top = (caretRect.top + verticalInset).coerceAtMost(caretRect.bottom)
+                                        val bottom = (caretRect.bottom - verticalInset).coerceAtLeast(top)
+                                        drawLine(
+                                            color = caretColor,
+                                            start = Offset(x, top),
+                                            end = Offset(x, bottom),
+                                            strokeWidth = strokeWidth,
+                                            cap = StrokeCap.Round
+                                        )
+                                    }
+                                }
+                            }
+                            .padding(end = 2.dp)
+                    )
+                }
+            }
+        }
+        if (hasAssist) Box(
+            modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 2.dp),
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            if (reading.isNotEmpty() && assist != null) {
+                val isTypo = assist.type == AiAssistType.TYPO_CORRECTION
+                val title = if (isTypo) "補正" else "先読み"
+                val color = if (isTypo) palette.warningAmber else palette.primaryAccentSoft
+                Surface(
+                    color = color.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "$title ${assist.text} を採用"
+                        }
+                        .pointerDownHaptic()
+                        .clickable(onClick = onAdopt)
+                ) {
+                    val titleStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
+                    val textFontSize = 14.sp
+                    val baseStyle = LocalTextStyle.current.copy(fontSize = textFontSize)
+                    val titleGapDp = 6.dp
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        val totalWidthPx = if (constraints.hasBoundedWidth) {
+                            with(density) { maxWidth.roundToPx() }
+                        } else {
+                            -1
+                        }
+                        val titleReservePx = remember(title, titleStyle, density.density, density.fontScale) {
+                            measurer.measure(title, titleStyle, softWrap = false, maxLines = 1).size.width +
+                                with(density) { titleGapDp.roundToPx() }
+                        }
+                        if (isTypo) {
+                            val sourceText = if (CorrectionSession.isReadingOnlyCorrection(assist.text)) {
+                                assist.sourceReading.ifEmpty { reading }
+                            } else {
+                                assist.sourceSurface.ifEmpty {
+                                    assist.sourceReading.ifEmpty { reading }
+                                }
+                            }
+                            val highlightBg = color.copy(alpha = 0.24f)
+                            val originalColor = palette.textPrimary.copy(alpha = 0.72f)
+                            val toAnnotated: (FocusedCorrectionParts) -> AnnotatedString = remember(
+                                originalColor,
+                                palette.textPrimary,
+                                highlightBg
+                            ) {
+                                { parts ->
+                                    parts.toAnnotatedString(
+                                        originalColor = originalColor,
+                                        targetColor = palette.textPrimary,
+                                        highlightBackground = highlightBg
+                                    )
+                                }
+                            }
+                            val showTitle = remember(
+                                sourceText,
+                                assist.text,
+                                totalWidthPx,
+                                titleReservePx,
+                                baseStyle,
+                                density.density,
+                                density.fontScale,
+                                toAnnotated
+                            ) {
+                                if (totalWidthPx < 0) {
+                                    true
+                                } else {
+                                    val fullParts = FocusedCorrectionFormat.fit(sourceText, assist.text, ellipsis = "") { true }
+                                    val fullWidth = measurer.measure(
+                                        toAnnotated(fullParts),
+                                        baseStyle,
+                                        softWrap = false,
+                                        maxLines = 1
+                                    ).size.width
+                                    titleReservePx + fullWidth <= totalWidthPx
+                                }
+                            }
+                            val contentWidthPx = if (totalWidthPx < 0) {
+                                -1
+                            } else {
+                                (totalWidthPx - if (showTitle) titleReservePx else 0).coerceAtLeast(0)
+                            }
+                            val rendered = remember(
+                                sourceText,
+                                assist.text,
+                                contentWidthPx,
+                                baseStyle,
+                                density.density,
+                                density.fontScale,
+                                toAnnotated
+                            ) {
+                                val parts = if (contentWidthPx < 0) {
+                                    FocusedCorrectionFormat.fit(sourceText, assist.text, ellipsis = "") { true }
+                                } else {
+                                    FocusedCorrectionFormat.fit(sourceText, assist.text, ellipsis = "") { candidate ->
+                                        measurer.measure(
+                                            toAnnotated(candidate),
+                                            baseStyle,
+                                            softWrap = false,
+                                            maxLines = 1
+                                        ).size.width <= contentWidthPx
+                                    }
+                                }
+                                toAnnotated(parts) to parts
+                            }
+                            val (renderedText, renderedParts) = rendered
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(titleGapDp)
+                            ) {
+                                if (showTitle) {
+                                    Text(text = title, color = color, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                }
+                                Text(
+                                    text = renderedText,
+                                    fontSize = textFontSize,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Clip,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fadingHorizontalEdges(
+                                            fadeLeft = renderedParts.clippedLeft,
+                                            fadeRight = renderedParts.clippedRight
+                                        )
+                                )
+                            }
+                        } else {
+                            val previewText = assist.continuation.ifEmpty { assist.text }
+                            val previewWidthPx = remember(
+                                previewText,
+                                baseStyle,
+                                density.density,
+                                density.fontScale
+                            ) {
+                                measurer.measure(
+                                    previewText,
+                                    baseStyle,
+                                    softWrap = false,
+                                    maxLines = 1
+                                ).size.width
+                            }
+                            val showTitle = totalWidthPx < 0 || titleReservePx + previewWidthPx <= totalWidthPx
+                            val previewScrollState = rememberScrollState()
+                            val previewFadeLeft by remember(previewScrollState) {
+                                derivedStateOf { previewScrollState.canScrollBackward }
+                            }
+                            val previewFadeRight by remember(previewScrollState) {
+                                derivedStateOf { previewScrollState.canScrollForward }
+                            }
+                            LaunchedEffect(previewText) {
+                                if (previewScrollState.value != 0) previewScrollState.scrollTo(0)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(titleGapDp)
+                            ) {
+                                if (showTitle) {
+                                    Text(text = title, color = color, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fadingHorizontalEdges(
+                                            fadeLeft = previewFadeLeft,
+                                            fadeRight = previewFadeRight
+                                        )
+                                        .horizontalScroll(previewScrollState),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Text(
+                                        text = previewText,
+                                        color = palette.textPrimary,
+                                        fontSize = textFontSize,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Visible
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (reading.isNotEmpty() && correctionApplied) {
+            Row(
+                modifier = Modifier
+                    .width(72.dp)
+                    .fillMaxHeight()
+                    .semantics(mergeDescendants = true) { contentDescription = "補正を取り消す" }
+                    .pointerDownHaptic()
+                    .clickable(onClick = onUndo),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, tint = palette.warningAmber,
+                    modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("戻す", color = palette.warningAmber, fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+            }
+        }
     }
 }
 

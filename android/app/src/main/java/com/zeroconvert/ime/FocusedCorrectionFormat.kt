@@ -14,7 +14,9 @@ internal data class FocusedCorrectionParts(
     val arrow: String,
     val before: String,
     val changed: String,
-    val after: String
+    val after: String,
+    val clippedLeft: Boolean = false,
+    val clippedRight: Boolean = false
 ) {
     val text: String
         get() = original + arrow + before + changed + after
@@ -76,7 +78,9 @@ internal object FocusedCorrectionFormat {
     private data class SideWindow(
         val before: String,
         val changed: String,
-        val after: String
+        val after: String,
+        val clippedLeft: Boolean = false,
+        val clippedRight: Boolean = false
     ) {
         val joined: String
             get() = before + changed + after
@@ -85,8 +89,9 @@ internal object FocusedCorrectionFormat {
     fun fit(
         source: String,
         replacement: String,
+        ellipsis: String = ELLIPSIS,
         fits: (FocusedCorrectionParts) -> Boolean
-    ): FocusedCorrectionParts = fitInternal(source, replacement, preferOriginalOnTightFit = false, fits = fits)
+    ): FocusedCorrectionParts = fitInternal(source, replacement, preferOriginalOnTightFit = false, ellipsis = ellipsis, fits = fits)
 
     /**
      * Fits a diff for an already-applied correction where the editor already shows [replacement].
@@ -95,49 +100,53 @@ internal object FocusedCorrectionFormat {
     fun fitApplied(
         source: String,
         replacement: String,
+        ellipsis: String = ELLIPSIS,
         fits: (FocusedCorrectionParts) -> Boolean
-    ): FocusedCorrectionParts = fitInternal(source, replacement, preferOriginalOnTightFit = true, fits = fits)
+    ): FocusedCorrectionParts = fitInternal(source, replacement, preferOriginalOnTightFit = true, ellipsis = ellipsis, fits = fits)
 
     private fun fitInternal(
         source: String,
         replacement: String,
         preferOriginalOnTightFit: Boolean,
+        ellipsis: String,
         fits: (FocusedCorrectionParts) -> Boolean
     ): FocusedCorrectionParts {
         val a = graphemes(source)
         val b = graphemes(replacement)
         val hunk = extractFocusedHunk(a, b)
             ?: return if (preferOriginalOnTightFit) {
-                val fallback = fitEqualFallback(a, fits)
-                FocusedCorrectionParts(fallback.text, "", "", "", "")
+                val fallback = fitEqualFallback(a, ellipsis, fits)
+                FocusedCorrectionParts(fallback.text, "", "", "", "", fallback.clippedLeft, fallback.clippedRight)
             } else {
-                fitEqualFallback(b, fits)
+                fitEqualFallback(b, ellipsis, fits)
             }
 
         // 1. Prefer spaced "…誤 → 正…" and compact "…誤→正…" while keeping surrounding context.
         for (arrow in listOf(" → ", "→")) {
             for (ctx in 3 downTo 1) {
-                val cand = buildCandidate(a, b, hunk, ctx, Int.MAX_VALUE, arrow)
+                val cand = buildCandidate(a, b, hunk, ctx, Int.MAX_VALUE, arrow, ellipsis)
                 if (fits(cand)) return cand
             }
         }
 
         // 2. Tighter widths: keep both sides of the diff (with ellipses first, then bare 誤→正).
-        val zeroWithEllipses = buildCandidate(a, b, hunk, 0, Int.MAX_VALUE, "→")
+        val zeroWithEllipses = buildCandidate(a, b, hunk, 0, Int.MAX_VALUE, "→", ellipsis)
         if (fits(zeroWithEllipses)) return zeroWithEllipses
         val bareZero = FocusedCorrectionParts(
             original = a.subList(hunk.aStart, hunk.aEnd).joinToString(""),
             arrow = "→",
             before = "",
             changed = b.subList(hunk.bStart, hunk.bEnd).joinToString(""),
-            after = ""
+            after = "",
+            clippedLeft = hunk.aStart > 0,
+            clippedRight = hunk.bEnd < b.size
         )
         if (fits(bareZero)) return bareZero
         for (cap in DIFF_CAPS) {
             val aChangedLen = hunk.aEnd - hunk.aStart
             val bChangedLen = hunk.bEnd - hunk.bStart
             if (aChangedLen <= cap && bChangedLen <= cap) continue
-            val cand = buildCandidate(a, b, hunk, 0, cap, "→")
+            val cand = buildCandidate(a, b, hunk, 0, cap, "→", ellipsis)
             if (fits(cand)) return cand
         }
 
@@ -145,76 +154,82 @@ internal object FocusedCorrectionFormat {
             // 3. When space is too tight for both sides after auto-correction, keep the original
             // segment because the editor already displays the corrected text.
             for (ctx in 2 downTo 0) {
-                val win = buildSideWindow(a, hunk.aStart, hunk.aEnd, ctx, Int.MAX_VALUE)
-                val cand = FocusedCorrectionParts(win.joined, "", "", "", "")
+                val win = buildSideWindow(a, hunk.aStart, hunk.aEnd, ctx, Int.MAX_VALUE, ellipsis)
+                val cand = FocusedCorrectionParts(win.joined, "", "", "", "", win.clippedLeft, win.clippedRight)
                 if (fits(cand)) return cand
             }
             for (cap in DIFF_CAPS) {
                 val aChangedLen = hunk.aEnd - hunk.aStart
                 if (aChangedLen <= cap) continue
-                val win = buildSideWindow(a, hunk.aStart, hunk.aEnd, 0, cap)
-                val cand = FocusedCorrectionParts(win.joined, "", "", "", "")
+                val win = buildSideWindow(a, hunk.aStart, hunk.aEnd, 0, cap, ellipsis)
+                val cand = FocusedCorrectionParts(win.joined, "", "", "", "", win.clippedLeft, win.clippedRight)
                 if (fits(cand)) return cand
             }
-            val tail = fitTailWindow(a, hunk.aEnd, fits)
-            return FocusedCorrectionParts(tail.text, "", "", "", "")
+            val tail = fitTailWindow(a, hunk.aEnd, ellipsis, fits)
+            return FocusedCorrectionParts(tail.text, "", "", "", "", tail.clippedLeft, tail.clippedRight)
         }
 
         // 3. When space is too tight for both sides (e.g. while "戻す" is visible),
         // drop the original side first so the corrected segment remains readable.
         for (arrow in listOf("→", "")) {
             for (ctx in 2 downTo 0) {
-                val win = buildSideWindow(b, hunk.bStart, hunk.bEnd, ctx, Int.MAX_VALUE)
-                val cand = FocusedCorrectionParts("", arrow, win.before, win.changed, win.after)
+                val win = buildSideWindow(b, hunk.bStart, hunk.bEnd, ctx, Int.MAX_VALUE, ellipsis)
+                val cand = FocusedCorrectionParts("", arrow, win.before, win.changed, win.after, win.clippedLeft, win.clippedRight)
                 if (fits(cand)) return cand
             }
             for (cap in DIFF_CAPS) {
                 val bChangedLen = hunk.bEnd - hunk.bStart
                 if (bChangedLen <= cap) continue
-                val win = buildSideWindow(b, hunk.bStart, hunk.bEnd, 0, cap)
-                val cand = FocusedCorrectionParts("", arrow, win.before, win.changed, win.after)
+                val win = buildSideWindow(b, hunk.bStart, hunk.bEnd, 0, cap, ellipsis)
+                val cand = FocusedCorrectionParts("", arrow, win.before, win.changed, win.after, win.clippedLeft, win.clippedRight)
                 if (fits(cand)) return cand
             }
         }
 
         // 4. Last resort: keep the trailing characters of the corrected text.
-        return fitTailWindow(b, hunk.bEnd, fits)
+        return fitTailWindow(b, hunk.bEnd, ellipsis, fits)
     }
 
     private fun fitEqualFallback(
         tokens: List<String>,
+        ellipsis: String,
         fits: (FocusedCorrectionParts) -> Boolean
     ): FocusedCorrectionParts {
         if (tokens.isEmpty()) return FocusedCorrectionParts("", "", "", "", "")
         val full = FocusedCorrectionParts("", "", "", tokens.joinToString(""), "")
         if (fits(full)) return full
         for (keep in (tokens.size - 1) downTo 1) {
-            val cand = FocusedCorrectionParts("", "", ELLIPSIS, tokens.subList(tokens.size - keep, tokens.size).joinToString(""), "")
+            val cand = FocusedCorrectionParts(
+                "", "", ellipsis, tokens.subList(tokens.size - keep, tokens.size).joinToString(""), "",
+                clippedLeft = true, clippedRight = false
+            )
             if (fits(cand)) return cand
         }
-        val ellipsisOnly = FocusedCorrectionParts("", "", "", ELLIPSIS, "")
-        return if (fits(ellipsisOnly)) ellipsisOnly else FocusedCorrectionParts("", "", "", "", "")
+        val ellipsisOnly = FocusedCorrectionParts("", "", "", ellipsis, "", clippedLeft = true)
+        return if (ellipsis.isNotEmpty() && fits(ellipsisOnly)) ellipsisOnly else FocusedCorrectionParts("", "", "", "", "", clippedLeft = true)
     }
 
     private fun fitTailWindow(
         tokens: List<String>,
         focusEnd: Int,
+        ellipsis: String,
         fits: (FocusedCorrectionParts) -> Boolean
     ): FocusedCorrectionParts {
         val anchorEnd = focusEnd.coerceIn(1, tokens.size)
         val suffixHasEllipsis = anchorEnd < tokens.size
-        val suffix = if (suffixHasEllipsis) ELLIPSIS else ""
+        val suffix = if (suffixHasEllipsis) ellipsis else ""
         for (keep in anchorEnd downTo 1) {
             val start = anchorEnd - keep
-            val prefix = if (start > 0) ELLIPSIS else ""
+            val prefixHasEllipsis = start > 0
+            val prefix = if (prefixHasEllipsis) ellipsis else ""
             val changed = tokens.subList(start, anchorEnd).joinToString("")
-            val cand = FocusedCorrectionParts("", "", prefix, changed, suffix)
+            val cand = FocusedCorrectionParts("", "", prefix, changed, suffix, clippedLeft = prefixHasEllipsis, clippedRight = suffixHasEllipsis)
             if (fits(cand)) return cand
         }
-        val lastToken = FocusedCorrectionParts("", "", "", tokens[anchorEnd - 1], "")
+        val lastToken = FocusedCorrectionParts("", "", "", tokens[anchorEnd - 1], "", clippedLeft = anchorEnd > 1, clippedRight = suffixHasEllipsis)
         if (fits(lastToken)) return lastToken
-        val ellipsisOnly = FocusedCorrectionParts("", "", "", ELLIPSIS, "")
-        return if (fits(ellipsisOnly)) ellipsisOnly else FocusedCorrectionParts("", "", "", "", "")
+        val ellipsisOnly = FocusedCorrectionParts("", "", "", ellipsis, "", clippedLeft = true, clippedRight = suffixHasEllipsis)
+        return if (ellipsis.isNotEmpty() && fits(ellipsisOnly)) ellipsisOnly else FocusedCorrectionParts("", "", "", "", "", clippedLeft = true, clippedRight = suffixHasEllipsis)
     }
 
     private fun buildCandidate(
@@ -223,16 +238,19 @@ internal object FocusedCorrectionFormat {
         hunk: Hunk,
         contextChars: Int,
         maxChangedChars: Int,
-        arrow: String
+        arrow: String,
+        ellipsis: String
     ): FocusedCorrectionParts {
-        val origWin = buildSideWindow(a, hunk.aStart, hunk.aEnd, contextChars, maxChangedChars)
-        val replWin = buildSideWindow(b, hunk.bStart, hunk.bEnd, contextChars, maxChangedChars)
+        val origWin = buildSideWindow(a, hunk.aStart, hunk.aEnd, contextChars, maxChangedChars, ellipsis)
+        val replWin = buildSideWindow(b, hunk.bStart, hunk.bEnd, contextChars, maxChangedChars, ellipsis)
         return FocusedCorrectionParts(
             original = origWin.joined,
             arrow = arrow,
             before = replWin.before,
             changed = replWin.changed,
-            after = replWin.after
+            after = replWin.after,
+            clippedLeft = origWin.clippedLeft,
+            clippedRight = replWin.clippedRight
         )
     }
 
@@ -241,28 +259,35 @@ internal object FocusedCorrectionFormat {
         start: Int,
         end: Int,
         contextChars: Int,
-        maxChangedChars: Int
+        maxChangedChars: Int,
+        ellipsis: String
     ): SideWindow {
         val changed = tokens.subList(start, end)
         var right = (end + contextChars).coerceAtMost(tokens.size)
         if (right == tokens.size - 1) right = tokens.size
+        val clippedRight = right < tokens.size
         val after = tokens.subList(end, right).joinToString("") +
-            if (right < tokens.size) ELLIPSIS else ""
+            if (clippedRight) ellipsis else ""
         if (changed.size > maxChangedChars) {
             val trimmed = changed.subList(changed.size - maxChangedChars, changed.size)
             return SideWindow(
-                before = ELLIPSIS,
+                before = ellipsis,
                 changed = trimmed.joinToString(""),
-                after = after
+                after = after,
+                clippedLeft = true,
+                clippedRight = clippedRight
             )
         }
         var left = (start - contextChars).coerceAtLeast(0)
         if (left == 1) left = 0
-        val before = (if (left > 0) ELLIPSIS else "") + tokens.subList(left, start).joinToString("")
+        val clippedLeft = left > 0
+        val before = (if (clippedLeft) ellipsis else "") + tokens.subList(left, start).joinToString("")
         return SideWindow(
             before = before,
             changed = changed.joinToString(""),
-            after = after
+            after = after,
+            clippedLeft = clippedLeft,
+            clippedRight = clippedRight
         )
     }
 

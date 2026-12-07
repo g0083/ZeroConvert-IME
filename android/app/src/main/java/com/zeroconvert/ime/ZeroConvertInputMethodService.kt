@@ -146,6 +146,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         const val KEY_SPLIT_GAP_PERCENT = "split_keyboard_gap_percent"
         const val KEY_SPLIT_DUPLICATE_KEYS = "split_keyboard_duplicate_keys"
         const val KEY_KEYBOARD_BOTTOM_PADDING_DP = "keyboard_bottom_padding_dp" // int dp (0..32), default 0
+        const val KEY_TOP_BAR_CONFIG = "top_bar_config" // serialized TopBarConfig
         const val KEY_DYNAMIC_TOUCH_ASSIST = TouchAssistSettings.KEY_HIT_AREA // predictive hit area, default true
         const val KEY_TOUCH_TYPO_CORRECTION = TouchAssistSettings.KEY_CORRECTION // independent; inherits old setting once
         const val KEY_EXPERIMENTAL_AI_ASSIST = "experimental_ai_assist" // boolean, default true
@@ -252,12 +253,18 @@ class ZeroConvertInputMethodService : InputMethodService(),
     val splitGapPercentState = mutableIntStateOf(QwertySplitLayout.DEFAULT_GAP_PERCENT)
     val splitDuplicateKeysState = mutableStateOf(QwertySplitLayout.DEFAULT_DUPLICATE_MIDDLE_KEYS)
     val keyboardBottomPaddingDpState = mutableStateOf(0)
+    val topBarConfigState = mutableStateOf(TopBarConfig.DEFAULT)
     private val floatingKeyboard by lazy {
         FloatingKeyboardState(getSharedPreferences("keyboard_placement", Context.MODE_PRIVATE))
     }
     private var floatingKeyboardHost: FloatingKeyboardHost? = null
     val clipboardEditSessionState = mutableStateOf<ClipboardEditSession?>(null)
     private var clipboardEditOverlayHeightPx = 0
+    private var dockedVisibleTopOffsetPx = 0
+    private var dockedTopBarHeightPx = 0
+    private var dockedTopBarLeftTabWidthPx = 0
+    private var dockedTopBarRightTabWidthPx = 0
+    private var dockedTopBarCenterOccupied = true
     private var handlingClipboardEditSelection = false
     val isDynamicTouchAssistEnabledState = mutableStateOf(true)
     val isTouchTypoCorrectionEnabledState = mutableStateOf(true)
@@ -306,6 +313,23 @@ class ZeroConvertInputMethodService : InputMethodService(),
     private var translationLoadJob: Job? = null
     private var translationReadyCheckJob: Job? = null
     private var committingTranslation = false
+    private val translationCommittedBuffer = StringBuilder()
+    val translationCommittedDisplayState = mutableStateOf("")
+
+    private fun syncTranslationCommittedDisplay() {
+        translationCommittedDisplayState.value = translationCommittedBuffer.toString()
+    }
+
+    private fun currentTranslationSourceText(pendingSurfaceOverride: String? = null): String {
+        val committed = translationCommittedBuffer.toString()
+        val pending = when {
+            englishComposing.isNotEmpty() -> englishComposing
+            !pendingSurfaceOverride.isNullOrEmpty() -> pendingSurfaceOverride
+            !composingText.isEmpty -> predictedCandidate.value.ifEmpty { composingText.convertTarget }
+            else -> ""
+        }
+        return committed + pending
+    }
 
     fun isRealtimeInlineEnabled(): Boolean = isRealtimeInlineState.value
     fun isAiAssistEnabled(): Boolean = isAiAssistEnabledState.value
@@ -403,8 +427,11 @@ class ZeroConvertInputMethodService : InputMethodService(),
         selectionTranslationJob?.cancel()
         selectionTranslationJob = null
         selectionTranslationState.value = null
-        val source = if (englishComposing.isNotEmpty()) englishComposing else composingText.convertTarget
+        val source = currentTranslationSourceText()
+        translationCommittedBuffer.setLength(0)
+        syncTranslationCommittedDisplay()
         translationState.value = TranslationUiState()
+        syncComposingDisplayState()
         if (revert && source.isNotEmpty()) {
             currentInputConnection?.let { setManagedComposingText(it, source, 1) }
         }
@@ -654,26 +681,29 @@ class ZeroConvertInputMethodService : InputMethodService(),
         else -> TranslationText.AUTO
     }
 
-    private fun scheduleTranslation() {
+    private fun scheduleTranslation(preferredSource: String? = null, immediate: Boolean = false) {
         if (!isTranslationMode() || isSensitiveInput()) return
         val englishSource = englishComposing
         val japaneseSource = composingText.convertTarget
         val sourceIsEnglish = englishSource.isNotEmpty()
-        val rawSource = if (sourceIsEnglish) englishSource else japaneseSource
-        if (rawSource.isBlank() || (!sourceIsEnglish && !composingText.isAtEndIndex)) {
+        val committedPrefix = translationCommittedBuffer.toString()
+        val pendingRaw = if (sourceIsEnglish) englishSource else japaneseSource
+        val requestKeyText = committedPrefix + pendingRaw
+        if (requestKeyText.isBlank() || (!sourceIsEnglish && !composingText.isEmpty && !composingText.isAtEndIndex)) {
             cancelPendingTranslation()
+            if (requestKeyText.isEmpty()) {
+                setManagedComposingText(currentInputConnection, "", 0, fromTranslationOutput = true)
+            }
             translationState.value = translationState.value.copy(
-                request = rawSource,
-                source = rawSource,
+                request = requestKeyText,
+                source = requestKeyText,
                 output = "",
                 status = TranslationStatus.IDLE,
                 message = null
             )
             return
         }
-        // Digits/symbols alone are not translation targets: keep the bar idle
-        // instead of rewriting "123" into "百二十三" like Windows.
-        if (!translationSourceEligible(sourceIsEnglish, japaneseSource)) {
+        if (committedPrefix.isEmpty() && !translationSourceEligible(sourceIsEnglish, japaneseSource)) {
             cancelPendingTranslation()
             translationState.value = translationState.value.copy(
                 request = "",
@@ -684,11 +714,11 @@ class ZeroConvertInputMethodService : InputMethodService(),
             )
             return
         }
-        if (!sourceIsEnglish && hasTrailingIncompleteRomaji(japaneseSource)) {
+        if (!sourceIsEnglish && japaneseSource.isNotEmpty() && hasTrailingIncompleteRomaji(japaneseSource)) {
             cancelPendingTranslation()
             translationState.value = translationState.value.copy(
-                request = rawSource,
-                source = rawSource,
+                request = requestKeyText,
+                source = requestKeyText,
                 output = "",
                 status = TranslationStatus.TRANSLATING,
                 message = null
@@ -696,12 +726,13 @@ class ZeroConvertInputMethodService : InputMethodService(),
             return
         }
 
-        translationJob?.cancel()
+        val previousJob = translationJob
+        previousJob?.cancel()
         ZenzNative.abortTranslation()
         val token = translationSession.begin()
         translationState.value = translationState.value.copy(
-            request = rawSource,
-            source = rawSource,
+            request = requestKeyText,
+            source = requestKeyText,
             output = "",
             status = TranslationStatus.TRANSLATING,
             message = null
@@ -713,10 +744,20 @@ class ZeroConvertInputMethodService : InputMethodService(),
         val configuredTarget = configuredTranslationTarget()
         translationJob = serviceScope.launch(Dispatchers.IO) {
             try {
-                delay(400)
+                // Wait for any aborted native translation to finish unwinding so the next
+                // ZenzNative.translate() call never races into a "busy" failure.
+                previousJob?.join()
                 if (!translationSession.isCurrent(token)) return@launch
-                val source = if (sourceIsEnglish) {
+                if (!immediate) {
+                    delay(400)
+                }
+                if (!translationSession.isCurrent(token)) return@launch
+                val pendingConverted = if (sourceIsEnglish) {
                     englishSource
+                } else if (!preferredSource.isNullOrEmpty()) {
+                    preferredSource
+                } else if (japaneseSource.isEmpty()) {
+                    ""
                 } else {
                     KanaKanjiConverter.ensureInitialized(applicationContext)
                     val results = converter.requestCandidates(
@@ -734,6 +775,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                         .orEmpty()
                         .ifEmpty { japaneseSource }
                 }
+                val source = committedPrefix + pendingConverted
                 if (!TranslationText.validSource(source)) {
                     withContext(Dispatchers.Main) {
                         if (translationSession.isCurrent(token) && isTranslationMode()) {
@@ -760,8 +802,9 @@ class ZeroConvertInputMethodService : InputMethodService(),
                 withContext(Dispatchers.Main) {
                     if (!translationSession.isCurrent(token) || !isTranslationMode()) return@withContext
                     if (connection !== currentInputConnection) return@withContext
-                    val currentSource = if (sourceIsEnglish) englishComposing else composingText.convertTarget
-                    if (currentSource != rawSource) return@withContext
+                    val currentKey = translationCommittedBuffer.toString() +
+                        (if (englishComposing.isNotEmpty()) englishComposing else composingText.convertTarget)
+                    if (currentKey != requestKeyText) return@withContext
                     if (!connection.safeGetSelectedText(0).isNullOrEmpty()) return@withContext
                     if (output.isEmpty()) {
                         translationState.value = translationState.value.copy(
@@ -771,10 +814,10 @@ class ZeroConvertInputMethodService : InputMethodService(),
                         )
                     } else {
                         if (translationState.value.output != output) {
-                            setManagedComposingText(connection, output, 1)
+                            setManagedComposingText(connection, output, 1, fromTranslationOutput = true)
                         }
                         translationState.value = translationState.value.copy(
-                            request = rawSource,
+                            request = requestKeyText,
                             source = source,
                             output = output,
                             target = target,
@@ -800,28 +843,35 @@ class ZeroConvertInputMethodService : InputMethodService(),
     }
 
     private fun handleTranslationEnter() {
+        // While Japanese reading is still composing, Enter confirms the Japanese clause into
+        // translationCommittedBuffer instead of prematurely committing an incomplete English fragment.
+        if (!composingText.isEmpty) {
+            confirmAsync()
+            return
+        }
         val state = translationState.value
-        val currentInput = if (englishComposing.isNotEmpty()) englishComposing else composingText.convertTarget
+        val currentInput = translationCommittedBuffer.toString() +
+            (if (englishComposing.isNotEmpty()) englishComposing else composingText.convertTarget)
         val readyForCurrentInput = state.status == TranslationStatus.READY &&
             state.output.isNotEmpty() && state.request == currentInput
         when {
             readyForCurrentInput -> {
                 commitTranslation(state.output)
             }
+            currentInput.isEmpty() -> {
+                sendEnterOrEditorAction()
+            }
             state.status == TranslationStatus.READY && state.request != currentInput -> {
-                scheduleTranslation()
+                scheduleTranslation(immediate = true)
                 translationToast("翻訳を更新しています。もう一度Enterを押してください")
             }
             state.status == TranslationStatus.TRANSLATING ||
                 state.status == TranslationStatus.LOADING -> {
                 translationToast("翻訳を待っています。翻訳ボタンで取消できます")
             }
-            composingText.isEmpty && englishComposing.isEmpty() -> {
-                exitTranslationMode(revert = false)
-                sendKeyChar('\n')
-            }
             else -> {
-                translationToast(state.message ?: "翻訳を確定できません。入力をやり直してください")
+                scheduleTranslation(immediate = true)
+                translationToast(state.message ?: "翻訳を更新しています。もう一度Enterを押してください")
             }
         }
     }
@@ -846,6 +896,8 @@ class ZeroConvertInputMethodService : InputMethodService(),
         composingText.stopComposition()
         englishComposing = ""
         englishCursorPosition = 0
+        translationCommittedBuffer.setLength(0)
+        syncTranslationCommittedDisplay()
         japaneseTouchBiases.clear()
         englishTouchBiases.clear()
         syncComposingDisplayState()
@@ -872,8 +924,13 @@ class ZeroConvertInputMethodService : InputMethodService(),
         selectionAvailableState.value = false
         clearSelectionCharacterCount()
         selectionTranslationState.value = null
-        translationState.value = TranslationUiState()
-        maybeUnloadTranslation()
+        translationState.value = translationState.value.copy(
+            request = "",
+            source = "",
+            output = "",
+            status = TranslationStatus.IDLE,
+            message = null
+        )
     }
 
     private fun appendTranslationLiteral(text: String) {
@@ -889,12 +946,14 @@ class ZeroConvertInputMethodService : InputMethodService(),
             englishCursorPosition = ComposingEditorState.snapBoundary(englishComposing, insertAt + text.length)
             syncComposingDisplayState()
             setEnglishComposingText(connection)
+            scheduleTranslation()
+        } else if (!composingText.isEmpty) {
+            confirmAsync(trailingText = text)
         } else {
-            composingText.insertAtCursorPosition(text, InputStyle.DIRECT)
-            syncComposingDisplayState()
-            setManagedComposingText(connection, composingText.convertTarget, 1)
+            translationCommittedBuffer.append(text)
+            syncTranslationCommittedDisplay()
+            scheduleTranslation(immediate = true)
         }
-        scheduleTranslation()
     }
 
     private fun cancelPendingTranslation() {
@@ -928,7 +987,6 @@ class ZeroConvertInputMethodService : InputMethodService(),
     }
 
     fun adoptAiAssist(explicit: Boolean = true) {
-        if (isTranslationMode()) return
         val assist = aiAssistResultState.value ?: return
         val ic = currentInputConnection ?: return
         if (isSensitiveInput() || isConfirming) return
@@ -1338,6 +1396,36 @@ class ZeroConvertInputMethodService : InputMethodService(),
         floatingKeyboardHost?.requestLayout()
     }
 
+    fun updateDockedVisibleTopOffsetPx(offsetPx: Int) {
+        val normalized = offsetPx.coerceAtLeast(0)
+        if (dockedVisibleTopOffsetPx == normalized) return
+        dockedVisibleTopOffsetPx = normalized
+        floatingKeyboardHost?.requestLayout()
+    }
+
+    fun updateDockedTopBarInsets(
+        topBarHeightPx: Int,
+        leftTabWidthPx: Int,
+        rightTabWidthPx: Int,
+        centerOccupied: Boolean
+    ) {
+        val hPx = topBarHeightPx.coerceAtLeast(0)
+        val lPx = leftTabWidthPx.coerceAtLeast(0)
+        val rPx = rightTabWidthPx.coerceAtLeast(0)
+        if (dockedTopBarHeightPx == hPx &&
+            dockedTopBarLeftTabWidthPx == lPx &&
+            dockedTopBarRightTabWidthPx == rPx &&
+            dockedTopBarCenterOccupied == centerOccupied
+        ) {
+            return
+        }
+        dockedTopBarHeightPx = hPx
+        dockedTopBarLeftTabWidthPx = lPx
+        dockedTopBarRightTabWidthPx = rPx
+        dockedTopBarCenterOccupied = centerOccupied
+        floatingKeyboardHost?.requestLayout()
+    }
+
     fun setClipboardEditOverlayHeightPx(heightPx: Int) {
         val normalized = heightPx.coerceAtLeast(0)
         if (clipboardEditOverlayHeightPx == normalized) return
@@ -1620,6 +1708,22 @@ class ZeroConvertInputMethodService : InputMethodService(),
         }
     }
 
+    fun dismissClipboardSuggestions(entries: List<ClipboardEntry>) {
+        if (entries.isEmpty()) return
+        dismissedClipboardSuggestionIds.value =
+            dismissedClipboardSuggestionIds.value + entries.map { it.id }
+    }
+
+    fun pasteLatestClipboard() {
+        val latest = if (!isPrivateMode) clipboardHistory.firstOrNull() else null
+        if (latest != null) {
+            pasteClipboard(latest, fromSuggestion = false)
+            return
+        }
+        val ic = currentInputConnection ?: return
+        ic.performContextMenuAction(android.R.id.paste)
+    }
+
     private fun commitClipboardImage(ic: android.view.inputmethod.InputConnection, uri: android.net.Uri) {
         try {
             val mime = contentResolver.getType(uri) ?: "image/*"
@@ -1790,7 +1894,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                 KEY_KEYBOARD_THEME_ID, KEY_THEME_MODE, KEY_CUSTOM_THEME_REVISION,
                 KEY_LAYOUT_PROFILE_FLICK, KEY_LAYOUT_PROFILE_QWERTY,
                 KEY_KEY_HEIGHT_DP, KEY_KEY_PREVIEW_ENABLED, KEY_KEY_BORDERS_ENABLED,
-                KEY_KEYBOARD_BOTTOM_PADDING_DP ->
+                KEY_KEYBOARD_BOTTOM_PADDING_DP, KEY_TOP_BAR_CONFIG ->
                     loadAppearancePreferences(prefs)
                 else -> reloadPreferences()
             }
@@ -1813,6 +1917,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         isKeyPreviewEnabledState.value = prefs.getBoolean(KEY_KEY_PREVIEW_ENABLED, true)
         isKeyBordersEnabledState.value = prefs.getBoolean(KEY_KEY_BORDERS_ENABLED, true)
         keyboardBottomPaddingDpState.value = prefs.getInt(KEY_KEYBOARD_BOTTOM_PADDING_DP, 0).coerceIn(0, 32)
+        topBarConfigState.value = TopBarConfig.parse(prefs.getString(KEY_TOP_BAR_CONFIG, null))
         flickLayoutProfileState.value = com.zeroconvert.ime.layout.LayoutProfilePreferences.readFlickProfile(prefs)
         qwertyLayoutProfileState.value = com.zeroconvert.ime.layout.LayoutProfilePreferences.readQwertyProfile(prefs)
     }
@@ -2059,8 +2164,15 @@ class ZeroConvertInputMethodService : InputMethodService(),
         }
     }
 
-    private fun setManagedComposingText(connection: android.view.inputmethod.InputConnection?, text: CharSequence, cursor: Int): Boolean {
-        if (connection == null || !connection.setComposingText(text, cursor)) return false
+    private fun setManagedComposingText(
+        connection: android.view.inputmethod.InputConnection?,
+        text: CharSequence,
+        cursor: Int,
+        fromTranslationOutput: Boolean = false
+    ): Boolean {
+        if (connection == null) return false
+        if (isTranslationMode() && !fromTranslationOutput && text.isNotEmpty()) return true
+        if (!connection.setComposingText(text, cursor)) return false
         composingEditor.recordPreview(text.toString(), expectTailCursor = true)
         return true
     }
@@ -2098,6 +2210,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
 
     private fun setComposingPreview(connection: android.view.inputmethod.InputConnection?, text: String): Boolean {
         if (connection == null) return false
+        if (isTranslationMode()) return true
         val suffix = composingText.convertTarget.drop(composingText.convertTargetCursorPosition)
         if (!text.endsWith(suffix)) return false
         val position = text.length - suffix.length
@@ -2550,23 +2663,21 @@ class ZeroConvertInputMethodService : InputMethodService(),
             newSelStart >= candidatesStart && newSelEnd <= candidatesEnd
         val isExternalMove = !ownedSelection && !selfMoveRecent && !isInsideComposing &&
             (candidatesStart == -1 || newSelStart < candidatesStart || newSelEnd > candidatesEnd)
-        if (!composingText.isEmpty && isExternalMove && !committingTranslation) {
+        if (!composingText.isEmpty && isExternalMove && !committingTranslation && !isTranslationMode()) {
             // A composition must not be finished as raw kana just because a
             // selection callback could not be attributed to this IME. Resync the
             // reading cursor into the reported caret and keep the composition
             // alive; only a move out of the range is treated as external.
-            if (isTranslationMode()) exitTranslationMode(revert = false)
             if (!resyncReadingCursorToEditor(newSelStart, candidatesStart, candidatesEnd)) {
                 clearInput()
                 currentInputConnection?.finishComposingText()
             }
         } else if (englishComposing.isNotEmpty() && composingText.isEmpty && !committingTranslation &&
-            !ownedSelection && !selfMoveRecent && !selected
+            !isTranslationMode() && !ownedSelection && !selfMoveRecent && !selected
         ) {
             // English phase mirrors the Japanese path: a caret that still maps
             // into the composing word only moves the internal caret; a caret
             // that no longer maps ends the composition.
-            if (isTranslationMode()) exitTranslationMode(revert = false)
             if (!resyncEnglishCursorToEditor(newSelStart, candidatesStart, candidatesEnd)) {
                 clearInput()
                 currentInputConnection?.finishComposingText()
@@ -2715,6 +2826,8 @@ class ZeroConvertInputMethodService : InputMethodService(),
             host.computeFloatingInsets(outInsets)
         } else if (clipboardEditOverlayHeightPx > 0 && host?.isShown == true) {
             host.computeDockedOverlayInsets(outInsets, clipboardEditOverlayHeightPx)
+        } else if (dockedVisibleTopOffsetPx > 0 && host?.isShown == true) {
+            host.computeDockedTopHeadroomInsets(outInsets, dockedVisibleTopOffsetPx)
         } else {
             super.onComputeInsets(outInsets)
         }
@@ -2817,16 +2930,6 @@ class ZeroConvertInputMethodService : InputMethodService(),
         if (isConfirming) return
         canRewindOnNextBackspace = false
 
-        if (isTranslationMode() && isTranslationLiteralChar(ch)) {
-            val literal = when (ch) {
-                '.' -> "。"
-                ',' -> "、"
-                else -> ch.toString()
-            }
-            appendTranslationLiteral(literal)
-            return
-        }
-
         if (isImmediateCommitChar(ch)) {
             if (SymbolCandidateCatalog.shouldComposeSymbol(ch, composingText.convertTargetBeforeCursor)) {
                 handleKana(ch.toString(), touchBias)
@@ -2915,11 +3018,6 @@ class ZeroConvertInputMethodService : InputMethodService(),
     fun handleKana(kana: String, touchBias: TouchKeyBias? = null) {
         if (isConfirming) return
         canRewindOnNextBackspace = false
-
-        if (isTranslationMode() && kana.singleOrNull()?.let { isTranslationLiteralChar(it) } == true) {
-            appendTranslationLiteral(kana)
-            return
-        }
 
         val kanaPunctuation = kana.singleOrNull()?.let { PanelTextCommit.punctuationForReading(it) }
         if (kanaPunctuation != null &&
@@ -3169,16 +3267,16 @@ class ZeroConvertInputMethodService : InputMethodService(),
         debounceMs: Long = DEFAULT_CONVERSION_DEBOUNCE_MS,
         suppressCorrection: Boolean = false,
     ) {
-        if (isTranslationMode()) {
-            scheduleTranslation()
-            return
-        }
         syncCorrectionRevertState()
         if (isSensitiveInput() || composingText.isEmpty) pendingConversionContinuation = null
         cancelPendingInference(edited = false)
         val connection = currentInputConnection ?: return
+        val inTranslation = isTranslationMode()
         val sensitive = isSensitiveInput()
-        if (!sensitive && leftContextConnection !== connection) {
+        if (inTranslation) {
+            cachedLeftContext = EditorContext.bounded(translationCommittedBuffer.toString())
+            leftContextConnection = connection
+        } else if (!sensitive && leftContextConnection !== connection) {
             readEditorLeftContext(connection)?.let {
                 cachedLeftContext = it
                 leftContextConnection = connection
@@ -3211,7 +3309,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                     if (rangeConversion) ConversionRangeSession.candidatesForRange(snapshot, it) else it
                 }
                 ensureActive()
-                if (!editorContextMatches(connection, context, sensitive)) return@launch
+                if (!inTranslation && !editorContextMatches(connection, context, sensitive)) return@launch
                 withContext(Dispatchers.Main) {
                     if (connection !== currentInputConnection || !requestGate.isCurrent(ticket, requestKey())) {
                         return@withContext
@@ -3376,7 +3474,9 @@ class ZeroConvertInputMethodService : InputMethodService(),
                             }
                         }
                     }
-                    if ((isRealtimeInlineEnabled() || rangeConversion) && best.isNotEmpty() && !suppressDowngrade) {
+                    if (isTranslationMode()) {
+                        scheduleTranslation(preferredSource = best.ifEmpty { surface })
+                    } else if ((isRealtimeInlineEnabled() || rangeConversion) && best.isNotEmpty() && !suppressDowngrade) {
                         val suffix = composingText.convertTarget.drop(composingText.convertTargetCursorPosition)
                         if (!setComposingPreview(connection, best + suffix)) {
                             cancelPendingInference(edited = false)
@@ -3404,10 +3504,16 @@ class ZeroConvertInputMethodService : InputMethodService(),
         val fullReadingBeforeAutoCommit = originalInput.convertTarget
 
         val connection = currentInputConnection ?: return
+        val inTranslation = isTranslationMode()
         connection.beginBatchEdit()
         try {
-            if (!connection.commitText(prefixSurface, 1)) return
-            composingEditor.finishComposition()
+            if (inTranslation) {
+                translationCommittedBuffer.append(prefixSurface)
+                syncTranslationCommittedDisplay()
+            } else {
+                if (!connection.commitText(prefixSurface, 1)) return
+                composingEditor.finishComposition()
+            }
             recordCommittedCorrections(prefixSurface, committedReading)
 
             // 1. Save rewind state before modifying context
@@ -3465,7 +3571,10 @@ class ZeroConvertInputMethodService : InputMethodService(),
                 // Trigger fresh conversion for the remaining tail with the updated left context
                 triggerDebouncedConversion(remainingReading)
             } else {
-                clearInput()
+                clearInput(preserveTranslationBuffer = inTranslation)
+                if (inTranslation) {
+                    scheduleTranslation(immediate = true)
+                }
             }
         } finally { connection.endBatchEdit() }
     }
@@ -3929,7 +4038,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         }
 
         // Check optional Backspace rewind right after an auto-commit
-        if (isAutoCommitRewindEnabled() && canRewindOnNextBackspace && lastAutoCommitRewind != null) {
+        if (isAutoCommitRewindEnabled() && !isTranslationMode() && canRewindOnNextBackspace && lastAutoCommitRewind != null) {
             return performAutoCommitRewind()
         }
 
@@ -3954,9 +4063,15 @@ class ZeroConvertInputMethodService : InputMethodService(),
             syncComposingDisplayState()
             if (composingText.isEmpty) {
                 inferenceHistory.clear()
-                setManagedComposingText(currentInputConnection, "", 0)
-                currentInputConnection?.finishComposingText()
-                clearInput()
+                if (isTranslationMode() && translationCommittedBuffer.isNotEmpty()) {
+                    clearCandidateList()
+                    syncComposingDisplayState()
+                    scheduleTranslation(immediate = true)
+                } else {
+                    setManagedComposingText(currentInputConnection, "", 0, fromTranslationOutput = true)
+                    currentInputConnection?.finishComposingText()
+                    clearInput()
+                }
             } else {
                 val inline = isRealtimeInlineEnabled()
                 val prefix = tentativeInlineDisplay(surface, inline)
@@ -3965,6 +4080,27 @@ class ZeroConvertInputMethodService : InputMethodService(),
                 if (setComposingPreview(currentInputConnection, preview) && surface.isNotEmpty()) {
                     triggerDebouncedConversion(surface)
                 } else clearCandidateList()
+            }
+            return true
+        } else if (isTranslationMode() && translationCommittedBuffer.isNotEmpty()) {
+            val current = translationCommittedBuffer.toString()
+            val previous = ComposingEditorState.moveByCodePoint(current, current.length, -1)
+            translationCommittedBuffer.setLength(previous.coerceAtLeast(0))
+            syncTranslationCommittedDisplay()
+            syncComposingDisplayState()
+            if (translationCommittedBuffer.isEmpty()) {
+                setManagedComposingText(currentInputConnection, "", 0, fromTranslationOutput = true)
+                currentInputConnection?.finishComposingText()
+                cancelPendingTranslation()
+                translationState.value = translationState.value.copy(
+                    request = "",
+                    source = "",
+                    output = "",
+                    status = TranslationStatus.IDLE,
+                    message = null
+                )
+            } else {
+                scheduleTranslation(immediate = true)
             }
             return true
         } else {
@@ -4201,10 +4337,6 @@ class ZeroConvertInputMethodService : InputMethodService(),
 
     fun confirmAsync(trailingText: String = "") {
         if (isConfirming) return
-        if (isTranslationMode()) {
-            handleTranslationEnter()
-            return
-        }
         if (englishComposing.isNotEmpty()) {
             // A mode change accepts the spelling, not an English completion.
             commitText(englishComposing + trailingText, committedCandidate = null, trailingText = trailingText)
@@ -4214,14 +4346,18 @@ class ZeroConvertInputMethodService : InputMethodService(),
             if (trailingText.isNotEmpty()) commitDirect(trailingText)
             return
         }
+        val inTranslation = isTranslationMode()
         val currentSurface = composingText.convertTargetBeforeCursor
-        if (currentSurface == lastInferredSurface && predictedCandidate.value.isNotEmpty() && editorContextIsCurrent()) {
+        if (currentSurface == lastInferredSurface && predictedCandidate.value.isNotEmpty() && (inTranslation || editorContextIsCurrent())) {
             val candidate = candidatesList.firstOrNull { it.text == predictedCandidate.value && it.assist == null }
             commitText(predictedCandidate.value + trailingText, committedCandidate = candidate, trailingText = trailingText)
             return
         }
         cancelPendingInference(edited = false)
-        if (!isSensitiveInput()) {
+        if (inTranslation) {
+            cachedLeftContext = EditorContext.bounded(translationCommittedBuffer.toString())
+            leftContextConnection = currentInputConnection
+        } else if (!isSensitiveInput()) {
             val actualContext = readEditorLeftContext()
             if (actualContext == null) { clearInput(); return }
             cachedLeftContext = actualContext
@@ -4249,7 +4385,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                     if (rangeConversion) ConversionRangeSession.candidatesForRange(snapshot, it) else it
                 }
                 ensureActive()
-                val contextCurrent = editorContextMatches(connection, context, sensitive)
+                val contextCurrent = inTranslation || editorContextMatches(connection, context, sensitive)
                 withContext(Dispatchers.Main) {
                     if (connection === currentInputConnection && requestGate.isCurrent(ticket, requestKey())) {
                         isConfirming = false
@@ -4696,10 +4832,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         trailingText: String = ""
     ) {
         if (isConfirming) return
-        if (isTranslationMode() && !committingTranslation) {
-            appendTranslationLiteral(text)
-            return
-        }
+        val inTranslation = isTranslationMode() && !committingTranslation
         val connection = currentInputConnection ?: return
         val wasEnglish = englishComposing.isNotEmpty()
         val englishReading = englishComposing
@@ -4750,7 +4883,12 @@ class ZeroConvertInputMethodService : InputMethodService(),
         cancelPendingInference(edited = false)
         connection.beginBatchEdit()
         try {
-            if (!connection.commitText(text, 1)) return
+            if (inTranslation) {
+                translationCommittedBuffer.append(text)
+                syncTranslationCommittedDisplay()
+            } else {
+                if (!connection.commitText(text, 1)) return
+            }
             if (text.isNotEmpty() && !isSensitiveInput()) {
                 undoHistory.push(
                     ImeUndoEntry.CommittedText(
@@ -4819,7 +4957,13 @@ class ZeroConvertInputMethodService : InputMethodService(),
                     triggerDebouncedConversion(remainingReading)
                 } else clearCandidateList()
             } else {
-                clearInput()
+                if (inTranslation) {
+                    clearInput(preserveTranslationBuffer = true)
+                    syncComposingDisplayState()
+                    scheduleTranslation(immediate = true)
+                } else {
+                    clearInput()
+                }
                 committedTerminalComposition = true
             }
         } finally { connection.endBatchEdit() }
@@ -4849,7 +4993,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         aiAssistResultState.value = null
     }
 
-    fun clearInput() {
+    fun clearInput(preserveTranslationBuffer: Boolean = false) {
         cancelPendingInference()
         corrections.clear()
         reconverting = false
@@ -4878,8 +5022,10 @@ class ZeroConvertInputMethodService : InputMethodService(),
         lastAutoCommitRewind = null
         canRewindOnNextBackspace = false
         aiAssistResultState.value = null
-        if (isTranslationMode()) {
+        if (isTranslationMode() && !preserveTranslationBuffer) {
             cancelPendingTranslation()
+            translationCommittedBuffer.setLength(0)
+            syncTranslationCommittedDisplay()
             translationState.value = translationState.value.copy(
                 request = "",
                 source = "",

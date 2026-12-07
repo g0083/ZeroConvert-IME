@@ -1,5 +1,20 @@
 package com.zeroconvert.ime
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -9,6 +24,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -50,11 +67,17 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.geometry.Offset
@@ -249,9 +272,12 @@ fun KeyboardRootView(
                 oneHandedMode != OneHandedMode.OFF -> KeyboardPlacementMode.ONE_HANDED
                 else -> KeyboardPlacementMode.STANDARD
             }
-            var placementMenuExpanded by remember(imeService.inputViewEpochState.value) { mutableStateOf(false) }
+            val topBarConfig = imeService.topBarConfigState.value
+            var quickMenuMode by remember(imeService.inputViewEpochState.value) {
+                mutableStateOf(KeyboardOverlayMenuMode.NONE)
+            }
             LaunchedEffect(activeTab) {
-                if (activeTab != KeyboardTab.MAIN) placementMenuExpanded = false
+                if (activeTab != KeyboardTab.MAIN) quickMenuMode = KeyboardOverlayMenuMode.NONE
             }
             // The keys, reading bar, and candidate bar share the available height.
             val keyHeight = if (isFloating) {
@@ -260,45 +286,105 @@ fun KeyboardRootView(
                 imeService.keyboardKeyHeightState.value.dp
             }
             CompositionLocalProvider(LocalKeyboardKeyHeight provides keyHeight) {
-            val topCornerRadius = keyboardTheme.keySurface.cornerRadiusDp.dp
+            val topCornerRadius = 10.dp
+            val isPanelTab = activeTab == KeyboardTab.EMOJI ||
+                activeTab == KeyboardTab.SYMBOLS ||
+                activeTab == KeyboardTab.CLIPBOARD
+            val row2BgColor = keyboardTheme.bars.backgroundColor.toComposeColor().copy(
+                alpha = if (keyboardTheme.background.applyToBars) keyboardTheme.bars.backgroundAlpha else 1f
+            )
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(
-                        if (isFloating) Modifier
-                        else Modifier.clip(RoundedCornerShape(topStart = topCornerRadius, topEnd = topCornerRadius))
-                    )
-                    .keyboardThemeBackground(keyboardTheme.background, backgroundImage)
-                    .then(if (isFloating) Modifier else Modifier.navigationBarsPadding())
+                    .background(Color.Transparent)
             ) {
-            // The emoji, symbol, and clipboard tabs hide both bars so their panel gets the
-            // whole height.
-            if (activeTab != KeyboardTab.EMOJI && activeTab != KeyboardTab.SYMBOLS &&
-                activeTab != KeyboardTab.CLIPBOARD
-            ) {
-                KeyboardTopBars(
+            if (!isFloating) {
+                KeyboardDockedTopHeadroom(
                     imeService = imeService,
+                    isPanelTab = isPanelTab,
                     currentSurfaceOverride = currentSurface,
                     candidatesOverride = candidates,
+                    aiAssistResultOverride = aiAssistResult,
+                    keyboardMode = keyboardMode,
+                    palette = palette,
+                    actionKeyBg = actionKeyBg,
+                    accentColor = accentColor,
+                    row2BgColor = row2BgColor,
+                    topCornerRadius = topCornerRadius,
+                    isCandidatesExpanded = isCandidatesExpanded,
+                    onAdoptAiAssist = onAdoptAiAssist,
+                    onToggleCandidatesExpanded = { isCandidatesExpanded = !isCandidatesExpanded },
+                    onCollapseCandidates = { isCandidatesExpanded = false }
+                )
+            } else {
+                KeyboardFloatingTranslationHeader(
+                    imeService = imeService,
+                    isPanelTab = isPanelTab,
+                    currentSurfaceOverride = currentSurface,
+                    candidatesOverride = candidates,
+                    palette = palette
+                )
+            }
+            Box(modifier = Modifier.fillMaxWidth()) {
+                if (!isFloating) {
+                    KeyboardBodyTopCornerSeam(
+                        imeService = imeService,
+                        isPanelTab = isPanelTab,
+                        candidatesOverride = candidates,
+                        row2BgColor = row2BgColor,
+                        height = topCornerRadius
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (isFloating) Modifier
+                            else Modifier.clip(RoundedCornerShape(topStart = topCornerRadius, topEnd = topCornerRadius))
+                        )
+                        .keyboardThemeBackground(keyboardTheme.background, backgroundImage)
+                        .then(if (isFloating) Modifier else Modifier.navigationBarsPadding())
+                ) {
+                if (!isPanelTab) {
+                    if (isFloating) {
+                        KeyboardFloatingCandidateRow2(
+                            imeService = imeService,
+                            currentSurfaceOverride = currentSurface,
+                            candidatesOverride = candidates,
+                            aiAssistResultOverride = aiAssistResult,
+                            keyboardMode = keyboardMode,
+                            palette = palette,
+                            actionKeyBg = actionKeyBg,
+                            accentColor = accentColor,
+                            isCandidatesExpanded = isCandidatesExpanded,
+                            onAdoptAiAssist = onAdoptAiAssist,
+                            onToggleCandidatesExpanded = { isCandidatesExpanded = !isCandidatesExpanded },
+                            onCollapseCandidates = { isCandidatesExpanded = false }
+                        )
+                    }
+                KeyboardBaseRow1Bar(
+                    imeService = imeService,
+                    currentSurfaceOverride = currentSurface,
                     clipboardHistoryOverride = clipboardHistory,
                     aiAssistResultOverride = aiAssistResult,
                     activeTab = activeTab,
                     onActiveTabChange = { activeTab = it },
                     keyboardMode = keyboardMode,
                     placementMode = placementMode,
-                    canSplit = canSplit,
                     palette = palette,
                     actionKeyBg = actionKeyBg,
                     accentColor = accentColor,
                     textColor = textColor,
-                    isCandidatesExpanded = isCandidatesExpanded,
-                    onToggleCandidatesExpanded = { isCandidatesExpanded = !isCandidatesExpanded },
-                    onCollapseCandidates = { isCandidatesExpanded = false },
                     onAdoptAiAssist = onAdoptAiAssist,
                     onClipboardPaste = onClipboardPaste,
-                    placementMenuExpanded = placementMenuExpanded,
-                    onTogglePlacementMenu = { placementMenuExpanded = !placementMenuExpanded },
-                    onDismissPlacementMenu = { placementMenuExpanded = false }
+                    topBarConfig = topBarConfig,
+                    isCandidatesExpanded = isCandidatesExpanded,
+                    quickMenuMode = quickMenuMode,
+                    onToggleQuickMenu = { mode ->
+                        quickMenuMode = if (quickMenuMode == mode) KeyboardOverlayMenuMode.NONE else mode
+                    },
+                    onDismissQuickMenu = { quickMenuMode = KeyboardOverlayMenuMode.NONE }
                 )
             }
 
@@ -335,7 +421,7 @@ fun KeyboardRootView(
                 activeTab == KeyboardTab.EMOJI || activeTab == KeyboardTab.SYMBOLS ||
                 activeTab == KeyboardTab.CLIPBOARD
             ) {
-                KeyboardBarHeight * 2
+                KeyboardBarHeight
             } else {
                 0.dp
             }
@@ -368,7 +454,9 @@ fun KeyboardRootView(
                     keyboardContent = {
                     val isComposing by remember(imeService, currentSurface) {
                         derivedStateOf {
-                            (currentSurface ?: imeService.currentComposingSurface.value).isNotEmpty()
+                            (currentSurface ?: imeService.currentComposingSurface.value).isNotEmpty() ||
+                                (imeService.translationState.value.active &&
+                                    imeService.translationCommittedDisplayState.value.isNotEmpty())
                         }
                     }
                     // One action for every Enter key this frame draws. While text is composing the
@@ -378,7 +466,15 @@ fun KeyboardRootView(
                         isComposing = isComposing
                     )
                     CompositionLocalProvider(LocalEnterKeyAction provides enterKeyAction) {
-                    when (activeTab) {
+                    AnimatedContent(
+                        targetState = activeTab,
+                        transitionSpec = {
+                            fadeIn(tween(80, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(tween(55, easing = FastOutSlowInEasing))
+                        },
+                        label = "KeyboardTabTransition"
+                    ) { tab ->
+                    when (tab) {
                     KeyboardTab.MAIN -> {
                         when (keyboardMode) {
                             KeyboardMode.JAPANESE -> {
@@ -615,6 +711,7 @@ fun KeyboardRootView(
                             onBackToQwerty = {
                                 activeTab = KeyboardTab.MAIN
                             },
+                            backOnRight = topBarConfig.clipboardBackOnRight(),
                             palette = palette
                         )
                     }
@@ -644,7 +741,8 @@ fun KeyboardRootView(
                             },
                             onOpenSymbols = { activeTab = KeyboardTab.SYMBOLS },
                             mode = keyboardMode,
-                            onModeFlick = onSwitchMode
+                            onModeFlick = onSwitchMode,
+                            backOnLeft = topBarConfig.emojiBackOnLeft()
                         )
                     }
                     KeyboardTab.SYMBOLS -> {
@@ -675,8 +773,10 @@ fun KeyboardRootView(
                             },
                             onCursorRight = {
                                 imeService.handleCursorRight()
-                            }
+                            },
+                            backOnLeft = topBarConfig.emojiBackOnLeft()
                         )
+                    }
                     }
                     }
                 }
@@ -730,399 +830,537 @@ fun KeyboardRootView(
                 )
             }
             }
-            if (placementMenuExpanded) {
-                KeyboardPlacementMenuOverlay(
-                    activeMode = placementMode,
-                    canSplit = canSplit,
-                    palette = palette,
-                    onSelect = { mode ->
-                        placementMenuExpanded = false
-                        imeService.setKeyboardPlacementMode(mode)
-                    },
-                    onDismiss = { placementMenuExpanded = false }
-                )
             }
+            }
+            var lastQuickMenuMode by remember { mutableStateOf(KeyboardOverlayMenuMode.QUICK_MENU) }
+            if (quickMenuMode != KeyboardOverlayMenuMode.NONE) {
+                lastQuickMenuMode = quickMenuMode
+            }
+            val topSlotHeight = KeyboardBarHeight + 56.dp
+            val menuTopOffset = (if (isFloating) 0.dp else topSlotHeight) + KeyboardBarHeight + 2.dp
+            KeyboardPlacementMenuOverlay(
+                visible = quickMenuMode != KeyboardOverlayMenuMode.NONE,
+                topOffset = menuTopOffset,
+                activeMode = placementMode,
+                canSplit = canSplit,
+                palette = palette,
+                showFullMenu = lastQuickMenuMode == KeyboardOverlayMenuMode.QUICK_MENU,
+                currentLayout = imeService.japaneseLayoutState.value,
+                privateMode = privateMode,
+                onToggleLayout = {
+                    val next = if (imeService.japaneseLayoutState.value == JapaneseInputLayout.FLICK_12KEY) {
+                        JapaneseInputLayout.QWERTY
+                    } else {
+                        JapaneseInputLayout.FLICK_12KEY
+                    }
+                    imeService.setJapaneseLayout(next)
+                    quickMenuMode = KeyboardOverlayMenuMode.NONE
+                },
+                onOpenSettings = {
+                    quickMenuMode = KeyboardOverlayMenuMode.NONE
+                    imeService.openSettings()
+                },
+                onSelect = { mode ->
+                    quickMenuMode = KeyboardOverlayMenuMode.NONE
+                    imeService.setKeyboardPlacementMode(mode)
+                },
+                onDismiss = { quickMenuMode = KeyboardOverlayMenuMode.NONE }
+            )
             }
             }
         }
     }
 }
 
+private enum class KeyboardOverlayMenuMode {
+    NONE,
+    QUICK_MENU,
+    PLACEMENT_ONLY
+}
+
+private enum class Row1CenterMode {
+    SELECTION_ACTIONS,
+    READING_AND_ASSIST,
+    CLIPBOARD_SUGGESTIONS,
+    IDLE_ACTIONS
+}
+
 @Composable
-private fun KeyboardTopBars(
+private fun KeyboardDockedTopHeadroom(
     imeService: ZeroConvertInputMethodService,
+    isPanelTab: Boolean,
     currentSurfaceOverride: String?,
-    currentCursorOverride: Int? = null,
     candidatesOverride: List<Candidate>?,
-    clipboardHistoryOverride: List<ClipboardEntry>?,
     aiAssistResultOverride: com.zeroconvert.ime.assist.AiAssistResult?,
-    activeTab: KeyboardTab,
-    onActiveTabChange: (KeyboardTab) -> Unit,
     keyboardMode: KeyboardMode,
-    placementMode: KeyboardPlacementMode,
-    canSplit: Boolean,
     palette: ZeroConPalette,
     actionKeyBg: Color,
     accentColor: Color,
-    textColor: Color,
+    row2BgColor: Color,
+    topCornerRadius: Dp,
     isCandidatesExpanded: Boolean,
-    onToggleCandidatesExpanded: () -> Unit,
-    onCollapseCandidates: () -> Unit,
     onAdoptAiAssist: () -> Unit,
-    onClipboardPaste: (ClipboardEntry, Boolean) -> Unit,
-    placementMenuExpanded: Boolean = false,
-    onTogglePlacementMenu: () -> Unit = {},
-    onDismissPlacementMenu: () -> Unit = {}
+    onToggleCandidatesExpanded: () -> Unit,
+    onCollapseCandidates: () -> Unit
 ) {
-    val currentSurface = currentSurfaceOverride ?: imeService.currentComposingSurface.value
-    val currentCursor = when {
-        currentCursorOverride != null -> currentCursorOverride
-        currentSurfaceOverride != null -> currentSurfaceOverride.length
-        else -> imeService.currentComposingCursor.value
-    }
-    val privateMode = imeService.isPrivateMode
-    val candidates = candidatesOverride ?: imeService.candidatesList
-    val clipboardHistory = clipboardHistoryOverride ?: imeService.clipboardHistory
-    val aiAssistResult = aiAssistResultOverride ?: imeService.aiAssistResultState.value
-    val aiAssistAdoption = imeService.aiAssistAdoptionState.value
-    val appliedCorrectionDisplay = imeService.appliedCorrectionDisplayState.value
-    val selectionCount = imeService.selectedCharacterCountState.value
+    val currentSurfaceResolved = currentSurfaceOverride ?: imeService.currentComposingSurface.value
+    val candidatesResolved = candidatesOverride ?: imeService.candidatesList
     val translation = imeService.translationState.value
     val selectionTranslation = imeService.selectionTranslationState.value
+    val showRow2 = !isPanelTab && (candidatesResolved.isNotEmpty() || selectionTranslation != null)
+    val showTranslationTrapezoid = !isPanelTab && translation.active
+    val trapezoidMinHeight = (KeyboardBarHeight * 0.62f).coerceAtLeast(26.dp)
+    val trapezoidMaxHeight = 56.dp
+    val topSlotHeight = KeyboardBarHeight + trapezoidMaxHeight
+    val density = LocalDensity.current
+    val row2HeightPx = with(density) { KeyboardBarHeight.roundToPx() }
+    val trapezoidMinHeightPx = with(density) { trapezoidMinHeight.roundToPx() }
+    val trapezoidMaxHeightPx = with(density) { trapezoidMaxHeight.roundToPx() }
+    var trapezoidMeasuredHeightPx by remember { mutableStateOf(trapezoidMinHeightPx) }
+    val topSlotHeightPx = row2HeightPx + trapezoidMaxHeightPx
 
-    LaunchedEffect(candidates.isEmpty()) {
-        if (candidates.isEmpty()) onCollapseCandidates()
+    val row2ProgressState = animateFloatAsState(
+        targetValue = if (showRow2) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (showRow2) 95 else 75,
+            easing = FastOutSlowInEasing
+        ),
+        label = "Row2SlideProgress"
+    )
+    val trapezoidProgressState = animateFloatAsState(
+        targetValue = if (showTranslationTrapezoid) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (showTranslationTrapezoid) 100 else 75,
+            easing = FastOutSlowInEasing
+        ),
+        label = "TrapezoidSlideProgress"
+    )
+
+    val showRow2Layer by remember(showRow2) {
+        derivedStateOf { showRow2 || row2ProgressState.value > 0.01f }
+    }
+    val showTrapezoidLayer by remember(showTranslationTrapezoid) {
+        derivedStateOf { showTranslationTrapezoid || trapezoidProgressState.value > 0.01f }
     }
 
-    KeyboardAssistBar(
-        reading = currentSurface,
-        assist = aiAssistResult.takeIf { keyboardMode != KeyboardMode.ENGLISH && !translation.active },
-        correctionApplied = aiAssistAdoption != AiAssistAdoption.None,
-        appliedCorrection = appliedCorrectionDisplay,
-        palette = palette,
-        onAdopt = onAdoptAiAssist,
-        onUndo = { imeService.revertAiAssist() },
-        cursor = currentCursor,
-        // The translation bar owns the editor while it is active. An automatically applied
-        // correction stays uncommitted on tap: tapping it confirms the typo fix instead of committing text.
-        onCommitReading = if (translation.active || aiAssistAdoption == AiAssistAdoption.Automatic) {
-            null
-        } else {
-            ({ imeService.commitReadingAsIs() })
-        },
-        onConfirmAppliedCorrection = if (!translation.active && aiAssistAdoption == AiAssistAdoption.Automatic) {
-            ({ imeService.confirmAppliedTypoCorrection() })
-        } else {
-            null
-        },
-        onOpenEmoji = { onActiveTabChange(KeyboardTab.EMOJI) },
-        onSelectAll = { imeService.selectAllText() },
-        onOpenClipboard = if (privateMode) null else ({
-            onActiveTabChange(if (activeTab == KeyboardTab.CLIPBOARD) KeyboardTab.MAIN else KeyboardTab.CLIPBOARD)
-        }),
-        isClipboardActive = activeTab == KeyboardTab.CLIPBOARD
-    )
+    LaunchedEffect(candidatesResolved.isEmpty()) {
+        if (candidatesResolved.isEmpty()) onCollapseCandidates()
+    }
 
-    // --- 1. Candidate Bar & Toolbar (with Clipboard Toggle & Expand/Collapse) ---
-    val barPolicy = CandidateBarDisplayPolicy.resolve(
-        hasCandidates = candidates.isNotEmpty(),
-        isCandidatesExpanded = isCandidatesExpanded,
-        hasSelectionCount = selectionCount != null,
-        translationActive = translation.active,
-        selectionTranslationActive = selectionTranslation != null
-    )
-    val suggestions = rememberClipboardSuggestions(
-        history = clipboardHistory,
-        minutes = imeService.clipboardSuggestionMinutesState.value,
-        dismissedIds = imeService.dismissedClipboardSuggestionIds.value,
-        enabled = !privateMode && barPolicy.showClipboardSuggestion
-    )
-    val hasClipboardSuggestions = suggestions.isNotEmpty()
+    val activeTrapezoidPx = trapezoidMeasuredHeightPx.coerceIn(trapezoidMinHeightPx, trapezoidMaxHeightPx)
+    val visibleTopOffsetPx = when {
+        isPanelTab -> topSlotHeightPx
+        showRow2 && showTranslationTrapezoid -> (topSlotHeightPx - row2HeightPx - activeTrapezoidPx).coerceAtLeast(0)
+        showRow2 -> trapezoidMaxHeightPx
+        showTranslationTrapezoid -> (topSlotHeightPx - activeTrapezoidPx).coerceAtLeast(0)
+        else -> topSlotHeightPx
+    }
+    LaunchedEffect(visibleTopOffsetPx) {
+        imeService.updateDockedVisibleTopOffsetPx(visibleTopOffsetPx)
+    }
+
+    // Fixed-height transparent headroom so opening/closing Row 2 or the translation
+    // trapezoid never resizes the Android IME window frame-by-frame (zero vertical jitter).
     Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(topSlotHeight)
+            .clipToBounds(),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        if (showTrapezoidLayer) {
+            val committedJa = imeService.translationCommittedDisplayState.value
+            val livePreviewJa = if (currentSurfaceResolved.isNotEmpty()) {
+                candidatesResolved.firstOrNull()?.text?.takeIf { it.isNotEmpty() } ?: currentSurfaceResolved
+            } else {
+                ""
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { trapezoidMeasuredHeightPx = it.height }
+                    .graphicsLayer {
+                        val rp = row2ProgressState.value
+                        val tp = trapezoidProgressState.value
+                        translationY = -row2HeightPx * rp + activeTrapezoidPx * (1f - tp)
+                        alpha = tp.coerceIn(0f, 1f)
+                    }
+            ) {
+                TranslationTrapezoidBar(
+                    japaneseText = committedJa + livePreviewJa,
+                    translationState = translation,
+                    palette = palette,
+                    onClose = { imeService.exitTranslationMode(revert = true) }
+                )
+            }
+        }
+        if (showRow2Layer) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        val rp = row2ProgressState.value
+                        translationY = row2HeightPx * (1f - rp)
+                        alpha = (rp * 1.15f).coerceIn(0f, 1f)
+                    }
+                    .clip(RoundedCornerShape(topStart = topCornerRadius, topEnd = topCornerRadius))
+                    .background(row2BgColor)
+            ) {
+                KeyboardCandidateRow2Bar(
+                    imeService = imeService,
+                    currentSurface = currentSurfaceResolved,
+                    candidates = candidatesResolved,
+                    selectionTranslation = selectionTranslation,
+                    aiAssistResultOverride = aiAssistResultOverride,
+                    keyboardMode = keyboardMode,
+                    palette = palette,
+                    actionKeyBg = actionKeyBg,
+                    accentColor = accentColor,
+                    isCandidatesExpanded = isCandidatesExpanded,
+                    onAdoptAiAssist = onAdoptAiAssist,
+                    onToggleCandidatesExpanded = onToggleCandidatesExpanded
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyboardBodyTopCornerSeam(
+    imeService: ZeroConvertInputMethodService,
+    isPanelTab: Boolean,
+    candidatesOverride: List<Candidate>?,
+    row2BgColor: Color,
+    height: Dp
+) {
+    val showRow2 by remember(imeService, isPanelTab, candidatesOverride) {
+        derivedStateOf {
+            !isPanelTab &&
+                ((candidatesOverride ?: imeService.candidatesList).isNotEmpty() ||
+                    imeService.selectionTranslationState.value != null)
+        }
+    }
+    val seamAlphaState = animateFloatAsState(
+        targetValue = if (showRow2) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (showRow2) 95 else 75,
+            easing = FastOutSlowInEasing
+        ),
+        label = "BodyCornerSeamAlpha"
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(height)
+            .graphicsLayer { alpha = seamAlphaState.value.coerceIn(0f, 1f) }
+            .background(row2BgColor)
+    )
+}
+
+@Composable
+private fun KeyboardFloatingTranslationHeader(
+    imeService: ZeroConvertInputMethodService,
+    isPanelTab: Boolean,
+    currentSurfaceOverride: String?,
+    candidatesOverride: List<Candidate>?,
+    palette: ZeroConPalette
+) {
+    val translation = imeService.translationState.value
+    if (isPanelTab || !translation.active) return
+    val currentSurfaceResolved = currentSurfaceOverride ?: imeService.currentComposingSurface.value
+    val candidatesResolved = candidatesOverride ?: imeService.candidatesList
+    val committedJa = imeService.translationCommittedDisplayState.value
+    val livePreviewJa = if (currentSurfaceResolved.isNotEmpty()) {
+        candidatesResolved.firstOrNull()?.text?.takeIf { it.isNotEmpty() } ?: currentSurfaceResolved
+    } else {
+        ""
+    }
+    TranslationTrapezoidBar(
+        japaneseText = committedJa + livePreviewJa,
+        translationState = translation,
+        palette = palette,
+        onClose = { imeService.exitTranslationMode(revert = true) }
+    )
+}
+
+@Composable
+private fun KeyboardFloatingCandidateRow2(
+    imeService: ZeroConvertInputMethodService,
+    currentSurfaceOverride: String?,
+    candidatesOverride: List<Candidate>?,
+    aiAssistResultOverride: com.zeroconvert.ime.assist.AiAssistResult?,
+    keyboardMode: KeyboardMode,
+    palette: ZeroConPalette,
+    actionKeyBg: Color,
+    accentColor: Color,
+    isCandidatesExpanded: Boolean,
+    onAdoptAiAssist: () -> Unit,
+    onToggleCandidatesExpanded: () -> Unit,
+    onCollapseCandidates: () -> Unit
+) {
+    val currentSurfaceResolved = currentSurfaceOverride ?: imeService.currentComposingSurface.value
+    val candidatesResolved = candidatesOverride ?: imeService.candidatesList
+    val selectionTranslation = imeService.selectionTranslationState.value
+    LaunchedEffect(candidatesResolved.isEmpty()) {
+        if (candidatesResolved.isEmpty()) onCollapseCandidates()
+    }
+    if (candidatesResolved.isEmpty() && selectionTranslation == null) return
+    KeyboardCandidateRow2Bar(
+        imeService = imeService,
+        currentSurface = currentSurfaceResolved,
+        candidates = candidatesResolved,
+        selectionTranslation = selectionTranslation,
+        aiAssistResultOverride = aiAssistResultOverride,
+        keyboardMode = keyboardMode,
+        palette = palette,
+        actionKeyBg = actionKeyBg,
+        accentColor = accentColor,
+        isCandidatesExpanded = isCandidatesExpanded,
+        onAdoptAiAssist = onAdoptAiAssist,
+        onToggleCandidatesExpanded = onToggleCandidatesExpanded
+    )
+}
+
+@Composable
+private fun TranslationTrapezoidBar(
+    japaneseText: String,
+    translationState: TranslationUiState,
+    palette: ZeroConPalette,
+    onClose: () -> Unit
+) {
+    val keyboardTheme = LocalKeyboardTheme.current
+    val barBg = keyboardTheme.bars.backgroundColor.toComposeColor().copy(
+        alpha = if (keyboardTheme.background.applyToBars) keyboardTheme.bars.backgroundAlpha else 1f
+    )
+    val borderColor = palette.borderSubtle.copy(alpha = 0.65f)
+    val trapezoidMinHeight = (KeyboardBarHeight * 0.62f).coerceAtLeast(26.dp)
+    val trapezoidMaxHeight = 56.dp
+    val bottomInsetDp = 14.dp
+    val topInsetDp = 24.dp
+    val cornerRadiusDp = 8.dp
+    val trapezoidPath = remember { Path() }
+    val borderPath = remember { Path() }
+    val scrollState = rememberScrollState()
+    val fadeTop by remember(scrollState) { derivedStateOf { scrollState.canScrollBackward } }
+    val fadeBottom by remember(scrollState) { derivedStateOf { scrollState.canScrollForward } }
+
+    LaunchedEffect(japaneseText) {
+        if (japaneseText.isNotEmpty()) {
+            val maxScroll = scrollState.maxValue
+            if (scrollState.value != maxScroll) {
+                scrollState.scrollTo(maxScroll)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = trapezoidMinHeight, max = trapezoidMaxHeight)
+            .drawBehind {
+                val w = size.width
+                val h = size.height
+                if (w <= 0f || h <= 0f) return@drawBehind
+                val bInset = bottomInsetDp.toPx().coerceAtMost(w * 0.2f)
+                val tInset = topInsetDp.toPx().coerceAtMost(w * 0.3f)
+                val r = cornerRadiusDp.toPx().coerceAtMost(h * 0.45f)
+
+                trapezoidPath.reset()
+                trapezoidPath.moveTo(bInset, h)
+                trapezoidPath.lineTo(tInset - (tInset - bInset) * (r / h).coerceIn(0f, 0.5f), r)
+                trapezoidPath.quadraticBezierTo(tInset, 0f, tInset + r, 0f)
+                trapezoidPath.lineTo(w - tInset - r, 0f)
+                trapezoidPath.quadraticBezierTo(w - tInset, 0f, w - tInset + (tInset - bInset) * (r / h).coerceIn(0f, 0.5f), r)
+                trapezoidPath.lineTo(w - bInset, h)
+                trapezoidPath.close()
+
+                drawPath(path = trapezoidPath, color = barBg)
+
+                borderPath.reset()
+                borderPath.moveTo(bInset, h)
+                borderPath.lineTo(tInset - (tInset - bInset) * (r / h).coerceIn(0f, 0.5f), r)
+                borderPath.quadraticBezierTo(tInset, 0f, tInset + r, 0f)
+                borderPath.lineTo(w - tInset - r, 0f)
+                borderPath.quadraticBezierTo(w - tInset, 0f, w - tInset + (tInset - bInset) * (r / h).coerceIn(0f, 0.5f), r)
+                borderPath.lineTo(w - bInset, h)
+                drawPath(path = borderPath, color = borderColor, style = Stroke(width = 0.8.dp.toPx()))
+            }
+            .padding(horizontal = topInsetDp + 6.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Translate,
+                contentDescription = "翻訳モード",
+                tint = palette.primaryAccent,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fadingVerticalEdges(
+                        fadeTop = fadeTop,
+                        fadeBottom = fadeBottom
+                    )
+                    .verticalScroll(scrollState),
+                contentAlignment = Alignment.Center
+            ) {
+                val hasJapanese = japaneseText.isNotEmpty()
+                val displayText = when {
+                    hasJapanese -> japaneseText
+                    translationState.status == TranslationStatus.LOADING ->
+                        translationState.message ?: "翻訳モデルを読み込み中..."
+                    translationState.status == TranslationStatus.ERROR ->
+                        translationState.message ?: "翻訳に失敗しました"
+                    translationState.status == TranslationStatus.TRANSLATING -> "翻訳中..."
+                    else -> "翻訳モード（入力を開始）"
+                }
+                Text(
+                    text = displayText,
+                    color = when {
+                        hasJapanese -> palette.textPrimary
+                        translationState.status == TranslationStatus.ERROR -> palette.warningAmber
+                        translationState.status == TranslationStatus.LOADING -> palette.primaryAccentSoft
+                        else -> palette.textMuted
+                    },
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = if (hasJapanese) FontWeight.Medium else FontWeight.Normal,
+                    maxLines = if (hasJapanese) Int.MAX_VALUE else 1,
+                    softWrap = hasJapanese,
+                    overflow = if (hasJapanese) TextOverflow.Clip else TextOverflow.Ellipsis,
+                    textAlign = if (hasJapanese) TextAlign.Start else TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "翻訳モードを終了"
+                    }
+                    .pointerDownHaptic()
+                    .clickable(onClick = onClose),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = null,
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyboardCandidateRow2Bar(
+    imeService: ZeroConvertInputMethodService,
+    currentSurface: String,
+    candidates: List<Candidate>,
+    selectionTranslation: SelectionTranslationState?,
+    aiAssistResultOverride: com.zeroconvert.ime.assist.AiAssistResult? = null,
+    keyboardMode: KeyboardMode = KeyboardMode.JAPANESE,
+    palette: ZeroConPalette,
+    actionKeyBg: Color,
+    accentColor: Color,
+    isCandidatesExpanded: Boolean,
+    onAdoptAiAssist: () -> Unit = {},
+    onToggleCandidatesExpanded: () -> Unit
+) {
+    val keyboardTheme = LocalKeyboardTheme.current
+    val dividerColor = keyboardTheme.bars.dividerColor.toComposeColor().copy(alpha = 0.35f)
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .height(KeyboardBarHeight)
     ) {
-        when (barPolicy.mode) {
-            CandidateBarContentMode.TRANSLATION -> {
-                TranslationStatusBar(
-                    state = translation,
-                    palette = palette,
-                    onCommit = { imeService.commitTranslationFromUi() },
-                    onClose = { imeService.exitTranslationMode(revert = true) }
-                )
-            }
-            CandidateBarContentMode.SELECTION_TRANSLATION -> {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            if (selectionTranslation != null) {
                 SelectionTranslationStatusBar(
-                    state = selectionTranslation!!,
+                    state = selectionTranslation,
                     palette = palette,
                     onInsert = { imeService.commitSelectionTranslation() },
                     onCopy = { imeService.copySelectionTranslation() },
                     onClose = { imeService.dismissSelectionTranslation() }
                 )
-            }
-            CandidateBarContentMode.SELECTION_ACTIONS,
-            CandidateBarContentMode.CANDIDATE_STRIP,
-            CandidateBarContentMode.IDLE_TOOLBAR -> {
+            } else {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    when (barPolicy.mode) {
-                        CandidateBarContentMode.SELECTION_ACTIONS -> {
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                SelectionCountLabel(selectionCount!!, palette, Modifier.fillMaxHeight())
-                                if (hasClipboardSuggestions) {
-                                    ClipboardSuggestionStrip(
-                                        suggestions = suggestions,
-                                        chipColor = actionKeyBg.copy(alpha = 0.9f),
-                                        textColor = textColor,
-                                        palette = palette,
-                                        onSelect = { onClipboardPaste(it, true) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                            .padding(end = 4.dp)
-                                    )
-                                }
-                            }
-                        }
-                        CandidateBarContentMode.CANDIDATE_STRIP -> {
+                    AnimatedContent(
+                        targetState = isCandidatesExpanded,
+                        transitionSpec = {
+                            fadeIn(tween(75, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(tween(55, easing = FastOutSlowInEasing))
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        label = "Row2ExpandedContent"
+                    ) { expanded ->
+                        if (expanded) {
+                            val currentCursor = imeService.currentComposingCursor.value
+                            val aiAssistResult = aiAssistResultOverride ?: imeService.aiAssistResultState.value
+                            val aiAssistAdoption = imeService.aiAssistAdoptionState.value
+                            val appliedCorrectionDisplay = imeService.appliedCorrectionDisplayState.value
+                            val translation = imeService.translationState.value
+                            ReadingAndAssistContentRow(
+                                reading = currentSurface,
+                                assist = aiAssistResult.takeIf { keyboardMode != KeyboardMode.ENGLISH },
+                                correctionApplied = aiAssistAdoption != AiAssistAdoption.None,
+                                palette = palette,
+                                onAdopt = onAdoptAiAssist,
+                                onUndo = { imeService.revertAiAssist() },
+                                cursor = currentCursor,
+                                onCommitReading = if (translation.active || aiAssistAdoption == AiAssistAdoption.Automatic) {
+                                    null
+                                } else {
+                                    ({ imeService.commitReadingAsIs() })
+                                },
+                                onConfirmAppliedCorrection = if (aiAssistAdoption == AiAssistAdoption.Automatic) {
+                                    ({ imeService.confirmAppliedTypoCorrection() })
+                                } else {
+                                    null
+                                },
+                                appliedCorrection = appliedCorrectionDisplay
+                            )
+                        } else {
                             HorizontalCandidateStrip(
                                 reading = currentSurface,
                                 candidates = candidates,
                                 palette = palette,
                                 onSelect = { imeService.selectCandidate(it) },
                                 onForget = { imeService.forgetCandidateLearning(it) },
-                                modifier = Modifier.weight(1f).fillMaxHeight()
+                                modifier = Modifier.fillMaxSize()
                             )
-                        }
-                        CandidateBarContentMode.IDLE_TOOLBAR -> {
-                            // Empty or expanded-candidates state: clipboard suggestions (if any) or
-                            // settings button takes the left area; toolbar stays on the right.
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .padding(start = 2.dp, end = 4.dp),
-                                horizontalArrangement = Arrangement.Start,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (hasClipboardSuggestions) {
-                                    ClipboardSuggestionStrip(
-                                        suggestions = suggestions,
-                                        chipColor = actionKeyBg.copy(alpha = 0.9f),
-                                        textColor = textColor,
-                                        palette = palette,
-                                        onSelect = { onClipboardPaste(it, true) },
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = actionKeyBg.copy(alpha = 0.50f),
-                                        modifier = Modifier
-                                            .height(28.dp)
-                                            .pointerDownHaptic()
-                                            .clickable { imeService.openSettings() }
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(horizontal = 8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Settings,
-                                                contentDescription = "Settings",
-                                                tint = palette.primaryAccentSoft,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = if (privateMode) {
-                                                    stringResource(R.string.private_mode_active)
-                                                } else {
-                                                    "ZeroCon AI"
-                                                },
-                                                color = palette.textSecondary,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        else -> Unit
-                    }
-
-                    if (barPolicy.mode == CandidateBarContentMode.SELECTION_ACTIONS) {
-                        if (barPolicy.showSelectionCopy) {
-                            Box(
-                                Modifier
-                                    .fillMaxHeight()
-                                    .widthIn(min = 44.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .pointerDownHaptic()
-                                    .clickable { imeService.copySelectedText() }
-                                    .padding(horizontal = 7.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("コピー", color = palette.primaryAccentSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
-                            }
-                        }
-
-                        if (barPolicy.showSelectionSelectAll) {
-                            Box(
-                                Modifier
-                                    .fillMaxHeight()
-                                    .widthIn(min = 44.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .pointerDownHaptic()
-                                    .clickable { imeService.selectAllText() }
-                                    .padding(horizontal = 7.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("全選択", color = palette.primaryAccentSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
-                            }
-                        }
-
-                        if (imeService.canReconvertSelection()) {
-                            Box(
-                                Modifier
-                                    .fillMaxHeight()
-                                    .widthIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .pointerDownHaptic()
-                                    .clickable { imeService.reconvertSelection() }
-                                    .padding(horizontal = 7.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("再変換", color = palette.primaryAccentSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
-                            }
-                        }
-
-                        if (!privateMode && imeService.translationEnabledState.value) {
-                            Box(
-                                Modifier
-                                    .fillMaxHeight()
-                                    .widthIn(min = 42.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .pointerDownHaptic()
-                                    .clickable { imeService.translateSelectedText() }
-                                    .padding(horizontal = 7.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("翻訳", color = palette.primaryAccentSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
-                            }
-                        }
-                    } else if (barPolicy.mode == CandidateBarContentMode.IDLE_TOOLBAR) {
-                        if (candidates.isEmpty() && imeService.canReconvertSelection()) {
-                            Text(
-                                "再変換",
-                                color = palette.primaryAccentSoft,
-                                fontSize = 12.sp,
-                                modifier = Modifier
-                                    .pointerDownHaptic()
-                                    .clickable { imeService.reconvertSelection() }
-                                    .padding(horizontal = 8.dp)
-                            )
-                        }
-                        // The text layout can also be selected while the numeric pad is active.
-                        val currentLayout = imeService.japaneseLayoutState.value
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = actionKeyBg.copy(alpha = 0.50f),
-                            modifier = Modifier
-                                .padding(end = 4.dp)
-                                .height(28.dp)
-                                .pointerDownHaptic()
-                                .clickable {
-                                    val next = if (currentLayout == JapaneseInputLayout.FLICK_12KEY) {
-                                        JapaneseInputLayout.QWERTY
-                                    } else {
-                                        JapaneseInputLayout.FLICK_12KEY
-                                    }
-                                    imeService.setJapaneseLayout(next)
-                                }
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Sync,
-                                    contentDescription = "Switch layout",
-                                    tint = palette.primaryAccentSoft,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                // While clipboard suggestions are visible the label is
-                                // dropped so the suggestions keep room for their previews.
-                                if (!hasClipboardSuggestions) {
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text(
-                                        text = if (currentLayout == JapaneseInputLayout.FLICK_12KEY) "QWERTY" else "12キー",
-                                        color = palette.textSecondary,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                        }
-
-                        LaunchedEffect(barPolicy.showKeyboardPlacementMenu) {
-                            if (!barPolicy.showKeyboardPlacementMenu) onDismissPlacementMenu()
-                        }
-                        if (barPolicy.showKeyboardPlacementMenu) {
-                            KeyboardPlacementMenuButton(
-                                activeMode = placementMode,
-                                expanded = placementMenuExpanded,
-                                palette = palette,
-                                onToggle = onTogglePlacementMenu
-                            )
-                        }
-
-                        if (!privateMode && imeService.translationEnabledState.value) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp, 28.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .pointerDownHaptic()
-                                    .clickable { imeService.toggleTranslationMode() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Translate,
-                                    contentDescription = "Translate",
-                                    tint = if (imeService.translationModelReadyState.value) accentColor else palette.textMuted,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
                         }
                     }
-
-                    if (barPolicy.showCandidateToggle) {
-                        val isExpandedToggle = barPolicy.isCandidateToggleExpanded
+                    if (candidates.isNotEmpty()) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = if (isExpandedToggle) accentColor.copy(alpha = 0.18f) else actionKeyBg.copy(alpha = 0.50f),
+                            color = if (isCandidatesExpanded) accentColor.copy(alpha = 0.18f) else actionKeyBg.copy(alpha = 0.50f),
                             modifier = Modifier
                                 .padding(start = 4.dp)
                                 .height(28.dp)
                                 .semantics(mergeDescendants = true) {
                                     role = Role.Button
-                                    contentDescription = if (isExpandedToggle) "候補一覧を閉じる" else "候補一覧を開く"
+                                    contentDescription = if (isCandidatesExpanded) "候補一覧を閉じる" else "候補一覧を開く"
                                 }
                                 .pointerDownHaptic()
                                 .clickable { onToggleCandidatesExpanded() }
@@ -1132,20 +1370,359 @@ private fun KeyboardTopBars(
                                 modifier = Modifier.padding(horizontal = 8.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (isExpandedToggle) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    imageVector = if (isCandidatesExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                                     contentDescription = null,
-                                    tint = if (isExpandedToggle) accentColor else palette.primaryAccentSoft,
+                                    tint = if (isCandidatesExpanded) accentColor else palette.primaryAccentSoft,
                                     modifier = Modifier.size(16.dp)
                                 )
-                                if (!isExpandedToggle || !hasClipboardSuggestions) {
-                                    Spacer(modifier = Modifier.width(2.dp))
-                                    Text(
-                                        text = if (isExpandedToggle) "閉じる" else "一覧",
-                                        color = if (isExpandedToggle) accentColor else palette.textSecondary,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(
+                                    text = if (isCandidatesExpanded) "閉じる" else "一覧",
+                                    color = if (isCandidatesExpanded) accentColor else palette.textSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(dividerColor)
+        )
+    }
+}
+
+@Composable
+private fun KeyboardBaseRow1Bar(
+    imeService: ZeroConvertInputMethodService,
+    currentSurfaceOverride: String?,
+    currentCursorOverride: Int? = null,
+    clipboardHistoryOverride: List<ClipboardEntry>?,
+    aiAssistResultOverride: com.zeroconvert.ime.assist.AiAssistResult?,
+    activeTab: KeyboardTab,
+    onActiveTabChange: (KeyboardTab) -> Unit,
+    keyboardMode: KeyboardMode,
+    placementMode: KeyboardPlacementMode,
+    palette: ZeroConPalette,
+    actionKeyBg: Color,
+    accentColor: Color,
+    textColor: Color,
+    onAdoptAiAssist: () -> Unit,
+    onClipboardPaste: (ClipboardEntry, Boolean) -> Unit,
+    topBarConfig: TopBarConfig = TopBarConfig.DEFAULT,
+    isCandidatesExpanded: Boolean = false,
+    quickMenuMode: KeyboardOverlayMenuMode = KeyboardOverlayMenuMode.NONE,
+    onToggleQuickMenu: (KeyboardOverlayMenuMode) -> Unit = {},
+    onDismissQuickMenu: () -> Unit = {}
+) {
+    val currentSurface = currentSurfaceOverride ?: imeService.currentComposingSurface.value
+    val currentCursor = when {
+        currentCursorOverride != null -> currentCursorOverride
+        currentSurfaceOverride != null -> currentSurfaceOverride.length
+        else -> imeService.currentComposingCursor.value
+    }
+    val privateMode = imeService.isPrivateMode
+    val clipboardHistory = clipboardHistoryOverride ?: imeService.clipboardHistory
+    val aiAssistResult = aiAssistResultOverride ?: imeService.aiAssistResultState.value
+    val aiAssistAdoption = imeService.aiAssistAdoptionState.value
+    val appliedCorrectionDisplay = imeService.appliedCorrectionDisplayState.value
+    val selectionCount = imeService.selectedCharacterCountState.value
+    val translation = imeService.translationState.value
+    val selectionTranslation = imeService.selectionTranslationState.value
+
+    val suggestions = rememberClipboardSuggestions(
+        history = clipboardHistory,
+        minutes = imeService.clipboardSuggestionMinutesState.value,
+        dismissedIds = imeService.dismissedClipboardSuggestionIds.value,
+        enabled = !privateMode && !translation.active && selectionTranslation == null && currentSurface.isEmpty()
+    )
+
+    val centerMode = when {
+        selectionCount != null -> Row1CenterMode.SELECTION_ACTIONS
+        currentSurface.isNotEmpty() && !isCandidatesExpanded -> Row1CenterMode.READING_AND_ASSIST
+        suggestions.isNotEmpty() && !isCandidatesExpanded -> Row1CenterMode.CLIPBOARD_SUGGESTIONS
+        else -> Row1CenterMode.IDLE_ACTIONS
+    }
+
+    LaunchedEffect(centerMode) {
+        if (centerMode != Row1CenterMode.IDLE_ACTIONS &&
+            topBarConfig.topLeft != TopBarAction.MENU &&
+            topBarConfig.topLeft != TopBarAction.PLACEMENT &&
+            topBarConfig.topRight != TopBarAction.MENU &&
+            topBarConfig.topRight != TopBarAction.PLACEMENT
+        ) {
+            onDismissQuickMenu()
+        }
+    }
+
+    val executeTopBarAction: (TopBarAction) -> Unit = { action ->
+        when (action) {
+            TopBarAction.CLIPBOARD -> if (!privateMode) {
+                onActiveTabChange(if (activeTab == KeyboardTab.CLIPBOARD) KeyboardTab.MAIN else KeyboardTab.CLIPBOARD)
+            }
+            TopBarAction.EMOJI -> onActiveTabChange(
+                if (activeTab == KeyboardTab.EMOJI) KeyboardTab.MAIN else KeyboardTab.EMOJI
+            )
+            TopBarAction.SYMBOLS -> onActiveTabChange(
+                if (activeTab == KeyboardTab.SYMBOLS) KeyboardTab.MAIN else KeyboardTab.SYMBOLS
+            )
+            TopBarAction.MENU -> onToggleQuickMenu(KeyboardOverlayMenuMode.QUICK_MENU)
+            TopBarAction.SETTINGS -> imeService.openSettings()
+            TopBarAction.SWITCH_LAYOUT -> {
+                val next = if (imeService.japaneseLayoutState.value == JapaneseInputLayout.FLICK_12KEY) {
+                    JapaneseInputLayout.QWERTY
+                } else {
+                    JapaneseInputLayout.FLICK_12KEY
+                }
+                imeService.setJapaneseLayout(next)
+            }
+            TopBarAction.PLACEMENT -> onToggleQuickMenu(KeyboardOverlayMenuMode.PLACEMENT_ONLY)
+            TopBarAction.SELECT_ALL -> imeService.selectAllText()
+            TopBarAction.COPY -> imeService.copySelectedText()
+            TopBarAction.PASTE -> imeService.pasteLatestClipboard()
+            TopBarAction.TRANSLATE -> if (!privateMode && imeService.translationEnabledState.value) {
+                imeService.toggleTranslationMode()
+            }
+            TopBarAction.RECONVERT -> if (imeService.canReconvertSelection()) {
+                imeService.reconvertSelection()
+            }
+            TopBarAction.NONE -> Unit
+        }
+    }
+
+    val isActionVisible: (TopBarAction) -> Boolean = { action ->
+        when (action) {
+            TopBarAction.NONE -> false
+            TopBarAction.CLIPBOARD -> !privateMode
+            TopBarAction.TRANSLATE -> !privateMode && imeService.translationEnabledState.value
+            TopBarAction.RECONVERT -> imeService.canReconvertSelection()
+            else -> true
+        }
+    }
+
+    val leftVisible = isActionVisible(topBarConfig.topLeft)
+    val rightVisible = isActionVisible(topBarConfig.topRight)
+    val tabWidthDp = 52.dp
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(KeyboardBarHeight),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (leftVisible) {
+            Box(
+                modifier = Modifier
+                    .width(tabWidthDp)
+                    .fillMaxHeight()
+                    .padding(horizontal = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                TopBarActionButton(
+                    action = topBarConfig.topLeft,
+                    visible = true,
+                    isAnchor = true,
+                    activeTab = activeTab,
+                    placementMode = placementMode,
+                    quickMenuMode = quickMenuMode,
+                    currentLayout = imeService.japaneseLayoutState.value,
+                    translationModelReady = imeService.translationModelReadyState.value,
+                    translationActive = translation.active,
+                    palette = palette,
+                    actionKeyBg = actionKeyBg,
+                    accentColor = accentColor,
+                    onClick = { executeTopBarAction(topBarConfig.topLeft) }
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            AnimatedContent(
+                targetState = centerMode,
+                transitionSpec = {
+                    (fadeIn(tween(75, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(75, easing = FastOutSlowInEasing)) { it / 6 }) togetherWith
+                        (fadeOut(tween(55, easing = FastOutSlowInEasing)) +
+                            slideOutVertically(tween(55, easing = FastOutSlowInEasing)) { -it / 6 })
+                },
+                label = "Row1CenterContent"
+            ) { mode ->
+                when (mode) {
+                    Row1CenterMode.SELECTION_ACTIONS -> {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (selectionCount != null) {
+                                SelectionCountLabel(
+                                    selectionCount,
+                                    palette,
+                                    Modifier.weight(1f).fillMaxHeight()
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                            Box(
+                                Modifier
+                                    .fillMaxHeight()
+                                    .widthIn(min = 40.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .pointerDownHaptic()
+                                    .clickable { imeService.copySelectedText() }
+                                    .padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("コピー", color = palette.primaryAccentSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                            }
+                            Box(
+                                Modifier
+                                    .fillMaxHeight()
+                                    .widthIn(min = 40.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .pointerDownHaptic()
+                                    .clickable { imeService.selectAllText() }
+                                    .padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("全選択", color = palette.primaryAccentSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                            }
+                            if (imeService.canReconvertSelection()) {
+                                Box(
+                                    Modifier
+                                        .fillMaxHeight()
+                                        .widthIn(min = 44.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .pointerDownHaptic()
+                                        .clickable { imeService.reconvertSelection() }
+                                        .padding(horizontal = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("再変換", color = palette.primaryAccentSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            if (!privateMode && imeService.translationEnabledState.value) {
+                                Box(
+                                    Modifier
+                                        .fillMaxHeight()
+                                        .widthIn(min = 38.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .pointerDownHaptic()
+                                        .clickable { imeService.translateSelectedText() }
+                                        .padding(horizontal = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("翻訳", color = palette.primaryAccentSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+                    Row1CenterMode.READING_AND_ASSIST -> {
+                        ReadingAndAssistContentRow(
+                            reading = currentSurface,
+                            assist = aiAssistResult.takeIf { keyboardMode != KeyboardMode.ENGLISH },
+                            correctionApplied = aiAssistAdoption != AiAssistAdoption.None,
+                            palette = palette,
+                            onAdopt = onAdoptAiAssist,
+                            onUndo = { imeService.revertAiAssist() },
+                            cursor = currentCursor,
+                            onCommitReading = if (translation.active || aiAssistAdoption == AiAssistAdoption.Automatic) {
+                                null
+                            } else {
+                                ({ imeService.commitReadingAsIs() })
+                            },
+                            onConfirmAppliedCorrection = if (aiAssistAdoption == AiAssistAdoption.Automatic) {
+                                ({ imeService.confirmAppliedTypoCorrection() })
+                            } else {
+                                null
+                            },
+                            appliedCorrection = appliedCorrectionDisplay
+                        )
+                    }
+                    Row1CenterMode.CLIPBOARD_SUGGESTIONS -> {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ClipboardSuggestionStrip(
+                                suggestions = suggestions,
+                                chipColor = actionKeyBg.copy(alpha = 0.9f),
+                                textColor = textColor,
+                                palette = palette,
+                                onSelect = { entry -> onClipboardPaste(entry, true) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .padding(start = 2.dp)
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .semantics {
+                                        role = Role.Button
+                                        contentDescription = "クリップボード候補を閉じる"
+                                    }
+                                    .pointerDownHaptic()
+                                    .clickable { imeService.dismissClipboardSuggestions(suggestions) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = null,
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                    Row1CenterMode.IDLE_ACTIONS -> {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (imeService.canReconvertSelection() &&
+                                TopBarAction.RECONVERT !in topBarConfig.bottomActions
+                            ) {
+                                Text(
+                                    "再変換",
+                                    color = palette.primaryAccentSoft,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier
+                                        .pointerDownHaptic()
+                                        .clickable { imeService.reconvertSelection() }
+                                        .padding(horizontal = 6.dp)
+                                )
+                            }
+                            for (action in topBarConfig.bottomActions) {
+                                if (isActionVisible(action)) {
+                                    TopBarActionButton(
+                                        action = action,
+                                        visible = true,
+                                        isAnchor = false,
+                                        activeTab = activeTab,
+                                        placementMode = placementMode,
+                                        quickMenuMode = quickMenuMode,
+                                        currentLayout = imeService.japaneseLayoutState.value,
+                                        translationModelReady = imeService.translationModelReadyState.value,
+                                        translationActive = translation.active,
+                                        palette = palette,
+                                        actionKeyBg = actionKeyBg,
+                                        accentColor = accentColor,
+                                        onClick = { executeTopBarAction(action) }
                                     )
                                 }
                             }
@@ -1154,126 +1731,452 @@ private fun KeyboardTopBars(
                 }
             }
         }
+
+        if (rightVisible) {
+            Box(
+                modifier = Modifier
+                    .width(tabWidthDp)
+                    .fillMaxHeight()
+                    .padding(horizontal = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                TopBarActionButton(
+                    action = topBarConfig.topRight,
+                    visible = true,
+                    isAnchor = true,
+                    activeTab = activeTab,
+                    placementMode = placementMode,
+                    quickMenuMode = quickMenuMode,
+                    currentLayout = imeService.japaneseLayoutState.value,
+                    translationModelReady = imeService.translationModelReadyState.value,
+                    translationActive = translation.active,
+                    palette = palette,
+                    actionKeyBg = actionKeyBg,
+                    accentColor = accentColor,
+                    onClick = { executeTopBarAction(topBarConfig.topRight) }
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun KeyboardPlacementMenuButton(
-    activeMode: KeyboardPlacementMode,
-    expanded: Boolean,
+private fun TopBarActionButton(
+    action: TopBarAction,
+    visible: Boolean,
+    isAnchor: Boolean,
+    activeTab: KeyboardTab,
+    placementMode: KeyboardPlacementMode,
+    quickMenuMode: KeyboardOverlayMenuMode,
+    currentLayout: JapaneseInputLayout,
+    translationModelReady: Boolean,
+    translationActive: Boolean = false,
     palette: ZeroConPalette,
-    onToggle: () -> Unit
+    actionKeyBg: Color,
+    accentColor: Color,
+    onClick: () -> Unit
 ) {
-    val activeLabel = stringResource(activeMode.label)
-    val isStandard = activeMode == KeyboardPlacementMode.STANDARD
+    if (!visible) {
+        if (isAnchor) {
+            Spacer(modifier = Modifier.size(38.dp, 30.dp))
+        }
+        return
+    }
+    val shape = RoundedCornerShape(8.dp)
+    val isActive = when (action) {
+        TopBarAction.CLIPBOARD -> activeTab == KeyboardTab.CLIPBOARD
+        TopBarAction.EMOJI -> activeTab == KeyboardTab.EMOJI
+        TopBarAction.SYMBOLS -> activeTab == KeyboardTab.SYMBOLS
+        TopBarAction.MENU -> quickMenuMode == KeyboardOverlayMenuMode.QUICK_MENU ||
+            placementMode != KeyboardPlacementMode.STANDARD
+        TopBarAction.PLACEMENT -> quickMenuMode == KeyboardOverlayMenuMode.PLACEMENT_ONLY ||
+            placementMode != KeyboardPlacementMode.STANDARD
+        TopBarAction.TRANSLATE -> translationActive
+        else -> false
+    }
+    val bgColor = when {
+        isActive -> palette.primaryAccent.copy(alpha = 0.18f)
+        !isAnchor && (action == TopBarAction.SELECT_ALL || action == TopBarAction.COPY ||
+            action == TopBarAction.PASTE || action == TopBarAction.RECONVERT ||
+            action == TopBarAction.SWITCH_LAYOUT) -> actionKeyBg.copy(alpha = 0.50f)
+        else -> Color.Transparent
+    }
+    val iconTint = when {
+        isActive -> palette.primaryAccent
+        action == TopBarAction.TRANSLATE -> if (translationModelReady) accentColor else palette.textMuted
+        else -> palette.textSecondary
+    }
+    val sizeModifier = if (isAnchor) {
+        Modifier.size(38.dp, 30.dp)
+    } else if (action == TopBarAction.SELECT_ALL || action == TopBarAction.COPY ||
+        action == TopBarAction.PASTE || action == TopBarAction.RECONVERT ||
+        action == TopBarAction.SWITCH_LAYOUT
+    ) {
+        Modifier.height(28.dp).padding(horizontal = 0.dp)
+    } else {
+        Modifier.size(36.dp, 28.dp)
+    }
+
     Box(
-        modifier = Modifier
-            .size(36.dp, 28.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (expanded || !isStandard) palette.primaryAccent.copy(alpha = 0.18f) else Color.Transparent)
-            .semantics { stateDescription = activeLabel }
+        modifier = sizeModifier
+            .clip(shape)
+            .background(bgColor)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = action.label
+            }
             .pointerDownHaptic()
-            .clickable(role = Role.Button) { onToggle() },
+            .clickable(onClick = onClick)
+            .then(
+                if (!isAnchor && (action == TopBarAction.SELECT_ALL || action == TopBarAction.COPY ||
+                        action == TopBarAction.PASTE || action == TopBarAction.RECONVERT ||
+                        action == TopBarAction.SWITCH_LAYOUT)
+                ) {
+                    Modifier.padding(horizontal = 8.dp)
+                } else {
+                    Modifier
+                }
+            ),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            painter = activeMode.iconPainter(),
-            contentDescription = stringResource(R.string.keyboard_placement_menu),
-            tint = if (isStandard) palette.textSecondary else palette.primaryAccent,
-            modifier = Modifier.size(19.dp)
-        )
+        when (action) {
+            TopBarAction.CLIPBOARD -> Icon(
+                painter = painterResource(R.drawable.ic_clipboard),
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(19.dp)
+            )
+            TopBarAction.EMOJI -> Icon(
+                imageVector = Icons.Default.Mood,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(19.dp)
+            )
+            TopBarAction.SYMBOLS -> Text(
+                text = "!?#",
+                color = iconTint,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+            )
+            TopBarAction.MENU -> Icon(
+                imageVector = Icons.Default.Menu,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(19.dp)
+            )
+            TopBarAction.SETTINGS -> Icon(
+                imageVector = Icons.Default.Settings,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(18.dp)
+            )
+            TopBarAction.SWITCH_LAYOUT -> {
+                if (isAnchor) {
+                    Icon(
+                        imageVector = Icons.Default.Sync,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Sync,
+                            contentDescription = null,
+                            tint = palette.primaryAccentSoft,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = if (currentLayout == JapaneseInputLayout.FLICK_12KEY) "QWERTY" else "12キー",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+            TopBarAction.PLACEMENT -> Icon(
+                painter = placementMode.iconPainter(),
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(19.dp)
+            )
+            TopBarAction.SELECT_ALL -> {
+                if (isAnchor) {
+                    Icon(
+                        imageVector = Icons.Default.SelectAll,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(19.dp)
+                    )
+                } else {
+                    Text(
+                        text = "全選択",
+                        color = palette.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            TopBarAction.COPY -> {
+                if (isAnchor) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Text(
+                        text = "コピー",
+                        color = palette.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            TopBarAction.PASTE -> {
+                if (isAnchor) {
+                    Icon(
+                        imageVector = Icons.Default.ContentPaste,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Text(
+                        text = "貼付",
+                        color = palette.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            TopBarAction.TRANSLATE -> Icon(
+                imageVector = Icons.Default.Translate,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(19.dp)
+            )
+            TopBarAction.RECONVERT -> {
+                if (isAnchor) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Text(
+                        text = "再変換",
+                        color = palette.primaryAccentSoft,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            TopBarAction.NONE -> Unit
+        }
     }
 }
 
-// Drawn inline inside the IME view hierarchy instead of a Popup/DropdownMenu so it
-// never requires an activity window token and cannot trigger WindowManager.BadTokenException.
+@OptIn(ExperimentalAnimationApi::class)
 @Composable
 private fun BoxScope.KeyboardPlacementMenuOverlay(
+    visible: Boolean,
+    topOffset: Dp,
     activeMode: KeyboardPlacementMode,
     canSplit: Boolean,
     palette: ZeroConPalette,
+    showFullMenu: Boolean = true,
+    currentLayout: JapaneseInputLayout = JapaneseInputLayout.FLICK_12KEY,
+    privateMode: Boolean = false,
+    onToggleLayout: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onSelect: (KeyboardPlacementMode) -> Unit,
     onDismiss: () -> Unit
 ) {
     val returnToStandard = stringResource(R.string.keyboard_placement_return_to_standard)
-    Box(
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(70, easing = FastOutSlowInEasing)),
+        exit = fadeOut(tween(55, easing = FastOutSlowInEasing)),
         modifier = Modifier
             .matchParentSize()
             .zIndex(98f)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
-            )
     ) {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = palette.surface,
-            shadowElevation = 8.dp,
-            border = BorderStroke(1.dp, palette.borderSubtle),
+        Box(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = KeyboardBarHeight * 2 + 2.dp, end = 8.dp)
-                .widthIn(min = 216.dp, max = 276.dp)
+                .fillMaxSize()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = {}
+                    onClick = onDismiss
                 )
         ) {
-            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                for (mode in listOf(KeyboardPlacementMode.FLOATING, KeyboardPlacementMode.ONE_HANDED, KeyboardPlacementMode.SPLIT)) {
-                    val selected = mode == activeMode
-                    val enabled = mode != KeyboardPlacementMode.SPLIT || canSplit
-                    val textColor = if (enabled) palette.textPrimary else palette.textMuted
-                    val iconTint = when {
-                        !enabled -> palette.textMuted
-                        selected -> palette.primaryAccent
-                        else -> palette.textSecondary
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics {
-                                this.selected = selected
-                                if (selected) onClick(label = returnToStandard, action = null)
-                            }
-                            .clickable(enabled = enabled, role = Role.Button) {
-                                onSelect(mode.toggle(activeMode))
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            painter = mode.iconPainter(),
-                            contentDescription = null,
-                            tint = iconTint,
-                            modifier = Modifier.size(22.dp)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = palette.surface,
+                shadowElevation = 8.dp,
+                border = BorderStroke(1.dp, palette.borderSubtle),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = topOffset, end = 8.dp, bottom = 6.dp)
+                    .widthIn(min = 216.dp, max = 272.dp)
+                    .animateEnterExit(
+                        enter = scaleIn(
+                            animationSpec = tween(85, easing = FastOutSlowInEasing),
+                            initialScale = 0.92f,
+                            transformOrigin = TransformOrigin(0.95f, 0f)
+                        ),
+                        exit = scaleOut(
+                            animationSpec = tween(60, easing = FastOutSlowInEasing),
+                            targetScale = 0.94f,
+                            transformOrigin = TransformOrigin(0.95f, 0f)
                         )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(mode.label),
-                                color = textColor,
-                                fontSize = 14.sp,
-                                maxLines = 1
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 3.dp)
+                ) {
+                    if (showFullMenu) {
+                        val nextLayoutLabel = if (currentLayout == JapaneseInputLayout.FLICK_12KEY) "QWERTY に切替" else "12キー に切替"
+                        val currentLayoutLabel = if (currentLayout == JapaneseInputLayout.FLICK_12KEY) "現在: 12キー" else "現在: QWERTY"
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pointerDownHaptic()
+                                .clickable(role = Role.Button, onClick = onToggleLayout)
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Sync,
+                                contentDescription = null,
+                                tint = palette.primaryAccentSoft,
+                                modifier = Modifier.size(19.dp)
                             )
-                            if (!enabled) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = stringResource(R.string.keyboard_placement_split_requirement),
+                                    text = nextLayoutLabel,
+                                    color = palette.textPrimary,
+                                    fontSize = 13.5.sp,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = currentLayoutLabel,
                                     color = palette.textMuted,
-                                    fontSize = 11.sp
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1
                                 )
                             }
                         }
-                        if (selected) {
-                            Spacer(modifier = Modifier.width(8.dp))
+                        HorizontalDivider(color = palette.borderSubtle.copy(alpha = 0.6f))
+                    }
+                    for (mode in listOf(KeyboardPlacementMode.FLOATING, KeyboardPlacementMode.ONE_HANDED, KeyboardPlacementMode.SPLIT)) {
+                        val selected = mode == activeMode
+                        val enabled = mode != KeyboardPlacementMode.SPLIT || canSplit
+                        val textColor = if (enabled) palette.textPrimary else palette.textMuted
+                        val iconTint = when {
+                            !enabled -> palette.textMuted
+                            selected -> palette.primaryAccent
+                            else -> palette.textSecondary
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics {
+                                    this.selected = selected
+                                    if (selected) onClick(label = returnToStandard, action = null)
+                                }
+                                .clickable(enabled = enabled, role = Role.Button) {
+                                    onSelect(mode.toggle(activeMode))
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                painter = mode.iconPainter(),
+                                contentDescription = null,
+                                tint = iconTint,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(mode.label),
+                                    color = textColor,
+                                    fontSize = 13.5.sp,
+                                    maxLines = 1
+                                )
+                                if (!enabled) {
+                                    Text(
+                                        text = stringResource(R.string.keyboard_placement_split_requirement),
+                                        color = palette.textMuted,
+                                        fontSize = 10.5.sp
+                                    )
+                                }
+                            }
+                            if (selected) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = returnToStandard,
+                                    color = palette.primaryAccent,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    if (showFullMenu) {
+                        HorizontalDivider(color = palette.borderSubtle.copy(alpha = 0.6f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pointerDownHaptic()
+                                .clickable(role = Role.Button, onClick = onOpenSettings)
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = null,
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = returnToStandard,
-                                color = palette.primaryAccent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
+                                text = if (privateMode) {
+                                    "${stringResource(R.string.private_mode_active)} / 設定"
+                                } else {
+                                    "ZeroCon AI 設定"
+                                },
+                                color = palette.textPrimary,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -3608,20 +4511,28 @@ private fun ClipboardToolbarActions(
     textColor: Color,
     actionKeyBg: Color,
     onBackToQwerty: () -> Unit,
-    onClearAll: () -> Unit
+    onClearAll: () -> Unit,
+    backOnRight: Boolean = false
 ) {
     val buttonShape = RoundedCornerShape(8.dp)
     val buttonBg = actionKeyBg.copy(alpha = 0.72f)
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    val backButton: @Composable () -> Unit = {
+        PanelHeaderActionButton(
+            actionKeyBg = actionKeyBg,
+            contentDescription = "キーボードに戻る",
+            onClick = onBackToQwerty
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = null,
+                tint = textColor,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+    val clearButton: @Composable () -> Unit = {
         Box(
             modifier = Modifier
-                .weight(1f)
                 .height(30.dp)
                 .clip(buttonShape)
                 .background(buttonBg)
@@ -3630,7 +4541,8 @@ private fun ClipboardToolbarActions(
                     this.contentDescription = "クリップボードの履歴をすべて削除"
                 }
                 .pointerDownHaptic()
-                .clickable(onClick = onClearAll),
+                .clickable(onClick = onClearAll)
+                .padding(horizontal = 10.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -3643,8 +4555,21 @@ private fun ClipboardToolbarActions(
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (!backOnRight) {
+            backButton()
+        } else {
+            clearButton()
+        }
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp),
+            modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -3663,36 +4588,10 @@ private fun ClipboardToolbarActions(
                 maxLines = 1
             )
         }
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .height(30.dp)
-                .clip(buttonShape)
-                .background(buttonBg)
-                .semantics {
-                    role = Role.Button
-                    this.contentDescription = "キーボードに戻る"
-                }
-                .pointerDownHaptic()
-                .clickable(onClick = onBackToQwerty),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = null,
-                tint = textColor,
-                modifier = Modifier.size(15.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = "戻る",
-                color = textColor,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false
-            )
+        if (!backOnRight) {
+            clearButton()
+        } else {
+            backButton()
         }
     }
 }
@@ -3711,6 +4610,7 @@ fun ClipboardPanel(
     @Suppress("UNUSED_PARAMETER") retentionHours: Int = 1,
     @Suppress("UNUSED_PARAMETER") onRetentionChange: (Int) -> Unit = {},
     onBackToQwerty: () -> Unit,
+    backOnRight: Boolean = false,
     palette: ZeroConPalette = LocalZeroConPalette.current
 ) {
     Column(modifier = Modifier.fillMaxSize().padding(top = 4.dp, bottom = 4.dp, start = 3.dp, end = 3.dp)) {
@@ -3719,7 +4619,8 @@ fun ClipboardPanel(
                 textColor = textColor,
                 actionKeyBg = actionKeyBg,
                 onBackToQwerty = onBackToQwerty,
-                onClearAll = onClearAll
+                onClearAll = onClearAll,
+                backOnRight = backOnRight
             )
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -3923,7 +4824,8 @@ fun EmojiPanel(
     onCursorRight: () -> Unit = {},
     onOpenSymbols: (() -> Unit)? = null,
     mode: KeyboardMode = KeyboardMode.JAPANESE,
-    onModeFlick: ((FlickDirection) -> Unit)? = null
+    onModeFlick: ((FlickDirection) -> Unit)? = null,
+    backOnLeft: Boolean = false
 ) {
     // "recent" is a synthetic first tab, matching Gboard's most-used row.
     val tabs = remember(categories, recent) {
@@ -3962,6 +4864,20 @@ fun EmojiPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (backOnLeft) {
+                PanelHeaderActionButton(
+                    actionKeyBg = actionKeyBg,
+                    contentDescription = "キーボードに戻る",
+                    onClick = onBackToQwerty
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = null,
+                        tint = textColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -4020,17 +4936,19 @@ fun EmojiPanel(
                     )
                 }
             }
-            PanelHeaderActionButton(
-                actionKeyBg = actionKeyBg,
-                contentDescription = "キーボードに戻る",
-                onClick = onBackToQwerty
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = null,
-                    tint = textColor,
-                    modifier = Modifier.size(18.dp)
-                )
+            if (!backOnLeft) {
+                PanelHeaderActionButton(
+                    actionKeyBg = actionKeyBg,
+                    contentDescription = "キーボードに戻る",
+                    onClick = onBackToQwerty
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = null,
+                        tint = textColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
 
@@ -4318,7 +5236,8 @@ fun SymbolsPanel(
     onCursorRight: () -> Unit,
     mode: KeyboardMode = KeyboardMode.JAPANESE,
     onModeFlick: ((FlickDirection) -> Unit)? = null,
-    onOpenEmoji: (() -> Unit)? = null
+    onOpenEmoji: (() -> Unit)? = null,
+    backOnLeft: Boolean = false
 ) {
     val allCategories = remember(recent) {
         if (recent.isNotEmpty()) {
@@ -4346,6 +5265,20 @@ fun SymbolsPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (backOnLeft) {
+                PanelHeaderActionButton(
+                    actionKeyBg = actionKeyBg,
+                    contentDescription = "キーボードに戻る",
+                    onClick = onBackToQwerty
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = null,
+                        tint = textColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -4381,17 +5314,19 @@ fun SymbolsPanel(
                     )
                 }
             }
-            PanelHeaderActionButton(
-                actionKeyBg = actionKeyBg,
-                contentDescription = "キーボードに戻る",
-                onClick = onBackToQwerty
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = null,
-                    tint = textColor,
-                    modifier = Modifier.size(18.dp)
-                )
+            if (!backOnLeft) {
+                PanelHeaderActionButton(
+                    actionKeyBg = actionKeyBg,
+                    contentDescription = "キーボードに戻る",
+                    onClick = onBackToQwerty
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = null,
+                        tint = textColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
 
