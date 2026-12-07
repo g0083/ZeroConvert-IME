@@ -897,7 +897,7 @@ func converterModelURL() -> URL {
 }
 
 #if os(Windows)
-internal let expectedWindowsCpuTuningVersion = 2
+internal let expectedWindowsCpuTuningVersion = 5
 nonisolated(unsafe) internal private(set) var lastAppliedWindowsCpuRuntimeTuning: RuntimeTuningProbeConfig?
 
 func resolvedWindowsCpuRuntimeTuning(

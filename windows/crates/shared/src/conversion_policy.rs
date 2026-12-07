@@ -460,7 +460,8 @@ pub fn find_auto_commit_live_conversion_snapshot_with_policy(
             let commit_hiragana = snap.hiragana_len;
             let remaining_hiragana = total_hiragana.saturating_sub(commit_hiragana);
             let last_char = snap.preview.chars().last();
-            let is_sentence_end_punct = last_char.is_some_and(is_japanese_sentence_end_punctuation_char);
+            let is_sentence_end_punct =
+                last_char.is_some_and(is_japanese_sentence_end_punctuation_char);
             let is_comma_punct = last_char.is_some_and(is_japanese_comma_punctuation_char);
             let is_single_kana_after_kanji =
                 is_single_hiragana_after_kanji_or_katakana(&snap.preview);

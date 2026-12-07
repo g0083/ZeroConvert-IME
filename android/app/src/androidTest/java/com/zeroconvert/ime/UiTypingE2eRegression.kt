@@ -215,6 +215,7 @@ internal class UiTypingE2eRegression(
         val defaultDelayMs = arguments?.getString("keyDelayMs")?.toLongOrNull()?.coerceAtLeast(0L) ?: 20L
         val speedProfile = arguments?.getString("speedProfile")?.takeIf { it.isNotBlank() } ?: "human"
         val seed = arguments?.getString("seed")?.toLongOrNull() ?: 20261206L
+        val disableLearning = arguments?.getString("disableLearning") == "true"
         val profilesToRun = if (speedProfile == "all") {
             listOf("burst", "human", "mid_flight_cancel")
         } else {
@@ -245,6 +246,9 @@ internal class UiTypingE2eRegression(
         val layoutKey = ZeroConvertInputMethodService.KEY_JAPANESE_LAYOUT
         val hadLayout = prefs.contains(layoutKey)
         val savedLayout = prefs.getString(layoutKey, JapaneseInputLayout.FLICK_12KEY.name)
+        val hadLearningMode = prefs.contains(LearningPolicy.KEY)
+        val savedLearningMode = prefs.getString(LearningPolicy.KEY, null)
+        val savedPolicyMode = LearningPolicy.mode
 
         val field = testActivity.field
         val imm = targetContext.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
@@ -256,7 +260,15 @@ internal class UiTypingE2eRegression(
             ).use { it.readBytes() }
             SystemClock.sleep(400)
             onUi {
-                prefs.edit().putString(layoutKey, JapaneseInputLayout.QWERTY.name).apply()
+                prefs.edit().apply {
+                    putString(layoutKey, JapaneseInputLayout.QWERTY.name)
+                    if (disableLearning) {
+                        putString(LearningPolicy.KEY, LearningMode.DISABLED.storageValue)
+                    }
+                }.commit()
+                if (disableLearning) {
+                    LearningPolicy.mode = LearningMode.DISABLED
+                }
                 field.showSoftInputOnFocus = true
                 field.requestFocus()
                 imm.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT)
@@ -486,7 +498,13 @@ internal class UiTypingE2eRegression(
             onUi {
                 prefs.edit().apply {
                     if (hadLayout) putString(layoutKey, savedLayout) else remove(layoutKey)
-                }.apply()
+                    if (disableLearning) {
+                        if (hadLearningMode) putString(LearningPolicy.KEY, savedLearningMode) else remove(LearningPolicy.KEY)
+                    }
+                }.commit()
+                if (disableLearning) {
+                    LearningPolicy.mode = savedPolicyMode
+                }
                 field.setText("")
                 imm.restartInput(field)
             }
@@ -497,6 +515,7 @@ internal class UiTypingE2eRegression(
             .put("speed_profile", speedProfile)
             .put("seed", seed)
             .put("repeat", repeatCount)
+            .put("disable_learning", disableLearning)
             .put("total_cases", resultArray.length())
             .put("failures", failures)
             .put("results", resultArray)

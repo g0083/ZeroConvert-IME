@@ -9,6 +9,7 @@ param(
     [int]$Repeat = 1,
     [switch]$SkipBuild,
     [switch]$SkipVerifySharedEngine,
+    [switch]$DisableLearning,
     [string]$OutPath = ""
 )
 
@@ -70,6 +71,9 @@ $instArgs = @(
 if (-not [string]::IsNullOrWhiteSpace($CaseFilter)) {
     $instArgs += @("-e", "caseFilter", $CaseFilter)
 }
+if ($DisableLearning) {
+    $instArgs += @("-e", "disableLearning", "true")
+}
 $instArgs += "com.zeroconvert.ime.test/com.zeroconvert.ime.PortInstrumentationRunner"
 
 $outputLines = & adb @adbArgs @instArgs
@@ -94,6 +98,7 @@ $payload = [pscustomobject]@{
     speed_profile = $SpeedProfile
     seed = $Seed
     case_filter = $CaseFilter
+    disable_learning = [bool]$DisableLearning
     instrumentation_exit = $instExit
     crash_detected = $hasCrash
     output = ($outputLines -join "`n")

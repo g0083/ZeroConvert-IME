@@ -6,6 +6,7 @@ param(
     [string]$SpeedProfile = "human",
     [int]$Seed = 20261206,
     [int]$Repeat = 1,
+    [switch]$DisableLearning,
     [string]$OutPath = ""
 )
 
@@ -214,6 +215,32 @@ function Next-KeyDelayMs([string]$profileName, [int]$baseDelayMs, [int]$charInde
     }
 }
 
+$settingsPath = Join-Path $env:APPDATA "Azookey\settings.json"
+$settingsBackupBytes = $null
+$settingsExisted = Test-Path $settingsPath
+$learningOverridden = $false
+if ($DisableLearning) {
+    if ($settingsExisted) {
+        $settingsBackupBytes = [System.IO.File]::ReadAllBytes($settingsPath)
+        $settingsObj = [System.Text.Encoding]::UTF8.GetString($settingsBackupBytes) | ConvertFrom-Json
+    } else {
+        $settingsObj = [pscustomobject]@{}
+        $settingsDir = Split-Path -Parent $settingsPath
+        if ($settingsDir) { New-Item -ItemType Directory -Force -Path $settingsDir | Out-Null }
+    }
+    if (-not $settingsObj.PSObject.Properties["learning"] -or $null -eq $settingsObj.learning) {
+        $settingsObj | Add-Member -NotePropertyName "learning" -NotePropertyValue ([pscustomobject]@{ mode = "disabled" }) -Force
+    } else {
+        $settingsObj.learning | Add-Member -NotePropertyName "mode" -NotePropertyValue "disabled" -Force
+    }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($settingsPath, ($settingsObj | ConvertTo-Json -Depth 12), $utf8NoBom)
+    $learningOverridden = $true
+    Get-Process azookey-server -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
+    Write-Output "DisableLearning enabled: temporarily set learning.mode=disabled and restarted azookey-server"
+}
+
 $serverBefore = Get-Process azookey-server -ErrorAction SilentlyContinue | Select-Object -First 1
 $serverPidBefore = if ($serverBefore) { $serverBefore.Id } else { 0 }
 
@@ -265,10 +292,14 @@ try {
     Start-Sleep -Milliseconds 350
     [E2eWinImeKeys]::Key(0x0D, 18, 80, $false)
     $null = Wait-StableText $hwnd 1200
+    if ($serverPidBefore -eq 0) {
+        $serverAfterWarmup = Get-Process azookey-server -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($serverAfterWarmup) { $serverPidBefore = $serverAfterWarmup.Id }
+    }
 
     $profilesToRun = Get-ProfilesToRun $SpeedProfile
     $rng = New-Object System.Random($Seed)
-    Write-Output ("Running Windows E2E UI typing: profiles=({0}) seed={1} cases={2} repeat={3}" -f ($profilesToRun -join ","), $Seed, $cases.Count, $Repeat)
+    Write-Output ("Running Windows E2E UI typing: profiles=({0}) seed={1} cases={2} repeat={3} disable_learning={4}" -f ($profilesToRun -join ","), $Seed, $cases.Count, $Repeat, [bool]$DisableLearning)
 
     for ($round = 1; $round -le $Repeat; $round++) {
         foreach ($activeProfile in $profilesToRun) {
@@ -379,6 +410,19 @@ try {
 } finally {
     try { Clear-Notepad $hwnd } catch {}
     $note | Stop-Process -Force -ErrorAction SilentlyContinue
+    if ($learningOverridden) {
+        try {
+            if ($settingsExisted -and $null -ne $settingsBackupBytes) {
+                [System.IO.File]::WriteAllBytes($settingsPath, $settingsBackupBytes)
+            } elseif (-not $settingsExisted -and (Test-Path $settingsPath)) {
+                Remove-Item -Force $settingsPath -ErrorAction SilentlyContinue
+            }
+            Get-Process azookey-server -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Write-Output "Restored original settings.json and stopped temporary azookey-server"
+        } catch {
+            Write-Warning "Failed to restore settings.json: $_"
+        }
+    }
 }
 
 $dir = Split-Path -Parent $OutPath
@@ -390,6 +434,7 @@ $payload = [pscustomobject]@{
     speed_profile = $SpeedProfile
     seed = $Seed
     repeat = $Repeat
+    disable_learning = [bool]$DisableLearning
     total_cases = $results.Count
     failures = $failures
     results = $results

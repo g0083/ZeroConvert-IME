@@ -47,6 +47,8 @@ int benchmark_worker() {
   std::string path;
   BenchmarkModel model;
   const int layers = env_int_clamped("AZOOKEY_KEYBOARD_PRIOR_GPU_LAYERS", 0, 0, 99);
+  model.decode_threads = env_int_clamped("AZOOKEY_KEYBOARD_PRIOR_THREADS", model.decode_threads, 1, 32);
+  model.batch_threads = env_int_clamped("AZOOKEY_KEYBOARD_PRIOR_THREADS_BATCH", model.batch_threads, 1, 64);
   if (!std::getline(std::cin, path) || !model.load(path.c_str(), layers) || !model.warm_up())
     return 3;
   std::cout << "ready" << std::endl;

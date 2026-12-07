@@ -317,7 +317,9 @@ pub fn start_with_cpu_tuning(
     benchmark::reset_session();
     let cpu_threads = match cpu_tuning_config {
         Some((config, backend, model_id))
-            if backend == "cpu" && layers == 0 && scope == ConversionScope::Typo =>
+            if backend == "cpu"
+                && layers == 0
+                && matches!(scope, ConversionScope::Typo | ConversionScope::Model) =>
         {
             let topology = shared::cpu_tuning::detect_topology();
             config
@@ -326,10 +328,22 @@ pub fn start_with_cpu_tuning(
                 .as_ref()
                 .filter(|tuned| tuned.is_valid_for(model_id, &topology.signature()))
                 .map(|tuned| {
-                    (
-                        tuned.decode_threads,
-                        tuned.batch_threads.unwrap_or(tuned.decode_threads),
-                    )
+                    if scope == ConversionScope::Typo {
+                        let (fallback_td, fallback_tb) = shared::cpu_tuning::derive_typo_threads(
+                            &topology,
+                            tuned.decode_threads,
+                            tuned.batch_threads,
+                        );
+                        (
+                            tuned.typo_decode_threads.unwrap_or(fallback_td),
+                            tuned.typo_batch_threads.unwrap_or(fallback_tb),
+                        )
+                    } else {
+                        (
+                            tuned.decode_threads,
+                            tuned.batch_threads.unwrap_or(tuned.decode_threads),
+                        )
+                    }
                 })
         }
         _ => None,

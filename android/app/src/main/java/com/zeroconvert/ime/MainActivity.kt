@@ -2059,7 +2059,11 @@ fun MainScreen(
                 )
                 Text("かな漢字変換の計測範囲", color = palette.textPrimary, fontSize = 13.sp)
                 Column(Modifier.selectableGroup()) {
-                    listOf(ConversionBenchmarkScope.MODEL, ConversionBenchmarkScope.CANDIDATES).forEach { scope ->
+                    listOf(
+                        ConversionBenchmarkScope.MODEL,
+                        ConversionBenchmarkScope.CANDIDATES,
+                        ConversionBenchmarkScope.QUICK,
+                    ).forEach { scope ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth().selectable(
@@ -2080,8 +2084,12 @@ fun MainScreen(
                     }
                 }
                 Text(
-                    if (conversionBenchmarkScope == ConversionBenchmarkScope.MODEL) "読みからモデルで直接生成"
-                    else "標準辞書の N-best 追加と候補の順位付けを含む",
+                    when (conversionBenchmarkScope) {
+                        ConversionBenchmarkScope.MODEL -> "読みからモデルで直接生成"
+                        ConversionBenchmarkScope.CANDIDATES -> "標準辞書の N-best 追加と候補の順位付けを含む"
+                        ConversionBenchmarkScope.QUICK -> "共通候補生成を各問3回測定し、中央値の回の結果を表示（84問）"
+                        ConversionBenchmarkScope.TYPO -> "タイポ補正と候補生成"
+                    },
                     color = palette.textSecondary, fontSize = 12.sp,
                 )
                 SettingsPrimaryButton(
@@ -2221,6 +2229,15 @@ fun MainScreen(
                                 fontSize = 12.sp
                             )
                         }
+                    }
+                    if (progress.isFinished && progress.p95Ms > 0.0) {
+                        Text(
+                            text = "p50: ${String.format("%.1f", progress.p50Ms)} ms / " +
+                                "p95: ${String.format("%.1f", progress.p95Ms)} ms / " +
+                                "p99: ${String.format("%.1f", progress.p99Ms)} ms",
+                            color = palette.textSecondary,
+                            fontSize = 12.sp
+                        )
                     }
                     if (progress.wallTimeMs > 0.0) {
                         Text(
