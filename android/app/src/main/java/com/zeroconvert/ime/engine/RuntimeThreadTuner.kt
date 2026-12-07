@@ -6,19 +6,61 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
-import kotlin.math.abs
 
 internal data class CpuTopology(
     val logicalCores: Int,
-    val clusterSizesDescendingFreq: List<Int>,
+    val physicalCores: Int,
+    val performancePhysicalCores: Int,
+    val efficiencyClasses: List<Pair<Int, Int>>,
     val clusterMaxFreqKHz: List<Int>,
     val source: String,
+    val signature: String,
 ) {
-    val topPerformanceCores: Int
-        get() = clusterSizesDescendingFreq.firstOrNull() ?: logicalCores
+    fun toJson(): JSONObject = JSONObject()
+        .put("logicalCores", logicalCores)
+        .put("physicalCores", physicalCores)
+        .put("performancePhysicalCores", performancePhysicalCores)
+        .put(
+            "efficiencyClasses",
+            JSONArray().apply {
+                for ((cls, count) in efficiencyClasses) {
+                    put(JSONArray().put(cls).put(count))
+                }
+            }
+        )
+        .put("clusterMaxFreqKHz", JSONArray(clusterMaxFreqKHz))
+        .put("source", source)
 
-    val signature: String
-        get() = "$source:$logicalCores:${clusterSizesDescendingFreq.joinToString("+")}"
+    companion object {
+        fun fromJson(json: JSONObject): CpuTopology {
+            val classes = mutableListOf<Pair<Int, Int>>()
+            val arr = json.optJSONArray("efficiencyClasses")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val pair = arr.optJSONArray(i) ?: continue
+                    if (pair.length() >= 2) {
+                        classes.add(pair.getInt(0) to pair.getInt(1))
+                    }
+                }
+            }
+            val freqs = mutableListOf<Int>()
+            val freqArr = json.optJSONArray("clusterMaxFreqKHz")
+            if (freqArr != null) {
+                for (i in 0 until freqArr.length()) {
+                    freqs.add(freqArr.getInt(i))
+                }
+            }
+            return CpuTopology(
+                logicalCores = json.optInt("logicalCores", 1).coerceAtLeast(1),
+                physicalCores = json.optInt("physicalCores", 1).coerceAtLeast(1),
+                performancePhysicalCores = json.optInt("performancePhysicalCores", 1).coerceAtLeast(1),
+                efficiencyClasses = classes,
+                clusterMaxFreqKHz = freqs,
+                source = json.optString("source", "processor_count"),
+                signature = json.optString("signature", ""),
+            )
+        }
+    }
 }
 
 internal data class TuningCandidate(
@@ -66,36 +108,50 @@ internal data class TuningDecision(
 )
 
 /**
- * Generic sysfs topology discovery, thread-count/mode probing, selection, and
- * persistent caching for Android Zenzai execution without SoC-specific rules.
+ * Android sysfs topology reader and SharedPreferences cache for Zenzai thread tuning.
+ * Candidate generation, selection, and parallel thread derivation delegate to the
+ * shared Rust `cpu_tuning` module via [WindowsEngine.assistPolicy].
  */
 internal object RuntimeThreadTuner {
     private const val TAG = "RuntimeThreadTuner"
     private const val PREFS_NAME = "runtime_tuning_prefs"
-    internal const val TUNING_SCHEMA_VERSION = 7
+    internal const val TUNING_SCHEMA_VERSION = 5
     private val probeLock = Any()
 
     fun readTopology(): CpuTopology {
         val available = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val presentRaw = runCatching { File("/sys/devices/system/cpu/present").readText() }.getOrNull()
         val coreCount = parsePresentCpuCount(presentRaw, available)
-        val freqs = (0 until coreCount).map { index ->
-            runCatching {
-                File("/sys/devices/system/cpu/cpu$index/cpufreq/cpuinfo_max_freq")
-                    .readText()
-                    .trim()
-                    .toIntOrNull()
-            }.getOrNull()
+        val freqs = JSONArray().apply {
+            for (index in 0 until coreCount) {
+                val value = runCatching {
+                    File("/sys/devices/system/cpu/cpu$index/cpufreq/cpuinfo_max_freq")
+                        .readText()
+                        .trim()
+                        .toIntOrNull()
+                }.getOrNull()
+                put(value ?: JSONObject.NULL)
+            }
         }
-        val capacities = (0 until coreCount).map { index ->
-            runCatching {
-                File("/sys/devices/system/cpu/cpu$index/cpu_capacity")
-                    .readText()
-                    .trim()
-                    .toIntOrNull()
-            }.getOrNull()
+        val capacities = JSONArray().apply {
+            for (index in 0 until coreCount) {
+                val value = runCatching {
+                    File("/sys/devices/system/cpu/cpu$index/cpu_capacity")
+                        .readText()
+                        .trim()
+                        .toIntOrNull()
+                }.getOrNull()
+                put(value ?: JSONObject.NULL)
+            }
         }
-        return parseTopology(freqs, capacities, coreCount)
+        val reply = WindowsEngine.assistPolicy(
+            JSONObject()
+                .put("op", "cpuTuningParseTopology")
+                .put("perCoreMaxFreqKHz", freqs)
+                .put("perCoreCapacity", capacities)
+                .put("availableProcessors", available)
+        )
+        return CpuTopology.fromJson(reply)
     }
 
     internal fun parsePresentCpuCount(raw: String?, availableProcessors: Int): Int {
@@ -117,247 +173,166 @@ internal object RuntimeThreadTuner {
         return maxOf(total, fallback)
     }
 
-    internal fun parseTopology(
-        perCoreMaxFreqKHz: List<Int?>,
-        perCoreCapacity: List<Int?>,
-        availableProcessors: Int,
-    ): CpuTopology {
-        val freqs = perCoreMaxFreqKHz.mapNotNull { it?.takeIf { khz -> khz > 0 } }
-        if (freqs.isNotEmpty()) {
-            val clusters = groupDescendingWithinTolerance(freqs)
-            val logicalCores = maxOf(perCoreMaxFreqKHz.size, availableProcessors).coerceAtLeast(1)
-            return CpuTopology(
-                logicalCores = logicalCores,
-                clusterSizesDescendingFreq = clusters.map { it.size },
-                clusterMaxFreqKHz = clusters.map { it.first() },
-                source = "sysfs_freq",
-            )
-        }
-        val capacities = perCoreCapacity.mapNotNull { it?.takeIf { cap -> cap > 0 } }
-        if (capacities.isNotEmpty()) {
-            val clusters = groupDescendingWithinTolerance(capacities)
-            val logicalCores = maxOf(perCoreCapacity.size, availableProcessors).coerceAtLeast(1)
-            return CpuTopology(
-                logicalCores = logicalCores,
-                clusterSizesDescendingFreq = clusters.map { it.size },
-                clusterMaxFreqKHz = emptyList(),
-                source = "sysfs_capacity",
-            )
-        }
-        val cores = availableProcessors.coerceAtLeast(1)
-        return CpuTopology(
-            logicalCores = cores,
-            clusterSizesDescendingFreq = listOf(cores),
-            clusterMaxFreqKHz = emptyList(),
-            source = "processor_count",
-        )
-    }
-
-    private fun groupDescendingWithinTolerance(values: List<Int>): List<List<Int>> {
-        val sorted = values.sortedDescending()
-        val clusters = mutableListOf<MutableList<Int>>()
-        for (value in sorted) {
-            val current = clusters.lastOrNull()
-            if (current == null) {
-                clusters.add(mutableListOf(value))
-                continue
-            }
-            val rep = current.first()
-            if (abs(rep - value) <= maxOf(1, rep / 100)) {
-                current.add(value)
-            } else {
-                clusters.add(mutableListOf(value))
-            }
-        }
-        return clusters
-    }
-
-    /**
-     * Derives dynamic thread counts for the parallel typo-correction scorer
-     * (`keyboard_assist`) given device CPU topology and the conversion engine's
-     * chosen thread counts, keeping batch prefill well-fed without hardcoded caps.
-     */
     fun deriveTypoThreads(
         topology: CpuTopology,
         conversionDecodeThreads: Int,
         conversionBatchThreads: Int?,
     ): Pair<Int, Int> {
-        val cores = topology.logicalCores.coerceAtLeast(1)
-        if (cores <= 3) return 1 to 1
-        val halfCores = maxOf(2, cores / 2)
-        val convDecode = conversionDecodeThreads.coerceIn(1, cores)
-        val convBatch = (conversionBatchThreads ?: convDecode).coerceIn(convDecode, cores)
-        val typoBatch = if (cores >= 6) minOf(8, maxOf(halfCores, cores - 2)) else halfCores
-        val remaining = (cores - minOf(convDecode, convBatch)).coerceAtLeast(2)
-        val typoDecode = minOf(halfCores, remaining).coerceAtLeast(2)
-        return typoDecode to typoBatch
+        val req = JSONObject()
+            .put("op", "cpuTuningDeriveTypoThreads")
+            .put("topology", topology.toJson())
+            .put("conversionDecodeThreads", conversionDecodeThreads)
+        conversionBatchThreads?.let { req.put("conversionBatchThreads", it) }
+        val reply = WindowsEngine.assistPolicy(req)
+        return reply.getInt("typoDecodeThreads") to reply.getInt("typoBatchThreads")
     }
 
-    /**
-     * Builds compact, topology-scaled `(conversion, typo)` thread pairs for
-     * Stage 2 parallel probing without any hardcoded thread cap.
-     */
     fun parallelCandidatePairs(
         topology: CpuTopology,
         bestConversionDecode: Int,
         bestConversionBatch: Int?,
         directModelFirst: Boolean,
     ): List<ParallelTuningCandidate> {
-        val cores = topology.logicalCores.coerceAtLeast(1)
-        if (cores <= 3) {
-            val (td, tb) = deriveTypoThreads(topology, bestConversionDecode, bestConversionBatch)
-            return listOf(
-                ParallelTuningCandidate(
-                    decodeThreads = bestConversionDecode.coerceIn(1, cores),
-                    batchThreads = (bestConversionBatch ?: bestConversionDecode).coerceIn(1, cores),
-                    typoDecodeThreads = td,
-                    typoBatchThreads = tb,
-                    directModelFirst = directModelFirst,
-                )
-            )
-        }
-        val halfCores = maxOf(2, cores / 2)
-        val wideTypoBatch = if (cores >= 6) minOf(8, maxOf(halfCores, cores - 2)) else halfCores
-        val convOptions = buildList {
-            add(maxOf(2, halfCores / 2))
-            if (halfCores >= 3) add(halfCores - 1)
-            add(halfCores)
-            add(bestConversionDecode)
-        }.map { it.coerceIn(1, cores) }.distinct().sorted()
-        val typoBatchOptions = listOf(halfCores, wideTypoBatch).distinct().sorted()
-        val pairs = buildList {
-            for (conv in convOptions) {
-                for (typoBatch in typoBatchOptions) {
-                    if (conv + halfCores > cores) continue
-                    // Skip narrower typoBatch when smaller conv already leaves ample cores.
-                    if (conv < halfCores - 1 && typoBatch < wideTypoBatch) continue
-                    add(
-                        ParallelTuningCandidate(
-                            decodeThreads = conv,
-                            batchThreads = conv,
-                            typoDecodeThreads = halfCores,
-                            typoBatchThreads = typoBatch,
-                            directModelFirst = directModelFirst,
-                        )
+        val req = JSONObject()
+            .put("op", "cpuTuningParallelPairs")
+            .put("topology", topology.toJson())
+            .put("bestConversionDecode", bestConversionDecode)
+            .put("directModelFirst", directModelFirst)
+        bestConversionBatch?.let { req.put("bestConversionBatch", it) }
+        val arr = WindowsEngine.assistPolicy(req).optJSONArray("pairs") ?: return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                add(
+                    ParallelTuningCandidate(
+                        decodeThreads = obj.getInt("decodeThreads"),
+                        batchThreads = obj.getInt("batchThreads"),
+                        typoDecodeThreads = obj.getInt("typoDecodeThreads"),
+                        typoBatchThreads = obj.getInt("typoBatchThreads"),
+                        directModelFirst = obj.optBoolean("directModelFirst", true),
                     )
-                }
+                )
             }
         }
-        if (pairs.isNotEmpty()) return pairs
-        val (td, tb) = deriveTypoThreads(topology, bestConversionDecode, bestConversionBatch)
-        return listOf(
-            ParallelTuningCandidate(
-                decodeThreads = bestConversionDecode.coerceIn(1, cores),
-                batchThreads = (bestConversionBatch ?: bestConversionDecode).coerceIn(1, cores),
-                typoDecodeThreads = td,
-                typoBatchThreads = tb,
-                directModelFirst = directModelFirst,
+    }
+
+    fun selectBestParallel(measurements: List<ParallelTuningMeasurement>): ParallelTuningMeasurement? {
+        if (measurements.isEmpty()) return null
+        val arr = JSONArray()
+        for (m in measurements) {
+            arr.put(
+                JSONObject()
+                    .put("decodeThreads", m.decodeThreads)
+                    .put("batchThreads", m.batchThreads)
+                    .put("typoDecodeThreads", m.typoDecodeThreads)
+                    .put("typoBatchThreads", m.typoBatchThreads)
+                    .put("directModelFirst", m.directModelFirst)
+                    .put("parallelMeanNs", m.parallelMeanNs)
+                    .put("soloMeanNs", m.soloMeanNs)
+                    .put("completedSamples", m.completedSamples)
             )
+        }
+        val reply = WindowsEngine.assistPolicy(
+            JSONObject()
+                .put("op", "cpuTuningSelectBestParallel")
+                .put("measurements", arr)
+        )
+        val obj = reply.optJSONObject("winner") ?: return null
+        return ParallelTuningMeasurement(
+            decodeThreads = obj.getInt("decodeThreads"),
+            batchThreads = obj.getInt("batchThreads"),
+            typoDecodeThreads = obj.getInt("typoDecodeThreads"),
+            typoBatchThreads = obj.getInt("typoBatchThreads"),
+            directModelFirst = obj.optBoolean("directModelFirst", true),
+            parallelMeanNs = obj.getLong("parallelMeanNs"),
+            soloMeanNs = obj.getLong("soloMeanNs"),
+            completedSamples = obj.getInt("completedSamples"),
         )
     }
 
-    /**
-     * Picks the best `(conversion, typo)` pair balancing parallel conversion+typo
-     * wall time (65%) and solo conversion latency (35%), with a 4% fewer-thread tie-breaker.
-     */
-    fun selectBestParallel(measurements: List<ParallelTuningMeasurement>): ParallelTuningMeasurement? {
-        val valid = measurements.filter { it.completedSamples > 0 && it.parallelMeanNs > 0L }
-        if (valid.isEmpty()) return null
-        fun combinedScore(m: ParallelTuningMeasurement): Long =
-            if (m.soloMeanNs > 0L) (m.parallelMeanNs * 65L + m.soloMeanNs * 35L) / 100L
-            else m.parallelMeanNs
-        val minScore = valid.minOf(::combinedScore)
-        val threshold = minScore + minScore / 25L
-        return valid
-            .filter { combinedScore(it) <= threshold }
-            .minWithOrNull(
-                compareBy<ParallelTuningMeasurement>(
-                    { it.batchThreads + it.typoBatchThreads },
-                    ::combinedScore,
-                    { it.parallelMeanNs },
-                )
-            )
-    }
-
     fun defaultFallback(topology: CpuTopology, modelSizeBytes: Long): TuningDecision {
-        val preferred = if (topology.topPerformanceCores >= 2) {
-            topology.topPerformanceCores
+        val reply = WindowsEngine.assistPolicy(
+            JSONObject()
+                .put("op", "cpuTuningDefaultFallback")
+                .put("topology", topology.toJson())
+                .put("modelSizeBytes", modelSizeBytes)
+        )
+        val batch = if (reply.has("batchThreads") && !reply.isNull("batchThreads")) {
+            reply.optInt("batchThreads", -1).takeIf { it > 0 }
         } else {
-            topology.clusterSizesDescendingFreq.take(2).sum().coerceAtLeast(topology.topPerformanceCores)
+            null
         }
-        val threads = if (topology.logicalCores <= 1) {
-            1
-        } else {
-            preferred.coerceIn(2, minOf(4, topology.logicalCores))
-        }
-        val directModelFirst = true
-        val (typoDecode, typoBatch) = deriveTypoThreads(topology, threads, threads)
+        val decode = reply.getInt("decodeThreads")
         return TuningDecision(
-            decodeThreads = threads,
-            batchThreads = threads,
-            directModelFirst = directModelFirst,
+            decodeThreads = decode,
+            batchThreads = batch,
+            directModelFirst = reply.optBoolean("directModelFirst", true),
             meanNs = 0L,
             measuredConfigs = 0,
             source = "fallback",
-            typoDecodeThreads = typoDecode,
-            typoBatchThreads = typoBatch,
+            typoDecodeThreads = reply.optInt("typoDecodeThreads", decode),
+            typoBatchThreads = reply.optInt("typoBatchThreads", batch ?: decode),
         )
     }
 
     fun candidateConfigs(topology: CpuTopology, modelSizeBytes: Long): List<TuningCandidate> {
-        val cores = topology.logicalCores.coerceAtLeast(1)
-        val maxDecode = if (cores >= 4) minOf(4, cores - 1) else cores
-        val threadCounts = (2..maxDecode)
-            .map { it.coerceIn(1, cores) }
-            .distinct()
-        // Always keep Direct Model-First enabled across all models so hybrid rerank,
-        // Viterbi under-conversion rescue, and token-margin auto-commit remain active.
-        val modes = listOf(true)
-        val parallelBudget = if (cores >= 6) cores - 1 else cores
-        val minTypoBatch = if (cores >= 6) maxOf(2, cores / 4) else 1
-        val parallelMaxBatch = minOf(12, maxOf(4, parallelBudget - minTypoBatch))
-        val includeWideBatch = cores >= 6 && parallelMaxBatch > 4
-        return buildList(threadCounts.size * 2 + if (includeWideBatch) 2 else 0) {
-            for (threads in threadCounts) {
-                for (directModelFirst in modes) {
-                    add(
-                        TuningCandidate(
-                            decodeThreads = threads,
-                            batchThreads = threads,
-                            directModelFirst = directModelFirst,
-                        )
-                    )
+        val reply = WindowsEngine.assistPolicy(
+            JSONObject()
+                .put("op", "cpuTuningCandidateConfigs")
+                .put("topology", topology.toJson())
+                .put("modelSizeBytes", modelSizeBytes)
+        )
+        val arr = reply.optJSONArray("configs") ?: return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val batch = if (obj.has("batchThreads") && !obj.isNull("batchThreads")) {
+                    obj.optInt("batchThreads", -1).takeIf { it > 0 }
+                } else {
+                    null
                 }
-            }
-            if (includeWideBatch) {
-                for (directModelFirst in modes) {
-                    add(
-                        TuningCandidate(
-                            decodeThreads = 4,
-                            batchThreads = parallelMaxBatch,
-                            directModelFirst = directModelFirst,
-                        )
+                add(
+                    TuningCandidate(
+                        decodeThreads = obj.getInt("decodeThreads"),
+                        batchThreads = batch,
+                        directModelFirst = obj.optBoolean("directModelFirst", true),
                     )
-                }
+                )
             }
         }
     }
 
     fun selectBest(measurements: List<TuningMeasurement>): TuningMeasurement? {
-        val valid = measurements.filter { it.completedSamples > 0 && it.meanNs > 0L }
-        if (valid.isEmpty()) return null
-        val minMeanNs = valid.minOf { it.meanNs }
-        val thresholdNs = minMeanNs + minMeanNs / 20L
-        return valid
-            .filter { it.meanNs <= thresholdNs }
-            .minWithOrNull(
-                compareBy<TuningMeasurement>(
-                    { it.decodeThreads },
-                    { it.batchThreads ?: Int.MAX_VALUE },
-                    { it.meanNs },
-                    { if (it.directModelFirst) 0 else 1 },
-                )
+        if (measurements.isEmpty()) return null
+        val arr = JSONArray()
+        for (m in measurements) {
+            arr.put(
+                JSONObject()
+                    .put("decodeThreads", m.decodeThreads)
+                    .apply { m.batchThreads?.let { put("batchThreads", it) } }
+                    .put("directModelFirst", m.directModelFirst)
+                    .put("meanNs", m.meanNs)
+                    .put("completedSamples", m.completedSamples)
             )
+        }
+        val reply = WindowsEngine.assistPolicy(
+            JSONObject()
+                .put("op", "cpuTuningSelectBest")
+                .put("measurements", arr)
+        )
+        val obj = reply.optJSONObject("winner") ?: return null
+        val batch = if (obj.has("batchThreads") && !obj.isNull("batchThreads")) {
+            obj.optInt("batchThreads", -1).takeIf { it > 0 }
+        } else {
+            null
+        }
+        return TuningMeasurement(
+            decodeThreads = obj.getInt("decodeThreads"),
+            batchThreads = batch,
+            directModelFirst = obj.optBoolean("directModelFirst", true),
+            meanNs = obj.getLong("meanNs"),
+            completedSamples = obj.getInt("completedSamples"),
+        )
     }
 
     fun configsToJsonArray(configs: List<TuningCandidate>): JSONArray {
@@ -463,9 +438,13 @@ internal object RuntimeThreadTuner {
         } else {
             null
         }
-        val (fallbackTypoDecode, fallbackTypoBatch) = deriveTypoThreads(topology, decodeThreads, batchThreads)
-        val typoDecodeThreads = json.optInt("typoDecodeThreads", -1).takeIf { it > 0 } ?: fallbackTypoDecode
-        val typoBatchThreads = json.optInt("typoBatchThreads", -1).takeIf { it > 0 } ?: fallbackTypoBatch
+        val storedTypoDecode = json.optInt("typoDecodeThreads", -1).takeIf { it > 0 }
+        val storedTypoBatch = json.optInt("typoBatchThreads", -1).takeIf { it > 0 }
+        val (typoDecodeThreads, typoBatchThreads) = if (storedTypoDecode != null && storedTypoBatch != null) {
+            storedTypoDecode to storedTypoBatch
+        } else {
+            deriveTypoThreads(topology, decodeThreads, batchThreads)
+        }
         return TuningDecision(
             decodeThreads = decodeThreads,
             batchThreads = batchThreads,
@@ -532,7 +511,7 @@ internal object RuntimeThreadTuner {
     fun resolveOrProbeForBenchmark(
         context: Context,
         model: File,
-        runProbe: (String) -> String,
+        runProbe: ((String) -> String)? = null,
     ): TuningDecision = synchronized(probeLock) {
         val topology = readTopology()
         val revision = engineRevision(context)
@@ -540,10 +519,14 @@ internal object RuntimeThreadTuner {
             Log.i(
                 TAG,
                 "Benchmark cached tuning for ${model.name}: decode=${cached.decodeThreads} " +
-                    "batch=${cached.batchThreads} directModelFirst=${cached.directModelFirst} " +
+                    "batch=${cached.batchThreads} typoDecode=${cached.typoDecodeThreads} " +
+                    "typoBatch=${cached.typoBatchThreads} directModelFirst=${cached.directModelFirst} " +
                     "topology=${topology.signature}"
             )
             return cached
+        }
+        if (runProbe == null) {
+            return defaultFallback(topology, model.length())
         }
         val candidates = candidateConfigs(topology, model.length())
         val raw = runProbe(configsToJsonArray(candidates).toString())

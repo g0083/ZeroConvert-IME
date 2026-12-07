@@ -268,6 +268,264 @@ pub fn latency_percentiles(latencies_ms: &[f64]) -> (f64, f64, f64) {
     (at(50.0), at(95.0), at(99.0))
 }
 
+
+pub const QUICK_CASE_GROUP_SIZE: usize = 10;
+pub const QUICK_WARMUP_INTERVAL: usize = 10;
+pub const QUICK_MEASUREMENT_PASSES: usize = 3;
+
+/// 全問リストからクイック検証用のウォームアップ・計測対象インデックス（0-based）を抽出する。
+/// 10問チャンクごとに抽出位置をずらし、全サブセットから均等に1割を抽出する。
+pub fn quick_workload_indices(total_cases: usize) -> Result<(Vec<usize>, Vec<usize>), String> {
+    if total_cases == 0 {
+        return Err("計測用の問題が見つかりません。".into());
+    }
+    let mut warmup = Vec::new();
+    let mut measured = Vec::new();
+    let mut chunk_start = 0usize;
+    let mut index = 0usize;
+    while chunk_start < total_cases {
+        let group_len = (total_cases - chunk_start).min(QUICK_CASE_GROUP_SIZE);
+        let offset = index % group_len;
+        measured.push(chunk_start + offset);
+        if index % QUICK_WARMUP_INTERVAL == 0 && group_len > 1 {
+            warmup.push(chunk_start + (offset + 1) % group_len);
+        }
+        chunk_start += group_len;
+        index += 1;
+    }
+    if measured.is_empty() {
+        return Err("計測用の問題が見つかりません。".into());
+    }
+    Ok((warmup, measured))
+}
+
+pub fn select_quick_workload_values(cases: &[Value]) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let (warmup_idx, measured_idx) = quick_workload_indices(cases.len())?;
+    let warmup = warmup_idx.into_iter().map(|i| cases[i].clone()).collect();
+    let measured = measured_idx.into_iter().map(|i| cases[i].clone()).collect();
+    Ok((warmup, measured))
+}
+
+/// 同一問題に対する複数回測定結果から、`latency_ms` 中央値の実行結果を返す。
+pub fn median_pass_value(mut runs: Vec<Value>) -> Result<Value, String> {
+    if runs.is_empty() {
+        return Err("問題ごとの測定結果が不足しています。".into());
+    }
+    runs.sort_by(|a, b| {
+        let la = a["latency_ms"].as_f64().unwrap_or(f64::INFINITY);
+        let lb = b["latency_ms"].as_f64().unwrap_or(f64::INFINITY);
+        la.total_cmp(&lb)
+    });
+    let mid = runs.len() / 2;
+    Ok(runs.swap_remove(mid))
+}
+
+/// `[pass_0_rows, pass_1_rows, ...]` から各問題の中央値行リストを構築する。
+pub fn select_median_passes(passes: &[Vec<Value>]) -> Result<Vec<Value>, String> {
+    let Some(first) = passes.first() else {
+        return Err("問題ごとの測定結果が不足しています。".into());
+    };
+    let count = first.len();
+    if count == 0 || passes.iter().any(|p| p.len() != count) {
+        return Err("問題ごとの測定結果が不足しています。".into());
+    }
+    let mut out = Vec::with_capacity(count);
+    for idx in 0..count {
+        let runs = passes.iter().map(|p| p[idx].clone()).collect();
+        out.push(median_pass_value(runs)?);
+    }
+    Ok(out)
+}
+
+/// 全プラットフォーム共通のベンチマーク集計サマリーを算出する。
+pub fn summarize_results(
+    kind: &str,
+    rows: &[Value],
+    items: Option<&[Value]>,
+    wall_ms: f64,
+) -> Value {
+    let total = rows.len();
+    let latencies: Vec<f64> = rows
+        .iter()
+        .filter_map(|r| r["latency_ms"].as_f64())
+        .filter(|v| v.is_finite())
+        .collect();
+    let avg_latency_ms = if latencies.is_empty() {
+        0.0
+    } else {
+        latencies.iter().sum::<f64>() / latencies.len() as f64
+    };
+    let (p50_ms, p95_ms, p99_ms) = latency_percentiles(&latencies);
+
+    let item_by_id: std::collections::HashMap<i64, &Value> = items
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|it| it["id"].as_i64().map(|id| (id, it)))
+        .collect();
+
+    match kind {
+        "conversion" => {
+            let mut correct = 0usize;
+            let mut homophone_total = 0usize;
+            let mut homophone_correct = 0usize;
+            let mut nbest_sum = 0.0f64;
+            let mut nbest_count = 0usize;
+            let mut subset_order: Vec<String> = Vec::new();
+            let mut subset_stats: std::collections::HashMap<String, (String, usize, usize)> =
+                std::collections::HashMap::new();
+
+            for row in rows {
+                let is_ok = row["is_correct"].as_bool().unwrap_or(false);
+                if is_ok {
+                    correct += 1;
+                }
+                if let Some(nb) = row["nbest_ms"].as_f64().filter(|v| v.is_finite()) {
+                    nbest_sum += nb;
+                    nbest_count += 1;
+                }
+                if let Some(id) = row["id"].as_i64() {
+                    if let Some(item) = item_by_id.get(&id) {
+                        if item["category"]
+                            .as_str()
+                            .is_some_and(|c| c.contains("同音異義語"))
+                        {
+                            homophone_total += 1;
+                            if is_ok {
+                                homophone_correct += 1;
+                            }
+                        }
+                        if let Some(sub) = item["subset"].as_str().filter(|s| !s.is_empty()) {
+                            let label = item["subset_label"].as_str().unwrap_or(sub).to_owned();
+                            if !subset_stats.contains_key(sub) {
+                                subset_order.push(sub.to_owned());
+                            }
+                            let entry = subset_stats
+                                .entry(sub.to_owned())
+                                .or_insert_with(|| (label, 0, 0));
+                            entry.1 += 1;
+                            if is_ok {
+                                entry.2 += 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let subsets: Vec<Value> = subset_order
+                .into_iter()
+                .filter_map(|id| {
+                    subset_stats.remove(&id).map(|(label, tot, ok)| {
+                        json!({
+                            "id": id,
+                            "label": label,
+                            "total": tot,
+                            "correct": ok,
+                            "accuracy": if tot > 0 { ok as f64 / tot as f64 * 100.0 } else { 0.0 },
+                        })
+                    })
+                })
+                .collect();
+
+            json!({
+                "kind": "conversion",
+                "total": total,
+                "correct": correct,
+                "accuracy": if total > 0 { correct as f64 / total as f64 * 100.0 } else { 0.0 },
+                "homophone_total": homophone_total,
+                "homophone_correct": homophone_correct,
+                "homophone_accuracy": if homophone_total > 0 { homophone_correct as f64 / homophone_total as f64 * 100.0 } else { 0.0 },
+                "avg_latency_ms": avg_latency_ms,
+                "p50_ms": p50_ms,
+                "p95_ms": p95_ms,
+                "p99_ms": p99_ms,
+                "avg_nbest_ms": if nbest_count > 0 { Some(nbest_sum / nbest_count as f64) } else { None::<f64> },
+                "wall_ms": wall_ms,
+                "subsets": subsets,
+            })
+        }
+        "typo" => {
+            let mut overall_correct = 0usize;
+            let mut typo_total = 0usize;
+            let mut exact_matches = 0usize;
+            let mut variant_matches = 0usize;
+            let mut clean_total = 0usize;
+            let mut clean_preserved = 0usize;
+            let mut false_positives = 0usize;
+
+            for row in rows {
+                let status = row["status"].as_str().unwrap_or("");
+                let is_ok = matches!(
+                    status,
+                    "exact_match" | "variant_match" | "clean_preserved"
+                );
+                if is_ok {
+                    overall_correct += 1;
+                }
+                let is_clean_item = row["id"]
+                    .as_i64()
+                    .and_then(|id| item_by_id.get(&id))
+                    .and_then(|it| it["is_clean"].as_bool())
+                    .unwrap_or_else(|| {
+                        matches!(status, "clean_preserved" | "false_positive")
+                    });
+                if is_clean_item {
+                    clean_total += 1;
+                    if status == "clean_preserved" {
+                        clean_preserved += 1;
+                    } else if status == "false_positive" {
+                        false_positives += 1;
+                    }
+                } else {
+                    typo_total += 1;
+                    if status == "exact_match" {
+                        exact_matches += 1;
+                    } else if status == "variant_match" {
+                        variant_matches += 1;
+                    }
+                }
+            }
+
+            json!({
+                "kind": "typo",
+                "total": total,
+                "overall_correct": overall_correct,
+                "overall_accuracy": if total > 0 { overall_correct as f64 / total as f64 * 100.0 } else { 0.0 },
+                "typo_total": typo_total,
+                "exact_matches": exact_matches,
+                "variant_matches": variant_matches,
+                "typo_exact_accuracy": if typo_total > 0 { exact_matches as f64 / typo_total as f64 * 100.0 } else { 0.0 },
+                "typo_effective_accuracy": if typo_total > 0 { (exact_matches + variant_matches) as f64 / typo_total as f64 * 100.0 } else { 0.0 },
+                "clean_total": clean_total,
+                "clean_preserved": clean_preserved,
+                "false_positives": false_positives,
+                "fp_rate": if clean_total > 0 { false_positives as f64 / clean_total as f64 * 100.0 } else { 0.0 },
+                "avg_latency_ms": avg_latency_ms,
+                "p50_ms": p50_ms,
+                "p95_ms": p95_ms,
+                "p99_ms": p99_ms,
+                "wall_ms": wall_ms,
+            })
+        }
+        _ => {
+            let correct = rows
+                .iter()
+                .filter(|r| r["is_match"].as_bool().unwrap_or(false))
+                .count();
+            json!({
+                "kind": kind,
+                "total": total,
+                "correct": correct,
+                "accuracy": if total > 0 { correct as f64 / total as f64 * 100.0 } else { 0.0 },
+                "avg_latency_ms": avg_latency_ms,
+                "p50_ms": p50_ms,
+                "p95_ms": p95_ms,
+                "p99_ms": p99_ms,
+                "wall_ms": wall_ms,
+            })
+        }
+    }
+}
+
 pub fn to_katakana_for_benchmark(s: &str) -> String {
     to_katakana(s)
 }
@@ -1140,4 +1398,28 @@ mod tests {
         }
         assert!(TypoStatus::from_str("unknown").is_none());
     }
+
+    #[test]
+    fn quick_workload_and_summary_match_shared_contract() {
+        let (warmup, measured) = quick_workload_indices(840).unwrap();
+        assert_eq!(measured.len(), 84);
+        assert_eq!(warmup.len(), 9);
+        assert!(warmup.iter().all(|w| !measured.contains(w)));
+
+        let pass0 = vec![json!({"id": 1, "is_correct": true, "latency_ms": 30.0, "nbest_ms": 5.0})];
+        let pass1 = vec![json!({"id": 1, "is_correct": true, "latency_ms": 10.0, "nbest_ms": 2.0})];
+        let pass2 = vec![json!({"id": 1, "is_correct": true, "latency_ms": 20.0, "nbest_ms": 4.0})];
+        let medians = select_median_passes(&[pass0, pass1, pass2]).unwrap();
+        assert_eq!(medians[0]["latency_ms"], 20.0);
+        assert_eq!(medians[0]["nbest_ms"], 4.0);
+
+        let items = vec![json!({"id": 1, "subset": "basic", "subset_label": "基本", "category": "同音異義語"})];
+        let summary = summarize_results("conversion", &medians, Some(&items), 123.4);
+        assert_eq!(summary["total"], 1);
+        assert_eq!(summary["correct"], 1);
+        assert_eq!(summary["p50_ms"], 20.0);
+        assert_eq!(summary["p95_ms"], 20.0);
+        assert_eq!(summary["homophone_correct"], 1);
+    }
 }
+

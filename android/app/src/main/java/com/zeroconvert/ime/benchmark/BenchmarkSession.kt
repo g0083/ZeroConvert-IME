@@ -41,21 +41,31 @@ internal class BenchmarkSession(
             } else {
                 0L
             }
-            if (scope == ConversionBenchmarkScope.CANDIDATES || scope == ConversionBenchmarkScope.TYPO) {
-                val decision = RuntimeThreadTuner.resolveOrProbeForBenchmark(context, model) { configsJson ->
+            val decision = if (scope != ConversionBenchmarkScope.MODEL) {
+                RuntimeThreadTuner.resolveOrProbeForBenchmark(context, model) { configsJson ->
                     nativeProbeCandidates(candidatesHandle, configsJson)
+                }.also { tuned ->
+                    nativeConfigureCandidates(
+                        tuned.decodeThreads,
+                        tuned.batchThreads ?: -1,
+                        if (tuned.directModelFirst) 1 else 0,
+                        tuned.typoDecodeThreads,
+                        tuned.typoBatchThreads,
+                    )
                 }
-                nativeConfigureCandidates(
-                    decision.decodeThreads,
-                    decision.batchThreads ?: -1,
-                    if (decision.directModelFirst) 1 else 0,
-                    decision.typoDecodeThreads,
-                    decision.typoBatchThreads,
-                )
+            } else {
+                RuntimeThreadTuner.resolveOrProbeForBenchmark(context, model, null)
             }
             inferenceHandle = if (scope == ConversionBenchmarkScope.MODEL || typoEnabled) {
-                nativeOpen(model.absolutePath, libraryDir, if (typoEnabled) dictionary else "")
-                    .also { check(it != 0L) { "ベンチマークの推論を初期化できませんでした。" } }
+                val modelDecode = if (typoEnabled) decision.typoDecodeThreads else decision.decodeThreads
+                val modelBatch = if (typoEnabled) decision.typoBatchThreads else (decision.batchThreads ?: decision.decodeThreads)
+                nativeOpen(
+                    model.absolutePath,
+                    libraryDir,
+                    if (typoEnabled) dictionary else "",
+                    modelDecode,
+                    modelBatch,
+                ).also { check(it != 0L) { "ベンチマークの推論を初期化できませんでした。" } }
             } else {
                 0L
             }
@@ -70,8 +80,13 @@ internal class BenchmarkSession(
     }
 
     fun run(cases: List<JSONObject>): JSONArray {
+        val wireScope = if (scope == ConversionBenchmarkScope.QUICK) {
+            ConversionBenchmarkScope.CANDIDATES.wire
+        } else {
+            scope.wire
+        }
         val request = JSONObject().put("op", "benchmark").put("dictionary", dictionary)
-            .put("scope", scope.wire)
+            .put("scope", wireScope)
             .put("cases", JSONArray(cases))
         if (scope == ConversionBenchmarkScope.TYPO) request.put("typo_enabled", typoEnabled)
         val response = JSONObject(nativeRun(request.toString(), if (typoEnabled) inference else 0))
@@ -96,7 +111,13 @@ internal class BenchmarkSession(
         WindowsEngine.resumeRuntimeTuningAfterBenchmark()
     }
 
-    private external fun nativeOpen(path: String, libraryDir: String, reverseDictionary: String): Long
+    private external fun nativeOpen(
+        path: String,
+        libraryDir: String,
+        reverseDictionary: String,
+        decodeThreads: Int,
+        batchThreads: Int,
+    ): Long
     private external fun nativeRun(input: String, benchmarkInference: Long): String
     private external fun nativeComplete(handle: Long, prompt: String, tokens: Int, timeout: Int): Array<String>
     private external fun nativeClose(handle: Long)

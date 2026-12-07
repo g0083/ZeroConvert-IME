@@ -1,16 +1,20 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+#[cfg(windows)]
 use std::path::Path;
 
-pub const CURRENT_TUNING_VERSION: u32 = 4;
+pub const CURRENT_TUNING_VERSION: u32 = 5;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct CpuTopology {
     pub logical_cores: usize,
     pub physical_cores: usize,
     pub performance_physical_cores: usize,
     /// Pairs of `(efficiency_class, physical_core_count)` ordered from highest performance class down.
     pub efficiency_classes: Vec<(u8, usize)>,
+    #[serde(default)]
+    pub cluster_max_freq_khz: Vec<u32>,
     pub source: String,
 }
 
@@ -52,7 +56,8 @@ pub struct RuntimeTuningMeasurement {
     pub completed_samples: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ParallelTuningCandidate {
     pub decode_threads: u32,
     pub batch_threads: u32,
@@ -61,7 +66,8 @@ pub struct ParallelTuningCandidate {
     pub direct_model_first: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ParallelTuningMeasurement {
     pub decode_threads: u32,
     pub batch_threads: u32,
@@ -114,16 +120,51 @@ pub fn derive_typo_threads(
     if logical <= 3 {
         return (1, 1);
     }
-    let perf = u32::try_from(topology.performance_physical_cores.max(1)).unwrap_or(u32::MAX);
-    let half_logical = (logical / 2).max(2);
-    let typo_batch = perf.max(half_logical).min(half_logical.max(4)).min(logical);
+    let half = (logical / 2).max(2);
     let conv_decode = conversion_decode_threads.clamp(1, logical);
     let conv_batch = conversion_batch_threads
         .unwrap_or(conv_decode)
         .clamp(conv_decode, logical);
+    let typo_batch = if logical >= 6 {
+        logical.saturating_sub(2).max(half).min(8)
+    } else {
+        half
+    };
     let remaining = logical.saturating_sub(conv_decode.min(conv_batch)).max(2);
-    let typo_decode = typo_batch.min(remaining).max(2);
+    let typo_decode = half.min(remaining).max(2);
     (typo_decode, typo_batch)
+}
+
+pub fn default_fallback(topology: &CpuTopology, _model_size_bytes: u64) -> CpuRuntimeTuningConfig {
+    let logical = u32::try_from(topology.logical_cores.max(1)).unwrap_or(u32::MAX);
+    let perf = u32::try_from(topology.performance_physical_cores).unwrap_or(0);
+    let top2_sum: u32 = topology
+        .efficiency_classes
+        .iter()
+        .take(2)
+        .map(|&(_, count)| u32::try_from(count).unwrap_or(0))
+        .sum();
+    let preferred = if perf >= 2 {
+        perf
+    } else {
+        top2_sum.max(perf)
+    };
+    let threads = if logical <= 1 {
+        1
+    } else {
+        preferred.clamp(2, logical.min(4))
+    };
+    let (typo_decode, typo_batch) = derive_typo_threads(topology, threads, Some(threads));
+    CpuRuntimeTuningConfig {
+        tuning_version: CURRENT_TUNING_VERSION,
+        decode_threads: threads,
+        batch_threads: Some(threads),
+        typo_decode_threads: Some(typo_decode),
+        typo_batch_threads: Some(typo_batch),
+        direct_model_first: true,
+        model_id: String::new(),
+        topology_signature: topology.signature(),
+    }
 }
 
 pub fn parallel_candidate_pairs(
@@ -147,19 +188,16 @@ pub fn parallel_candidate_pairs(
             direct_model_first,
         }];
     }
-    let half_logical = (logical / 2).clamp(2, 8);
-    let perf = u32::try_from(topology.performance_physical_cores.max(1))
-        .unwrap_or(u32::MAX)
-        .clamp(2, half_logical);
+    let half = (logical / 2).max(2);
+    let wide_typo_batch = if logical >= 6 {
+        logical.saturating_sub(2).max(half).min(8)
+    } else {
+        half
+    };
     let mut conv_options = vec![
-        (half_logical / 2).max(2),
-        if half_logical >= 3 {
-            half_logical - 1
-        } else {
-            2
-        },
-        perf,
-        half_logical,
+        (half / 2).max(2),
+        if half >= 3 { half - 1 } else { 2 },
+        half,
         best_conversion_decode,
     ];
     for c in &mut conv_options {
@@ -167,41 +205,35 @@ pub fn parallel_candidate_pairs(
     }
     conv_options.sort_unstable();
     conv_options.dedup();
-    if conv_options.len() > 3 {
+    if conv_options.len() > 4 {
         let best = best_conversion_decode.clamp(1, logical);
         let low = *conv_options.first().unwrap_or(&2);
-        let high = *conv_options.last().unwrap_or(&half_logical);
-        let mut trimmed = vec![low, best, high];
+        let mid = half.clamp(1, logical);
+        let high = *conv_options.last().unwrap_or(&half);
+        let mut trimmed = vec![low, mid, best, high];
         trimmed.sort_unstable();
         trimmed.dedup();
         conv_options = trimmed;
     }
 
-    let mut typo_options = Vec::new();
-    if half_logical >= 3 {
-        typo_options.push((half_logical - 1).max(2));
-    }
-    typo_options.push(half_logical);
-    typo_options.sort_unstable();
-    typo_options.dedup();
+    let mut typo_batch_options = vec![half, wide_typo_batch];
+    typo_batch_options.sort_unstable();
+    typo_batch_options.dedup();
 
     let mut pairs = Vec::new();
     for &conv in &conv_options {
-        for &typo in &typo_options {
-            if conv.saturating_add(typo) > logical {
+        for &typo_batch in &typo_batch_options {
+            if conv.saturating_add(half) > logical {
                 continue;
             }
-            if conv + 1 < half_logical
-                && typo < half_logical
-                && conv.saturating_add(half_logical) <= logical
-            {
+            if conv + 1 < half && typo_batch < wide_typo_batch {
                 continue;
             }
             pairs.push(ParallelTuningCandidate {
                 decode_threads: conv,
                 batch_threads: conv,
-                typo_decode_threads: typo,
-                typo_batch_threads: typo,
+                typo_decode_threads: half,
+                typo_batch_threads: typo_batch,
                 direct_model_first,
             });
         }
@@ -753,6 +785,7 @@ pub fn parse_processor_cores(cores: &[(u8, usize)], logical_fallback: usize) -> 
             physical_cores: fallback_logical,
             performance_physical_cores: fallback_logical,
             efficiency_classes: vec![(0, fallback_logical)],
+            cluster_max_freq_khz: Vec::new(),
             source: "available_parallelism".to_string(),
         };
     }
@@ -776,7 +809,89 @@ pub fn parse_processor_cores(cores: &[(u8, usize)], logical_fallback: usize) -> 
         physical_cores,
         performance_physical_cores,
         efficiency_classes,
+        cluster_max_freq_khz: Vec::new(),
         source: "win32_processor_info".to_string(),
+    }
+}
+
+fn group_descending_within_tolerance(values: &[u32]) -> Vec<Vec<u32>> {
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable_by(|a, b| b.cmp(a));
+    let mut clusters: Vec<Vec<u32>> = Vec::new();
+    for value in sorted {
+        if let Some(current) = clusters.last_mut() {
+            let rep = current[0];
+            if rep.abs_diff(value) <= (rep / 100).max(1) {
+                current.push(value);
+                continue;
+            }
+        }
+        clusters.push(vec![value]);
+    }
+    clusters
+}
+
+pub fn parse_sysfs_topology(
+    per_core_max_freq_khz: &[Option<u32>],
+    per_core_capacity: &[Option<u32>],
+    available_processors: usize,
+) -> CpuTopology {
+    let freqs: Vec<u32> = per_core_max_freq_khz
+        .iter()
+        .filter_map(|v| v.filter(|&khz| khz > 0))
+        .collect();
+    if !freqs.is_empty() {
+        let clusters = group_descending_within_tolerance(&freqs);
+        let logical_cores = per_core_max_freq_khz.len().max(available_processors).max(1);
+        let total_clusters = clusters.len();
+        let efficiency_classes: Vec<(u8, usize)> = clusters
+            .iter()
+            .enumerate()
+            .map(|(idx, c)| ((total_clusters - 1 - idx) as u8, c.len()))
+            .collect();
+        let perf = efficiency_classes.first().map(|&(_, n)| n).unwrap_or(logical_cores);
+        return CpuTopology {
+            logical_cores,
+            physical_cores: logical_cores,
+            performance_physical_cores: perf,
+            efficiency_classes,
+            cluster_max_freq_khz: clusters.iter().map(|c| c[0]).collect(),
+            source: "sysfs_freq".to_string(),
+        };
+    }
+
+    let capacities: Vec<u32> = per_core_capacity
+        .iter()
+        .filter_map(|v| v.filter(|&cap| cap > 0))
+        .collect();
+    if !capacities.is_empty() {
+        let clusters = group_descending_within_tolerance(&capacities);
+        let logical_cores = per_core_capacity.len().max(available_processors).max(1);
+        let total_clusters = clusters.len();
+        let efficiency_classes: Vec<(u8, usize)> = clusters
+            .iter()
+            .enumerate()
+            .map(|(idx, c)| ((total_clusters - 1 - idx) as u8, c.len()))
+            .collect();
+        let perf = efficiency_classes.first().map(|&(_, n)| n).unwrap_or(logical_cores);
+        return CpuTopology {
+            logical_cores,
+            physical_cores: logical_cores,
+            performance_physical_cores: perf,
+            efficiency_classes,
+            cluster_max_freq_khz: Vec::new(),
+            source: "sysfs_capacity".to_string(),
+        };
+    }
+
+    let cores = available_processors.max(1);
+    CpuTopology {
+        logical_cores: cores,
+        physical_cores: cores,
+        performance_physical_cores: cores,
+        efficiency_classes: vec![(0, cores)],
+        cluster_max_freq_khz: Vec::new(),
+        source: "processor_count".to_string(),
     }
 }
 
@@ -858,46 +973,60 @@ pub fn candidate_configs(
     topology: &CpuTopology,
     model_size_bytes: u64,
 ) -> Vec<RuntimeTuningCandidate> {
+    let _ = model_size_bytes;
     let logical = u32::try_from(topology.logical_cores.max(1)).unwrap_or(u32::MAX);
     let perf_cores = u32::try_from(topology.performance_physical_cores.max(1)).unwrap_or(u32::MAX);
+    let max_decode = if logical >= 4 {
+        logical.saturating_sub(1).min(4)
+    } else {
+        logical
+    };
+
+    let mut distinct_pairs: Vec<(u32, u32)> = Vec::new();
+    let mut push_pair = |raw_decode: u32, raw_batch: u32| {
+        let decode = raw_decode.clamp(1, logical);
+        let batch = raw_batch.clamp(decode, logical);
+        if !distinct_pairs.contains(&(decode, batch)) {
+            distinct_pairs.push((decode, batch));
+        }
+    };
+
+    let start_threads = if logical >= 2 { 2 } else { 1 };
+    for threads in start_threads..=max_decode {
+        push_pair(threads, threads);
+    }
+    if perf_cores > 4 {
+        push_pair(perf_cores.clamp(2, 6), perf_cores.clamp(2, 8));
+    }
+    if perf_cores >= 4 {
+        push_pair(4, perf_cores.clamp(4, 8));
+    }
+    if logical >= 6 {
+        let parallel_budget = logical - 1;
+        let min_typo_batch = (logical / 4).max(2);
+        let parallel_max_batch = parallel_budget.saturating_sub(min_typo_batch).clamp(4, 12);
+        if parallel_max_batch > 4 {
+            push_pair(4, parallel_max_batch);
+        }
+    }
     let default_decode = (logical / 2).clamp(2, 6).min(logical);
     let default_batch = logical
         .saturating_sub(2)
         .max(default_decode)
         .min(12)
         .min(logical);
+    push_pair(default_decode, default_batch);
 
-    let mut raw_pairs = vec![
-        (2u32, 2u32),
-        (4, 4),
-        (perf_cores.clamp(2, 6), perf_cores.clamp(2, 8)),
-    ];
-    if perf_cores >= 4 {
-        raw_pairs.push((4, perf_cores.clamp(4, 8)));
-    }
-    raw_pairs.push((default_decode, default_batch));
-
-    let mut distinct_pairs = Vec::with_capacity(raw_pairs.len());
-    for (raw_decode, raw_batch) in raw_pairs {
-        let decode = raw_decode.clamp(1, logical);
-        let batch = raw_batch.clamp(decode, logical);
-        if !distinct_pairs.contains(&(decode, batch)) {
-            distinct_pairs.push((decode, batch));
-        }
-    }
-
-    let _ = model_size_bytes;
     // Always keep Direct Model-First enabled across all models so hybrid rerank,
     // Viterbi under-conversion rescue, and token-margin auto-commit remain active.
-    let mut candidates = Vec::with_capacity(distinct_pairs.len());
-    for (decode, batch) in distinct_pairs {
-        candidates.push(RuntimeTuningCandidate {
+    distinct_pairs
+        .into_iter()
+        .map(|(decode, batch)| RuntimeTuningCandidate {
             decode_threads: decode,
             batch_threads: Some(batch),
             direct_model_first: true,
-        });
-    }
-    candidates
+        })
+        .collect()
 }
 
 pub fn select_best(measurements: &[RuntimeTuningMeasurement]) -> Option<RuntimeTuningMeasurement> {
@@ -976,9 +1105,11 @@ mod tests {
             pairs,
             vec![
                 (2, Some(2), true),
+                (3, Some(3), true),
                 (4, Some(4), true),
                 (6, Some(6), true),
                 (4, Some(6), true),
+                (4, Some(12), true),
                 (6, Some(12), true),
             ]
         );
@@ -992,7 +1123,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 (2, Some(2), true),
+                (3, Some(3), true),
                 (4, Some(4), true),
+                (4, Some(5), true),
                 (4, Some(6), true),
             ]
         );
@@ -1093,10 +1226,10 @@ mod tests {
         let pairs_8 = parallel_candidate_pairs(&laptop_4c, 3, Some(3), true);
         assert!(pairs_8
             .iter()
-            .all(|p| p.batch_threads + p.typo_batch_threads <= 8));
+            .all(|p| p.batch_threads + p.typo_decode_threads <= 8));
         assert!(pairs_8
             .iter()
-            .any(|p| p.decode_threads == 2 && p.typo_batch_threads == 4));
+            .any(|p| p.decode_threads == 2 && p.typo_batch_threads == 6));
         assert!(pairs_8
             .iter()
             .any(|p| p.decode_threads == 3 && p.typo_batch_threads == 4));
@@ -1105,8 +1238,22 @@ mod tests {
         let pairs_20 = parallel_candidate_pairs(&desktop_20, 4, Some(6), true);
         assert!(pairs_20
             .iter()
-            .all(|p| p.batch_threads + p.typo_batch_threads <= 20));
-        assert!(pairs_20.iter().any(|p| p.typo_batch_threads > 4));
+            .all(|p| p.batch_threads + p.typo_decode_threads <= 20));
+        assert!(pairs_20.iter().any(|p| p.typo_batch_threads == 8));
+
+        let sysfs_elite = parse_sysfs_topology(
+            &[
+                Some(3_532_800), Some(3_532_800), Some(3_532_800),
+                Some(3_532_800), Some(3_532_800), Some(3_532_800),
+                Some(4_320_000), Some(4_320_000),
+            ],
+            &[],
+            8,
+        );
+        assert_eq!(sysfs_elite.signature(), "sysfs_freq:8:8:1=2+0=6");
+        assert_eq!(sysfs_elite.performance_physical_cores, 2);
+        let elite_pairs = parallel_candidate_pairs(&sysfs_elite, 3, Some(3), true);
+        assert!(elite_pairs.iter().any(|p| p.decode_threads == 3 && p.typo_batch_threads == 6));
 
         let winner = select_best_parallel(&[
             ParallelTuningMeasurement {

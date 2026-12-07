@@ -14,6 +14,9 @@ pub mod composing_buffer;
 #[path = "../../../windows/crates/shared/src/conversion_policy.rs"]
 pub mod conversion_policy;
 
+#[path = "../../../windows/crates/shared/src/cpu_tuning.rs"]
+pub mod cpu_tuning;
+
 #[path = "../../../windows/crates/shared/src/english_dictionary.rs"]
 pub mod english_dictionary;
 

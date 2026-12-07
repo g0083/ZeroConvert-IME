@@ -8,9 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CASE_GROUP_SIZE: usize = 10;
-const WARMUP_INTERVAL: usize = 10;
-const MEASUREMENT_PASSES: usize = 3;
+const MEASUREMENT_PASSES: usize = ai_assist::benchmark::QUICK_MEASUREMENT_PASSES;
 const BACKEND_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Serialize)]
@@ -66,19 +64,16 @@ fn conversion_case(mut row: Value) -> Result<Case, String> {
 fn workload() -> Result<(Vec<Case>, Vec<Case>), String> {
     let data: Vec<Value> = serde_json::from_str(include_str!("../../src/data/benchmark840.json"))
         .map_err(|error| error.to_string())?;
-    let mut warmup = Vec::new();
-    let mut measured = Vec::new();
-    // 全体から1割を使う。まとまって並ぶ類題の中でも抽出位置をずらす。
-    for (index, group) in data.chunks(CASE_GROUP_SIZE).enumerate() {
-        let offset = index % group.len();
-        measured.push(conversion_case(group[offset].clone())?);
-        if index % WARMUP_INTERVAL == 0 && group.len() > 1 {
-            warmup.push(conversion_case(group[(offset + 1) % group.len()].clone())?);
-        }
-    }
-    if measured.is_empty() {
-        return Err("計測用の問題が見つかりません。".into());
-    }
+    let (warmup_indices, measured_indices) =
+        ai_assist::benchmark::quick_workload_indices(data.len())?;
+    let warmup = warmup_indices
+        .into_iter()
+        .map(|i| conversion_case(data[i].clone()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let measured = measured_indices
+        .into_iter()
+        .map(|i| conversion_case(data[i].clone()))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok((warmup, measured))
 }
 
@@ -227,10 +222,9 @@ fn median_run(mut runs: Vec<CaseResult>) -> Result<CaseResult, String> {
 }
 
 fn summarize(rows: &[CaseResult]) -> (f64, f64) {
-    let mut medians: Vec<_> = rows.iter().map(|row| row.latency_ms).collect();
-    medians.sort_by(f64::total_cmp);
-    let mean = medians.iter().sum::<f64>() / medians.len() as f64;
-    let p95 = medians[(95 * medians.len()).div_ceil(100) - 1];
+    let latencies: Vec<f64> = rows.iter().map(|row| row.latency_ms).collect();
+    let mean = latencies.iter().sum::<f64>() / latencies.len() as f64;
+    let (_, p95, _) = ai_assist::benchmark::latency_percentiles(&latencies);
     (mean, p95)
 }
 

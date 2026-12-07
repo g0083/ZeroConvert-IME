@@ -316,11 +316,14 @@ std::string benchmark_keyboard_repair(jlong handle, const char *payload, unsigne
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_zeroconvert_ime_benchmark_BenchmarkSession_nativeOpen(
-        JNIEnv *env, jobject, jstring path, jstring library_dir, jstring reverse_dictionary) {
+        JNIEnv *env, jobject, jstring path, jstring library_dir, jstring reverse_dictionary,
+        jint decode_threads, jint batch_threads) {
     const auto directory = utf8(env, library_dir);
     ggml_backend_load_all_from_path(directory.c_str());
     llama_backend_init();
     auto session = std::make_unique<BenchmarkInference>();
+    if (decode_threads > 0) session->model.decode_threads = std::clamp(int(decode_threads), 1, 32);
+    if (batch_threads > 0) session->model.batch_threads = std::clamp(int(batch_threads), 1, 64);
     if (!session->model.load(utf8(env, path).c_str(), 0) || !session->model.warm_up()) return 0;
     const auto dictionary = utf8(env, reverse_dictionary);
     if (!dictionary.empty()) {
