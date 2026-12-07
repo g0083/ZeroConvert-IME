@@ -2513,7 +2513,6 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
         let katakana = inputData.convertTarget.toKatakana()
         guard self.dicdataStoreState.userDictionaryLOUDS == nil,
               self.dicdataStoreState.userShortcutsLOUDS == nil,
-              !(options.learningType != .nothing && self.dicdataStoreState.learningMemoryManager.hasTemporaryEntries),
               !self.dicdataStoreState.dynamicUserDictionary.hasMatchInKatakana(katakana) else {
             return (false, false)
         }
@@ -2598,10 +2597,12 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
             if hasProtectedUserDictConflict {
                 return nil
             }
-            if options.learningType.needUsingMemory {
-                let hasLearnedConflict = normalNBestResults.prefix(3).contains { candidate in
-                    candidate.text != generatedText
-                        && candidate.data.contains { $0.metadata.contains(.isLearned) }
+            if options.learningType.needUsingMemory,
+               let topNormalCandidate = normalNBestResults.first {
+                let hasLearnedConflict = topNormalCandidate.data.contains { element in
+                    element.metadata.contains(.isLearned)
+                        && !element.word.isEmpty
+                        && !generatedText.contains(element.word)
                 }
                 if hasLearnedConflict {
                     return nil
