@@ -647,6 +647,9 @@ class ConversionPerformancePatchTests(unittest.TestCase):
                 'func computeHybridQualityMetrics(',
                 'func materializeWholeResultCandidate(',
                 'func heuristicRetryValidation(',
+                'func isKatakanaPromptEcho(',
+                'auxiliaryPreferHiraganaReadings',
+                'auxiliaryOverKanjiGuardSurfaces',
             ],
         )
 

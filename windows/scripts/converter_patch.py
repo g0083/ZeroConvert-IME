@@ -2584,7 +2584,8 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
             return nil
         case .text(let generatedText, let baseTokenMargins, let lowMarginBranches):
             guard !generatedText.isEmpty,
-                  self.converter.heuristicRetryValidation(generatedText) else {
+                  self.converter.heuristicRetryValidation(generatedText),
+                  !self.converter.isKatakanaPromptEcho(generatedText, normalNBestResults: normalNBestResults) else {
                 return nil
             }
             let hasProtectedUserDictConflict = normalNBestResults.contains { candidate in
@@ -2701,6 +2702,23 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
                    ),
                    let baseScored = scoredList[0] {
                     rerankTriggered = true
+                    let viterbiHunks = proposal.viterbiUnderconvHunks
+                    let rescueBonusPerHunk: Float = ProcessInfo.processInfo.environment["ZEROCON_UNDERCONV_RESCUE_BONUS"]
+                        .flatMap { Float($0) } ?? 2.0
+                    func viterbiUnderconvRescueBonus(for candSpans: [DirectAlignedSpan]) -> Float {
+                        guard !viterbiHunks.isEmpty, rescueBonusPerHunk > 0 else { return 0.0 }
+                        var rescued = 0
+                        for h in viterbiHunks {
+                            var candSurface = ""
+                            for sp in candSpans where sp.r1 >= h.r1 && sp.r2 <= h.r2 {
+                                candSurface += sp.surface
+                            }
+                            if candSurface == h.viterbiSurface {
+                                rescued += 1
+                            }
+                        }
+                        return min(Float(rescued) * rescueBonusPerHunk, rescueBonusPerHunk * 3.0)
+                    }
                     let baseQuality = self.converter.computeHybridQualityMetrics(
                         text: generatedText,
                         inputReading: inputData.convertTarget,
@@ -2750,7 +2768,8 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
                         if baseClean && scored.logProb < baseScored.logProb - 5.5 {
                             continue
                         }
-                        let candTotal = scored.logProb + candQuality.priorAdjustment
+                        let rescueBonus = viterbiUnderconvRescueBonus(for: candDetailed.spans)
+                        let candTotal = scored.logProb + candQuality.priorAdjustment + rescueBonus
                         let requiredDelta: Float = baseClean ? 0.25 : -0.25
                         if candTotal > bestTotal + (bestIdx == 0 ? requiredDelta : 0.0) {
                             bestIdx = idx
@@ -5054,6 +5073,7 @@ ZENZAI_REPLACEMENTS = (
     struct HybridRerankProposal {
         let candidates: [String]
         let branchPoint: HybridBranchPoint?
+        let viterbiUnderconvHunks: [ViterbiUnderconvHunk]
     }
 
     struct HybridQualityMetrics {
@@ -5081,7 +5101,243 @@ ZENZAI_REPLACEMENTS = (
         "ホカ", "スベテ", "オヨビ", "ナラビニ", "ミナサレ", "ミナス", "トドメ",
         "タチ", "カタ", "ヨク", "ワカリ", "デキ", "ナク", "ナル", "スル", "イタダキ",
         "ゴザイ", "サレ", "オイテ", "ツイテ", "オケル", "オネガイ",
+        "ハズ", "オススメ", "チョウド", "キレイ", "イロイロ", "ホトンド", "モトモト",
+        "カワイイ", "ステキ", "ヤハリ", "トテモ", "タマニ", "チョット", "デキル",
+        "ワカル", "ワケ", "ワタシ", "アナタ", "トコロ", "ウチ", "イツ", "ドコ",
+        "ダレ", "ナニ", "ナゼ", "ドウ", "ソレ", "コレ", "アレ", "ココ", "ソコ",
+        "アソコ", "アル", "ナイ", "ヨイ", "イイ", "イウ", "ユウ",
+        "カモシレナイ", "シレナイ", "シレマセン", "アリガトウ", "スミマセン", "ゴメン",
+        "ホントウ", "タイヘン", "スゴク", "スゴイ", "ヤッパリ", "サラニ", "ツマリ",
+        "シカシ", "ケレド", "ケド", "ダケ", "シカ", "バカリ", "グライ", "クライ",
+        "ゴロ", "サスガ", "モシ", "タトエ", "ナカナカ", "ワザワザ", "ヤット", "セイ",
     ]
+
+    private static let auxiliaryPreferHiraganaReadings: Set<String> = [
+        "ミル", "ミテ", "ミタ", "オク", "オイテ", "オイタ",
+        "クル", "キテ", "キタ", "コナイ", "イク", "イッテ", "イッタ",
+        "イル", "イテ", "イタ", "シマイ", "シマウ", "シマッタ",
+        "ホシイ", "アゲル", "アゲタ", "クレル", "クレタ", "モラウ", "モラッタ",
+    ]
+
+    private static let overKanjiGuardSurfaces: Set<String> = [
+        "先ず", "筈", "お勧め", "お薦め", "是非", "丁度", "綺麗", "かも知れない",
+        "知れない", "全て", "既に", "色々", "殆ど", "漸く", "元々", "可愛い",
+        "素敵", "矢張り", "迚も", "偶に", "一寸", "及び", "並びに", "事", "程",
+        "出来る", "出来", "分かる", "分かり", "他", "無い", "無く", "有る",
+        "良い", "良く", "言う", "言い", "所", "訳", "為", "時", "物", "方",
+        "達", "等", "迄", "位", "頃", "許り", "だけ", "私", "貴方", "何",
+        "何故", "誰", "何処", "何時", "如何", "本当", "大変", "凄い", "更に",
+        "詰まり", "然し", "けれど", "けど", "て見る", "て置く", "て来る", "て居る",
+        "て居た", "て居て", "て行く", "て仕舞う", "て貰う", "て呉れる", "て上げる",
+        "流石", "若し", "例え", "中々", "態々", "漸と", "所為",
+    ]
+
+    private static let auxiliaryOverKanjiGuardSurfaces: Set<String> = [
+        "見る", "見て", "見た", "置く", "置いて", "置いた",
+        "来る", "来て", "来た", "来ない", "行く", "行って", "行った",
+        "居る", "居て", "居た", "仕舞う", "仕舞った", "しまう",
+        "欲しい", "上げる", "上げた", "呉れる", "呉れた", "貰う", "貰った",
+    ]
+
+    func isKatakanaPromptEcho(_ text: String, normalNBestResults: [Candidate]) -> Bool {
+        guard !Self.containsKanji(text), !Self.containsHiragana(text) else {
+            return false
+        }
+        var katakanaCount = 0
+        var hasClausePunct = false
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0x30A1 ... 0x30FA).contains(v) || (0x30FC ... 0x30FF).contains(v) {
+                katakanaCount += 1
+            } else if v == 0x3001 || v == 0x3002 || v == 0xFF0C || v == 0xFF0E || v == 0xFF01 || v == 0xFF1F {
+                hasClausePunct = true
+            }
+        }
+        guard katakanaCount >= 8 && (hasClausePunct || katakanaCount >= 10) else {
+            return false
+        }
+        guard let topNormal = normalNBestResults.first?.text, !topNormal.isEmpty else {
+            return hasClausePunct
+        }
+        return Self.containsKanji(topNormal) || Self.containsHiragana(topNormal)
+    }
+
+    struct ViterbiUnderconvHunk {
+        let r1: Int
+        let r2: Int
+        let s1: Int
+        let s2: Int
+        let baseSurface: String
+        let viterbiSurface: String
+        let ruby: String
+    }
+
+    private static func containsHiragana(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0x3041 ... 0x3096).contains($0.value) }
+    }
+
+    func extractViterbiUnderconvHunks(
+        baseDetailed: DirectMaterializationDetailedResult,
+        normalNBestResults: [Candidate],
+        spanIndex: DirectDictionarySpanIndex
+    ) -> [ViterbiUnderconvHunk] {
+        let totalReading = spanIndex.readingCount
+        let baseSpans = baseDetailed.spans
+        guard totalReading > 0, !baseSpans.isEmpty else {
+            return []
+        }
+        guard let nbestTop = normalNBestResults.first(where: { $0.rubyCount == totalReading && !$0.data.isEmpty }) else {
+            return []
+        }
+        var nbestSpans: [(r1: Int, r2: Int, elem: DicdataElement)] = []
+        nbestSpans.reserveCapacity(nbestTop.data.count)
+        var cursor = 0
+        for elem in nbestTop.data {
+            let rLen = elem.ruby.count
+            guard rLen > 0 else { continue }
+            nbestSpans.append((r1: cursor, r2: cursor + rLen, elem: elem))
+            cursor += rLen
+        }
+        guard cursor == totalReading, !nbestSpans.isEmpty else {
+            return []
+        }
+
+        var hunks: [ViterbiUnderconvHunk] = []
+        var bi = 0
+        var ni = 0
+        while bi < baseSpans.count && ni < nbestSpans.count {
+            let startBi = bi
+            let startNi = ni
+            let rStart = baseSpans[bi].r1
+            var bEnd = baseSpans[bi].r2
+            var nEnd = nbestSpans[ni].r2
+            bi += 1
+            ni += 1
+            while bEnd != nEnd {
+                if bEnd < nEnd {
+                    guard bi < baseSpans.count else { break }
+                    bEnd = baseSpans[bi].r2
+                    bi += 1
+                } else {
+                    guard ni < nbestSpans.count else { break }
+                    nEnd = nbestSpans[ni].r2
+                    ni += 1
+                }
+            }
+            guard bEnd == nEnd else { break }
+            let rLen = bEnd - rStart
+            guard rLen >= 1 && rLen <= 12 else { continue }
+            let s1 = baseSpans[startBi].s1
+            let s2 = baseSpans[bi - 1].s2
+            guard s2 > s1 else { continue }
+
+            var baseSurface = ""
+            var combinedRuby = ""
+            var baseHasGuardedSpan = false
+            for idx in startBi ..< bi {
+                baseSurface += baseSpans[idx].surface
+                combinedRuby += baseSpans[idx].ruby
+                if Self.preferHiraganaReadings.contains(baseSpans[idx].ruby) {
+                    baseHasGuardedSpan = true
+                }
+            }
+            var viterbiSurface = ""
+            var minKanjiElemVal: Float = 0.0
+            var hasKanjiElem = false
+            var hasGuardedElem = baseHasGuardedSpan
+            for idx in startNi ..< ni {
+                let elem = nbestSpans[idx].elem
+                viterbiSurface += elem.word
+                if Self.containsKanji(elem.word) {
+                    if Self.preferHiraganaReadings.contains(elem.ruby)
+                        || Self.overKanjiGuardSurfaces.contains(elem.word) {
+                        hasGuardedElem = true
+                    }
+                    if idx + 1 < nbestSpans.count {
+                        let nextElem = nbestSpans[idx + 1].elem
+                        let joinedWord = elem.word + nextElem.word
+                        let joinedRuby = elem.ruby + nextElem.ruby
+                        if Self.preferHiraganaReadings.contains(joinedRuby)
+                            || Self.overKanjiGuardSurfaces.contains(joinedWord) {
+                            hasGuardedElem = true
+                        }
+                    }
+                    let v = Float(elem.value())
+                    if !hasKanjiElem || v < minKanjiElemVal {
+                        minKanjiElemVal = v
+                    }
+                    hasKanjiElem = true
+                }
+            }
+            guard baseSurface != viterbiSurface,
+                  hasKanjiElem,
+                  !hasGuardedElem,
+                  !Self.isAllKatakanaWord(baseSurface),
+                  Self.containsHiragana(baseSurface),
+                  minKanjiElemVal >= -14.0 else {
+                continue
+            }
+            // Trim matching prefix/suffix inside multi-span or compound-word hunks
+            // (e.g. "くみ合わせる" vs "組み合わせる", "引きつけ" vs "引き付け", "あおぞら文庫" vs "青空文庫")
+            let bChars = Array(baseSurface)
+            let vChars = Array(viterbiSurface)
+            var trimHead = 0
+            while trimHead < bChars.count && trimHead < vChars.count && bChars[trimHead] == vChars[trimHead] {
+                trimHead += 1
+            }
+            var trimTail = 0
+            while trimTail < (bChars.count - trimHead)
+                && trimTail < (vChars.count - trimHead)
+                && bChars[bChars.count - 1 - trimTail] == vChars[vChars.count - 1 - trimTail] {
+                trimTail += 1
+            }
+            let coreBase = String(bChars[trimHead ..< (bChars.count - trimTail)])
+            let coreVit = String(vChars[trimHead ..< (vChars.count - trimTail)])
+            guard !coreBase.isEmpty,
+                  !Self.containsKanji(coreBase),
+                  !Self.isAllKatakanaWord(coreBase),
+                  Self.containsKanji(coreVit),
+                  Self.containsHiragana(coreBase) else {
+                continue
+            }
+            let coreRuby = coreBase.toKatakana()
+            let prevCharBeforeCore: Character?
+            if trimHead > 0 {
+                prevCharBeforeCore = bChars[trimHead - 1]
+            } else if startBi > 0 {
+                prevCharBeforeCore = baseSpans[startBi - 1].surface.last
+            } else {
+                prevCharBeforeCore = nil
+            }
+            let isAuxiliaryContext = prevCharBeforeCore == "て" || prevCharBeforeCore == "で"
+            if Self.preferHiraganaReadings.contains(combinedRuby)
+                || Self.preferHiraganaReadings.contains(coreRuby)
+                || Self.overKanjiGuardSurfaces.contains(viterbiSurface)
+                || Self.overKanjiGuardSurfaces.contains(coreVit)
+                || (isAuxiliaryContext && (
+                    Self.auxiliaryPreferHiraganaReadings.contains(combinedRuby)
+                    || Self.auxiliaryPreferHiraganaReadings.contains(coreRuby)
+                    || Self.auxiliaryOverKanjiGuardSurfaces.contains(viterbiSurface)
+                    || Self.auxiliaryOverKanjiGuardSurfaces.contains(coreVit)
+                )) {
+                continue
+            }
+            // Avoid aggressive 1-char kanji conversion at the very end of a long mid-typing string
+            if totalReading > 8 && (totalReading - bEnd) == 0 && coreBase.count == 1 {
+                continue
+            }
+            hunks.append(ViterbiUnderconvHunk(
+                r1: rStart,
+                r2: bEnd,
+                s1: s1,
+                s2: s2,
+                baseSurface: baseSurface,
+                viterbiSurface: viterbiSurface,
+                ruby: combinedRuby
+            ))
+        }
+        return hunks
+    }
 
     func buildDirectDictionarySpanIndex(
         inputData: ComposingText,
@@ -5341,7 +5597,7 @@ ZENZAI_REPLACEMENTS = (
         let spans = baseDetailed.spans
         let totalReading = spanIndex.readingCount
         guard !S.isEmpty, !spans.isEmpty else {
-            return HybridRerankProposal(candidates: [baseText], branchPoint: nil)
+            return HybridRerankProposal(candidates: [baseText], branchPoint: nil, viterbiUnderconvHunks: [])
         }
 
         var candidates: [String] = [baseText]
@@ -5467,6 +5723,38 @@ ZENZAI_REPLACEMENTS = (
             }
         }
 
+        // 2.5. Rescue kana under-conversions using parallel Viterbi Top-1 reading-aligned diff hunks.
+        let viterbiHunks = self.extractViterbiUnderconvHunks(
+            baseDetailed: baseDetailed,
+            normalNBestResults: normalNBestResults,
+            spanIndex: spanIndex
+        )
+        if !viterbiHunks.isEmpty {
+            func applyViterbiHunks(_ chosen: [ViterbiUnderconvHunk]) -> String {
+                var out = ""
+                var curS = 0
+                for h in chosen {
+                    if h.s1 >= curS && h.s2 <= S.count {
+                        if h.s1 > curS {
+                            out += String(S[curS ..< h.s1])
+                        }
+                        out += h.viterbiSurface
+                        curS = h.s2
+                    }
+                }
+                if curS < S.count {
+                    out += String(S[curS ..< S.count])
+                }
+                return out
+            }
+            addCandidate(applyViterbiHunks(viterbiHunks))
+            if viterbiHunks.count >= 2 && candidates.count < maxCandidates {
+                if let bestSingle = viterbiHunks.max(by: { ($0.r2 - $0.r1) < ($1.r2 - $1.r1) }) {
+                    addCandidate(applyViterbiHunks([bestSingle]))
+                }
+            }
+        }
+
         // 3. Rescue suspicious kana under-conversions (non-dict kana runs or low-margin >=3-char kana words).
         var underConvAdded = 0
         for i in 0 ..< spans.count where underConvAdded < 1 && candidates.count < maxCandidates {
@@ -5561,7 +5849,7 @@ ZENZAI_REPLACEMENTS = (
             }
         }
 
-        return HybridRerankProposal(candidates: candidates, branchPoint: branchPoint)
+        return HybridRerankProposal(candidates: candidates, branchPoint: branchPoint, viterbiUnderconvHunks: viterbiHunks)
     }
 
     func computeHybridQualityMetrics(

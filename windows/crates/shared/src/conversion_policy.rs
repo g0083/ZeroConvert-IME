@@ -175,6 +175,8 @@ const LIVE_CONVERSION_AUTO_COMMIT_STABLE_STEPS: usize = 5;
 
 const AUTO_COMMIT_MIN_MARGIN_FLOOR_MILLI: u32 = 1200;
 const AUTO_COMMIT_PUNCT_MIN_MARGIN_MILLI: u32 = 1500;
+const AUTO_COMMIT_COMMA_FAST_MIN_MARGIN_MILLI: u32 = 1600;
+const AUTO_COMMIT_COMMA_STANDARD_MIN_MARGIN_MILLI: u32 = 1800;
 const AUTO_COMMIT_STANDARD_FAST_MIN_MARGIN_MILLI: u32 = 2500;
 const AUTO_COMMIT_FAST_FAST_MIN_MARGIN_MILLI: u32 = 2200;
 
@@ -198,8 +200,30 @@ pub fn is_kanji_or_katakana_char(ch: char) -> bool {
 }
 
 #[inline]
+pub fn is_japanese_sentence_end_punctuation_char(ch: char) -> bool {
+    matches!(ch, '。' | '．' | '！' | '？' | '!' | '?')
+}
+
+#[inline]
+pub fn is_japanese_comma_punctuation_char(ch: char) -> bool {
+    matches!(ch, '、' | '，')
+}
+
+#[inline]
 pub fn is_japanese_clause_punctuation_char(ch: char) -> bool {
-    matches!(ch, '、' | '。' | '，' | '．' | '！' | '？' | '!' | '?')
+    is_japanese_sentence_end_punctuation_char(ch) || is_japanese_comma_punctuation_char(ch)
+}
+
+#[inline]
+fn is_single_hiragana_after_kanji_or_katakana(prefix: &str) -> bool {
+    let mut rev = prefix.chars().rev();
+    let Some(last) = rev.next() else {
+        return false;
+    };
+    let Some(prev) = rev.next() else {
+        return false;
+    };
+    is_hiragana_char(last) && is_kanji_or_katakana_char(prev)
 }
 
 pub fn raw_input_has_pending_romaji_tail(raw_input: &str, raw_hiragana: &str) -> bool {
@@ -435,21 +459,39 @@ pub fn find_auto_commit_live_conversion_snapshot_with_policy(
                 .count();
             let commit_hiragana = snap.hiragana_len;
             let remaining_hiragana = total_hiragana.saturating_sub(commit_hiragana);
-            let is_punct = snap
-                .preview
-                .chars()
-                .last()
-                .is_some_and(is_japanese_clause_punctuation_char);
+            let last_char = snap.preview.chars().last();
+            let is_sentence_end_punct = last_char.is_some_and(is_japanese_sentence_end_punctuation_char);
+            let is_comma_punct = last_char.is_some_and(is_japanese_comma_punctuation_char);
+            let is_single_kana_after_kanji =
+                is_single_hiragana_after_kanji_or_katakana(&snap.preview);
             let min_margin = prefix_min_margin_milli(&snap.preview, top_token_margins);
 
             match (mode, min_margin) {
                 (AutoCommitLiveConversionMode::Off, _) => false,
                 (_, Some(m)) if m < AUTO_COMMIT_MIN_MARGIN_FLOOR_MILLI => false,
-                (_, Some(m)) if is_punct && m >= AUTO_COMMIT_PUNCT_MIN_MARGIN_MILLI => {
+                (_, Some(m))
+                    if is_sentence_end_punct && m >= AUTO_COMMIT_PUNCT_MIN_MARGIN_MILLI =>
+                {
                     total_hiragana >= 10
                         && commit_hiragana >= 5
                         && remaining_hiragana >= 3
                         && stable_count >= 2
+                }
+                (AutoCommitLiveConversionMode::Fast, Some(m))
+                    if is_comma_punct && m >= AUTO_COMMIT_COMMA_FAST_MIN_MARGIN_MILLI =>
+                {
+                    total_hiragana >= 12
+                        && commit_hiragana >= 5
+                        && remaining_hiragana >= 5
+                        && stable_count >= 3
+                }
+                (AutoCommitLiveConversionMode::Standard, Some(m))
+                    if is_comma_punct && m >= AUTO_COMMIT_COMMA_STANDARD_MIN_MARGIN_MILLI =>
+                {
+                    total_hiragana >= 13
+                        && commit_hiragana >= 5
+                        && remaining_hiragana >= 6
+                        && stable_count >= 3
                 }
                 (AutoCommitLiveConversionMode::Standard, Some(m))
                     if m >= AUTO_COMMIT_STANDARD_FAST_MIN_MARGIN_MILLI =>
@@ -468,10 +510,17 @@ pub fn find_auto_commit_live_conversion_snapshot_with_policy(
                 (AutoCommitLiveConversionMode::Fast, Some(m))
                     if m >= AUTO_COMMIT_FAST_FAST_MIN_MARGIN_MILLI =>
                 {
-                    total_hiragana >= 10
-                        && commit_hiragana >= 5
-                        && remaining_hiragana >= 4
-                        && stable_count >= 2
+                    if is_single_kana_after_kanji {
+                        total_hiragana >= 12
+                            && commit_hiragana >= 5
+                            && remaining_hiragana >= 5
+                            && stable_count >= 3
+                    } else {
+                        total_hiragana >= 10
+                            && commit_hiragana >= 5
+                            && remaining_hiragana >= 4
+                            && stable_count >= 2
+                    }
                 }
                 (AutoCommitLiveConversionMode::Fast, _) => {
                     total_hiragana >= 14
@@ -1116,7 +1165,8 @@ mod tests {
         )
         .is_none());
 
-        // Margin 2400 with total=11, commit=6, rem=5, stable=2 (after prefix) -> Fast commits, Standard waits.
+        // Single-hiragana-after-kanji boundary ("私は学校に") at total=11, stable=2 is held
+        // even in Fast mode to avoid mid-word splits like "古典文が" | "くやれきしてきな".
         assert!(find_auto_commit_live_conversion_snapshot_with_policy(
             "watashiwagakkouniiku",
             reading,
@@ -1128,7 +1178,7 @@ mod tests {
             &high_margins,
         )
         .is_none());
-        let fast_hit = find_auto_commit_live_conversion_snapshot_with_policy(
+        assert!(find_auto_commit_live_conversion_snapshot_with_policy(
             "watashiwagakkouniiku",
             reading,
             preview,
@@ -1137,6 +1187,44 @@ mod tests {
             &history,
             AutoCommitLiveConversionMode::Fast,
             &high_margins,
+        )
+        .is_none());
+
+        // With 3 stable steps and total>=12, Fast commits at margin 2400 while Standard (2500) waits.
+        let reading12_fast = "わたしはがっこうにいくよ";
+        let preview12_fast = "私は学校に行くよ";
+        let mut hist3_fast = history.clone();
+        push_live_conversion_history(&mut hist3_fast, preview12_fast);
+        let fast_margins_12 = vec![
+            TokenLogitMargin {
+                byte_end: prefix.len() as u32,
+                margin_milli: 2400,
+            },
+            TokenLogitMargin {
+                byte_end: preview12_fast.len() as u32,
+                margin_milli: 3000,
+            },
+        ];
+        assert!(find_auto_commit_live_conversion_snapshot_with_policy(
+            "watashiwagakkouniikuyo",
+            reading12_fast,
+            preview12_fast,
+            "",
+            &snapshots,
+            &hist3_fast,
+            AutoCommitLiveConversionMode::Standard,
+            &fast_margins_12,
+        )
+        .is_none());
+        let fast_hit = find_auto_commit_live_conversion_snapshot_with_policy(
+            "watashiwagakkouniikuyo",
+            reading12_fast,
+            preview12_fast,
+            "",
+            &snapshots,
+            &hist3_fast,
+            AutoCommitLiveConversionMode::Fast,
+            &fast_margins_12,
         );
         assert_eq!(fast_hit.as_ref().map(|s| s.preview.as_str()), Some(prefix));
 
@@ -1241,15 +1329,59 @@ mod tests {
         )
         .is_some());
 
-        // Punctuation early commit at total>=10, commit>=5, rem>=3, stable>=2, margin>=1500.
-        let punct_reading = "きょうはあめ、あしたは"; // 11 kana
-        let punct_preview = "今日は雨、明日は";
-        let punct_prefix = "今日は雨、"; // 6 kana
-        let punct_snaps = vec![
+        // Sentence-end punctuation ('。') early commits at total>=10, commit>=5, rem>=3, stable>=2, margin>=1500.
+        let period_reading = "きょうはあめ。あしたは"; // 11 kana
+        let period_preview = "今日は雨。明日は";
+        let period_prefix = "今日は雨。"; // 6 kana
+        let period_snaps = vec![
             LiveConversionPrefixSnapshot {
                 raw_input_len: 6,
                 hiragana_len: 6,
-                preview: punct_prefix.to_string(),
+                preview: period_prefix.to_string(),
+            },
+            LiveConversionPrefixSnapshot {
+                raw_input_len: 9,
+                hiragana_len: 9,
+                preview: "今日は雨。あした".to_string(),
+            },
+            LiveConversionPrefixSnapshot {
+                raw_input_len: 11,
+                hiragana_len: 11,
+                preview: period_preview.to_string(),
+            },
+        ];
+        let mut period_hist = VecDeque::new();
+        for s in &period_snaps {
+            push_live_conversion_history(&mut period_hist, &s.preview);
+        }
+        let period_margins = vec![TokenLogitMargin {
+            byte_end: period_preview.len() as u32,
+            margin_milli: 1600,
+        }];
+        let period_hit = find_auto_commit_live_conversion_snapshot_with_policy(
+            period_reading,
+            period_reading,
+            period_preview,
+            "",
+            &period_snaps,
+            &period_hist,
+            AutoCommitLiveConversionMode::Standard,
+            &period_margins,
+        );
+        assert_eq!(
+            period_hit.as_ref().map(|s| s.preview.as_str()),
+            Some(period_prefix)
+        );
+
+        // Comma ('、') waits longer than period ('。') so parallel/clause context arrives first.
+        let comma_reading = "きょうはあめ、あしたは"; // 11 kana, rem=5, stable=2
+        let comma_preview = "今日は雨、明日は";
+        let comma_prefix = "今日は雨、"; // 6 kana
+        let comma_snaps = vec![
+            LiveConversionPrefixSnapshot {
+                raw_input_len: 6,
+                hiragana_len: 6,
+                preview: comma_prefix.to_string(),
             },
             LiveConversionPrefixSnapshot {
                 raw_input_len: 9,
@@ -1259,30 +1391,50 @@ mod tests {
             LiveConversionPrefixSnapshot {
                 raw_input_len: 11,
                 hiragana_len: 11,
-                preview: punct_preview.to_string(),
+                preview: comma_preview.to_string(),
             },
         ];
-        let mut punct_hist = VecDeque::new();
-        for s in &punct_snaps {
-            push_live_conversion_history(&mut punct_hist, &s.preview);
+        let mut comma_hist = VecDeque::new();
+        for s in &comma_snaps {
+            push_live_conversion_history(&mut comma_hist, &s.preview);
         }
-        let punct_margins = vec![TokenLogitMargin {
-            byte_end: punct_preview.len() as u32,
-            margin_milli: 1600,
+        let comma_margins = vec![TokenLogitMargin {
+            byte_end: comma_preview.len() as u32,
+            margin_milli: 1900,
         }];
-        let punct_hit = find_auto_commit_live_conversion_snapshot_with_policy(
-            punct_reading,
-            punct_reading,
-            punct_preview,
+        assert!(find_auto_commit_live_conversion_snapshot_with_policy(
+            comma_reading,
+            comma_reading,
+            comma_preview,
             "",
-            &punct_snaps,
-            &punct_hist,
+            &comma_snaps,
+            &comma_hist,
             AutoCommitLiveConversionMode::Standard,
-            &punct_margins,
+            &comma_margins,
+        )
+        .is_none());
+        // Once comma has total>=13, rem>=6, stable>=3, Standard commits it.
+        let comma_long_reading = "きょうはあめ、あしたははれ"; // 13 kana, rem=7
+        let comma_long_preview = "今日は雨、明日は晴れ";
+        let mut comma_long_hist = comma_hist.clone();
+        push_live_conversion_history(&mut comma_long_hist, comma_long_preview);
+        let comma_long_margins = vec![TokenLogitMargin {
+            byte_end: comma_long_preview.len() as u32,
+            margin_milli: 1900,
+        }];
+        let comma_hit = find_auto_commit_live_conversion_snapshot_with_policy(
+            comma_long_reading,
+            comma_long_reading,
+            comma_long_preview,
+            "",
+            &comma_snaps,
+            &comma_long_hist,
+            AutoCommitLiveConversionMode::Standard,
+            &comma_long_margins,
         );
         assert_eq!(
-            punct_hit.as_ref().map(|s| s.preview.as_str()),
-            Some(punct_prefix)
+            comma_hit.as_ref().map(|s| s.preview.as_str()),
+            Some(comma_prefix)
         );
     }
 }
