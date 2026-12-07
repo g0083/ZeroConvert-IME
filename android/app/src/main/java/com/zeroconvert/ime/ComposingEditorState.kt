@@ -28,6 +28,8 @@ internal class ComposingEditorState {
     private var currentSelection: Selection? = null
     private var startHint: Int? = null
     val composingStartHint: Int? get() = startHint
+    var hasObservedComposingRange: Boolean = false
+        private set
     var preview: String = ""
         private set
     var cursor: Int = 0
@@ -43,6 +45,7 @@ internal class ComposingEditorState {
         currentSelection = null
         if (text.isEmpty()) {
             startHint = null
+            hasObservedComposingRange = false
             return
         }
         if (!expectTailCursor) return
@@ -68,8 +71,41 @@ internal class ComposingEditorState {
     }
 
     fun observeRange(start: Int, end: Int) {
-        if (preview.isNotEmpty() && start >= 0 && end >= start && end - start == preview.length) startHint = start
+        if (preview.isNotEmpty() && start >= 0 && end >= start) {
+            hasObservedComposingRange = true
+            if (end - start == preview.length) startHint = start
+        }
     }
+
+    /**
+     * Resolves an externally reported caret into an offset within [previewText],
+     * or returns null when the editor has cleared or mismatched the composing span
+     * or placed the caret outside it.
+     */
+    fun resolveExternalCaretOffset(
+        previewText: String,
+        absoluteCaret: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int
+    ): Int? {
+        if (previewText.isEmpty()) return null
+        if (candidatesStart >= 0 && candidatesEnd >= candidatesStart) {
+            if (candidatesEnd - candidatesStart != previewText.length) return null
+            val offset = absoluteCaret - candidatesStart
+            return offset.takeIf { it in 0..previewText.length }
+        }
+        if (hasObservedComposingRange) return null
+        val hint = startHint ?: return null
+        val offset = absoluteCaret - hint
+        return offset.takeIf { it in 0..previewText.length }
+    }
+
+    /**
+     * Only editors that have never reported a composing span (and have no known origin)
+     * may fall back to ExtractedText when candidatesStart/candidatesEnd are -1.
+     */
+    fun canFallbackToExtractedText(candidatesStart: Int, candidatesEnd: Int): Boolean =
+        candidatesStart < 0 && candidatesEnd < 0 && !hasObservedComposingRange && startHint == null
 
     /** Adopts a caret the editor reported inside the current preview. */
     fun adoptCursor(offset: Int): Boolean {
