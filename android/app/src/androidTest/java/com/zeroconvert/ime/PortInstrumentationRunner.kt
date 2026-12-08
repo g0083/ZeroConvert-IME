@@ -36,6 +36,7 @@ class PortInstrumentationRunner : Instrumentation() {
     private var privateModeOnly = false
     private var composingBufferAbOnly = false
     private var uiTypingE2eOnly = false
+    private var swipeSymbolOnly = false
     private var rawArguments: Bundle? = null
     private var performanceArguments: Bundle? = null
     private fun findNode(matches: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
@@ -173,6 +174,7 @@ class PortInstrumentationRunner : Instrumentation() {
         privateModeOnly = arguments?.getString("privateModeOnly") == "true"
         composingBufferAbOnly = arguments?.getString("composingBufferAbOnly") == "true"
         uiTypingE2eOnly = arguments?.getString("uiTypingE2eOnly") == "true"
+        swipeSymbolOnly = arguments?.getString("swipeSymbolOnly") == "true"
         rawArguments = arguments
         performanceArguments = arguments?.takeIf {
             it.getString("enginePerformance") == "true" || it.getString("sharedBenchmarks") == "true"
@@ -188,6 +190,11 @@ class PortInstrumentationRunner : Instrumentation() {
         }
         if (uiTypingE2eOnly) {
             val result = LearningPolicy.withoutWrites { UiTypingE2eRegression(this, rawArguments).run() }
+            finish(result.first, result.second)
+            return
+        }
+        if (swipeSymbolOnly) {
+            val result = LearningPolicy.withoutWrites { SwipeSymbolRegression(this).run() }
             finish(result.first, result.second)
             return
         }
