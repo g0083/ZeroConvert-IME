@@ -1,8 +1,8 @@
 {
-    "tag":  "site-202612050521-28e07ed",
+    "tag":  "site-202612081709-2d1a1f5",
     "repository":  "g0083/ZeroConvert-IME",
-    "bytes":  52007323,
-    "commit":  "28e07ed5c5009e73cc51a537f27eda60805f6e34",
-    "sha256":  "aa90e5d49e4c482b1db8156302a03eb3d200bcce66af5d55c2340b82687f3d4f",
+    "bytes":  52321956,
+    "commit":  "2d1a1f5264ff9b155a4e16dfbf00137971160558",
+    "sha256":  "d1aad01d0772d5f564bc8ff2820590d287818bcd32329349fbec2109e3b7f00f",
     "asset":  "zerocon-site.tar.gz"
 }
