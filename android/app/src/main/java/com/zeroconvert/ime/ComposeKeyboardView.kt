@@ -1288,8 +1288,6 @@ private fun KeyboardCandidateRow2Bar(
     onAdoptAiAssist: () -> Unit = {},
     onToggleCandidatesExpanded: () -> Unit
 ) {
-    val keyboardTheme = LocalKeyboardTheme.current
-    val dividerColor = keyboardTheme.bars.dividerColor.toComposeColor().copy(alpha = 0.35f)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1408,12 +1406,6 @@ private fun KeyboardCandidateRow2Bar(
                 }
             }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(0.5.dp)
-                .background(dividerColor)
-        )
     }
 }
 
