@@ -61,12 +61,30 @@ object ConversionCandidateMerge {
     fun withCorrection(current: List<Candidate>, correction: com.zeroconvert.ime.assist.AiAssistResult?): List<Candidate> {
         val ordinary = current.filter { it.assist == null }.toMutableList()
         if (correction != null && correction.type == com.zeroconvert.ime.assist.AiAssistType.TYPO_CORRECTION) {
-            if (correction.promoteToTopCandidate) {
-                ordinary.removeAll { it.text == correction.text }
-                ordinary.add(0, Candidate(correction.text, KanaKanjiConverter.toKatakana(correction.sourceReading)))
+            val readingKana = KanaKanjiConverter.toKatakana(correction.sourceReading)
+            if (correction.isEnglishFallback) {
+                if (correction.promoteToTopCandidate) {
+                    ordinary.removeAll { it.text == correction.text }
+                    ordinary.add(0, Candidate(correction.text, readingKana))
+                    var insertAt = 1
+                    for (sec in correction.secondaryCandidates) {
+                        if (sec.isNotEmpty() && ordinary.none { it.text == sec }) {
+                            ordinary.add(minOf(insertAt, ordinary.size), Candidate(sec, readingKana))
+                            insertAt++
+                        }
+                    }
+                } else {
+                    val toInsert = correction.secondaryCandidates.ifEmpty { listOf(correction.text) }
+                    var insertAt = minOf(2, ordinary.size)
+                    for (sec in toInsert) {
+                        if (sec.isNotEmpty() && ordinary.none { it.text == sec }) {
+                            ordinary.add(minOf(insertAt, ordinary.size), Candidate(sec, readingKana))
+                            insertAt++
+                        }
+                    }
+                }
             } else {
-                ordinary.add(minOf(1, ordinary.size), Candidate(correction.text,
-                    KanaKanjiConverter.toKatakana(correction.sourceReading), assist = correction))
+                ordinary.add(minOf(1, ordinary.size), Candidate(correction.text, readingKana, assist = correction))
             }
         }
         return ordinary

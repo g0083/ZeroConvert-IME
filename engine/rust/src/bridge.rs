@@ -617,15 +617,37 @@ pub fn dispatch(value: &str) -> Result<Value, String> {
                     ai_assist::corrector::CorrectionOutcome::RevertToOrigin => {
                         json!({"revertToOrigin": true, "autoApply": true, "relevance": 100})
                     }
-                    ai_assist::corrector::CorrectionOutcome::EnglishCandidate { text }
-                        if !text.is_empty() && text != request.baseline =>
-                    {
-                        json!({
-                            "text": text,
-                            "promoteToTopCandidate": true,
-                            "autoApply": false,
-                            "relevance": 0
-                        })
+                    ai_assist::corrector::CorrectionOutcome::EnglishCandidate {
+                        primary,
+                        secondary,
+                    } => {
+                        let filtered_secondary: Vec<String> = secondary
+                            .into_iter()
+                            .filter(|s| !s.is_empty() && s != &request.baseline)
+                            .collect();
+                        if let Some(text) =
+                            primary.filter(|t| !t.is_empty() && t != &request.baseline)
+                        {
+                            json!({
+                                "text": text,
+                                "promoteToTopCandidate": true,
+                                "isEnglishFallback": true,
+                                "secondaryCandidates": filtered_secondary,
+                                "autoApply": false,
+                                "relevance": 0
+                            })
+                        } else if let Some(first_sec) = filtered_secondary.first().cloned() {
+                            json!({
+                                "text": first_sec,
+                                "promoteToTopCandidate": false,
+                                "isEnglishFallback": true,
+                                "secondaryCandidates": filtered_secondary,
+                                "autoApply": false,
+                                "relevance": 0
+                            })
+                        } else {
+                            Value::Null
+                        }
                     }
                     ai_assist::corrector::CorrectionOutcome::Suggestion {
                         suggestion,
@@ -2315,10 +2337,47 @@ mod tests {
             zerocon_engine_free(ptr);
             serde_json::from_str(&text).unwrap()
         };
-        assert_eq!(parsed["text"], "android");
+        assert_eq!(parsed["text"], "Android");
         assert_eq!(parsed["promoteToTopCandidate"], true);
+        assert_eq!(parsed["isEnglishFallback"], true);
         assert_eq!(parsed["autoApply"], false);
         assert_eq!(parsed["relevance"], 0);
+
+        // Tier 2: pure-kana colliding English word (e.g. `youtube` -> `ようつべ`)
+        // must NOT steal top candidate, and instead returns rank 3+ candidate without completions.
+        let reply_t2 = CString::new(
+            r#"{"observed":"ようつべ","orig_lm_mean":-2.1,"orig_min_tok_lp":-4.5,"orig_path_score":-8.2}"#,
+        )
+        .unwrap();
+        let req_t2 = CString::new(
+            json!({
+                "op": "correction",
+                "context": "",
+                "input": "ようつべ",
+                "baseline": "ようつべ",
+                "raw": "youtube",
+                "inputMode": "qwerty",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let ptr_t2 = unsafe {
+            zerocon_assist_request(
+                req_t2.as_ptr(),
+                mock_complete,
+                mock_release,
+                (&reply_t2 as *const CString).cast_mut().cast(),
+            )
+        };
+        let parsed_t2: Value = unsafe {
+            let text = CStr::from_ptr(ptr_t2).to_str().unwrap().to_owned();
+            zerocon_engine_free(ptr_t2);
+            serde_json::from_str(&text).unwrap()
+        };
+        assert_eq!(parsed_t2["text"], "YouTube");
+        assert_eq!(parsed_t2["promoteToTopCandidate"], false);
+        assert_eq!(parsed_t2["isEnglishFallback"], true);
+        assert_eq!(parsed_t2["secondaryCandidates"], json!(["YouTube"]));
     }
 
     #[test]

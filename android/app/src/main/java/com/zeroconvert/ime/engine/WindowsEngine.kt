@@ -1095,13 +1095,25 @@ object WindowsEngine {
         val text = result.optString("text")
         if (text.isEmpty()) return null
         val promoteToTop = correction && result.optBoolean("promoteToTopCandidate", false)
+        val isEnglishFallback = correction && (promoteToTop || result.optBoolean("isEnglishFallback", false))
+        val secondaryList = if (isEnglishFallback) {
+            result.optJSONArray("secondaryCandidates")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    arr.optString(i).takeIf { it.isNotEmpty() }
+                }
+            }.orEmpty()
+        } else {
+            emptyList()
+        }
         return AiAssistResult(if (correction) AiAssistType.TYPO_CORRECTION else AiAssistType.PREDICTION,
-            text, if (promoteToTop) text else "${if (correction) "💡" else "🔮"} $text",
+            text, if (isEnglishFallback) text else "${if (correction) "💡" else "🔮"} $text",
             result.optInt("relevance"),
             sourceReading = input, continuation = result.optString("continuation"),
-            autoApply = if (promoteToTop) false else result.optBoolean("autoApply"),
+            autoApply = if (isEnglishFallback) false else result.optBoolean("autoApply"),
             sourceSurface = baseline,
-            promoteToTopCandidate = promoteToTop)
+            promoteToTopCandidate = promoteToTop,
+            isEnglishFallback = isEnglishFallback,
+            secondaryCandidates = secondaryList)
     }
 
     private fun assistRequest(request: JSONObject): String = nativeAssist(request.toString(), CompletionHost(object : AssistInference {
