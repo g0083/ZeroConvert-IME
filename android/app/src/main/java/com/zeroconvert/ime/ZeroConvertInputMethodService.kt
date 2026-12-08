@@ -196,6 +196,19 @@ class ZeroConvertInputMethodService : InputMethodService(),
          */
         fun isImmediateCommitChar(ch: Char): Boolean = InputPolicy.isImmediateCommitChar(ch)
 
+        internal fun shouldComposeQwertySwipeSymbol(
+            swipeSymbolsEnabled: Boolean,
+            isComposing: Boolean,
+            dictionaryTypoCorrectionEnabled: Boolean,
+            touchTypoCorrectionEnabled: Boolean,
+            touchBias: TouchKeyBias?
+        ): Boolean =
+            swipeSymbolsEnabled &&
+                isComposing &&
+                dictionaryTypoCorrectionEnabled &&
+                touchTypoCorrectionEnabled &&
+                touchBias?.nearbyChars?.any { (key, weight) -> key in 'a'..'z' && weight >= 0.99f } == true
+
         /** Translation mode also reflects digits and punctuation into the reading as literals. */
         fun isTranslationLiteralChar(ch: Char): Boolean = InputPolicy.isTranslationLiteralChar(ch)
 
@@ -2930,9 +2943,14 @@ class ZeroConvertInputMethodService : InputMethodService(),
         if (isConfirming) return
         canRewindOnNextBackspace = false
 
-        val composeQwertySwipeSymbol = isQwertyLongPressSymbolsState.value &&
-            !composingText.isEmpty &&
-            touchBias?.nearbyChars?.any { (key, weight) -> key in 'a'..'z' && weight >= 0.99f } == true
+        val swipeSymbolsEnabled = isQwertyLongPressSymbolsState.value || !isQwertyNumberRowState.value
+        val composeQwertySwipeSymbol = shouldComposeQwertySwipeSymbol(
+            swipeSymbolsEnabled = swipeSymbolsEnabled,
+            isComposing = !composingText.isEmpty,
+            dictionaryTypoCorrectionEnabled = isDictionaryTypoCorrectionState.value,
+            touchTypoCorrectionEnabled = isTouchTypoCorrectionEnabledState.value,
+            touchBias = touchBias
+        )
 
         if (isImmediateCommitChar(ch) && !composeQwertySwipeSymbol) {
             if (SymbolCandidateCatalog.shouldComposeSymbol(ch, composingText.convertTargetBeforeCursor)) {
@@ -3317,7 +3335,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         } else {
             null
         }
-        val swipeSymbolsEnabled = isQwertyLongPressSymbolsState.value
+        val swipeSymbolsEnabled = isQwertyLongPressSymbolsState.value || !isQwertyNumberRowState.value
         val earlyInputMode = if (parallelTypoCorrection) {
             com.zeroconvert.ime.engine.engineInputMode(
                 earlyRefinement?.originInput ?: snapshot,

@@ -233,4 +233,105 @@ class EngineTouchEvidenceTest {
         )
         assertEquals("0:か=0.65;2:わ=0.72", legacyFormatted)
     }
+
+    @Test fun qwertySwipeSymbolForwardsOriginKeyBiasThroughLiteralCallback() {
+        val host = QwertyTouchHost()
+        host.specsById["r2_a_false"] = QwertyCharKeySpec(
+            id = "r2_a_false",
+            normalChar = 'a',
+            shiftedChar = 'A',
+            normalUpFlickChar = '@',
+            shiftedUpFlickChar = '@',
+            baseColor = androidx.compose.ui.graphics.Color.Unspecified
+        )
+        host.specsById["r2_ー_false"] = QwertyCharKeySpec(
+            id = "r2_ー_false",
+            normalChar = 'ー',
+            shiftedChar = 'ー',
+            normalUpFlickChar = '〜',
+            shiftedUpFlickChar = '〜',
+            baseColor = androidx.compose.ui.graphics.Color.Unspecified
+        )
+
+        var literalChar: Char? = null
+        var literalBias: TouchKeyBias? = null
+        var biasFallbackCalled = false
+        host.dispatchCommit(
+            commit = QwertyTouchEffect.CommitKey(
+                keyId = "r2_a_false",
+                shiftState = KeyboardShiftState(),
+                upFlick = true,
+                longPress = false
+            ),
+            onCommitChar = { fail("Unexpected onCommitChar") },
+            onCommitWithBias = { _, _ -> biasFallbackCalled = true },
+            onCommitLiteralChar = { ch, bias ->
+                literalChar = ch
+                literalBias = bias
+            }
+        )
+
+        assertFalse(biasFallbackCalled)
+        assertEquals('@', literalChar)
+        assertEquals(TouchKeyBias('@', listOf('a' to 1.0f)), literalBias)
+        assertTrue(
+            ZeroConvertInputMethodService.shouldComposeQwertySwipeSymbol(
+                swipeSymbolsEnabled = true,
+                isComposing = true,
+                dictionaryTypoCorrectionEnabled = true,
+                touchTypoCorrectionEnabled = true,
+                touchBias = literalBias
+            )
+        )
+        assertFalse(
+            ZeroConvertInputMethodService.shouldComposeQwertySwipeSymbol(
+                swipeSymbolsEnabled = true,
+                isComposing = false,
+                dictionaryTypoCorrectionEnabled = true,
+                touchTypoCorrectionEnabled = true,
+                touchBias = literalBias
+            )
+        )
+
+        // Non-letter origin key (e.g. 'ー' -> '〜') passes null swipeBias.
+        host.dispatchCommit(
+            commit = QwertyTouchEffect.CommitKey(
+                keyId = "r2_ー_false",
+                shiftState = KeyboardShiftState(),
+                upFlick = true,
+                longPress = false
+            ),
+            onCommitChar = { fail("Unexpected onCommitChar") },
+            onCommitWithBias = { _, _ -> fail("Unexpected onCommitWithBias") },
+            onCommitLiteralChar = { ch, bias ->
+                literalChar = ch
+                literalBias = bias
+            }
+        )
+        assertEquals('〜', literalChar)
+        assertNull(literalBias)
+
+        // Verify end-to-end raw romaji and touch hints alignment for swipe-symbol typo.
+        val composing = input("oh@you")
+        assertEquals(
+            "qwerty_swipe_sym",
+            engineInputMode(composing, JapaneseInputLayout.QWERTY, qwertySwipeSymbolsEnabled = true)
+        )
+        assertEquals("oh@you", engineRawRomaji(composing, allowSwipeSymbols = true))
+        assertEquals(
+            "2:a=1.00",
+            engineTouchHints(
+                composing,
+                listOf(
+                    TouchKeyBias('o'),
+                    TouchKeyBias('h'),
+                    TouchKeyBias('@', listOf('a' to 1.0f)),
+                    TouchKeyBias('y'),
+                    TouchKeyBias('o'),
+                    TouchKeyBias('u')
+                ),
+                allowSwipeSymbols = true
+            )
+        )
+    }
 }
