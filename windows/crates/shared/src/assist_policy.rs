@@ -67,7 +67,8 @@ pub struct AssistRequestPlan {
 }
 
 /// Normal conversion is the first correction stage. Run the model fallback
-/// only for an uncorrected snapshot, independently of sentence prediction.
+/// only for an uncorrected snapshot, and suppress sentence prediction while
+/// an applied correction (or its undo state) is active.
 pub fn request_plan(
     correction_enabled: bool,
     prediction_enabled: bool,
@@ -75,11 +76,29 @@ pub fn request_plan(
     observed: &str,
     corrected: &str,
 ) -> AssistRequestPlan {
+    request_plan_for_state(
+        correction_enabled,
+        prediction_enabled,
+        applied,
+        applied,
+        observed,
+        corrected,
+    )
+}
+
+pub fn request_plan_for_state(
+    correction_enabled: bool,
+    prediction_enabled: bool,
+    applied: bool,
+    revert_available: bool,
+    observed: &str,
+    corrected: &str,
+) -> AssistRequestPlan {
     AssistRequestPlan {
         correction: correction_enabled
             && !applied
             && assist_reading(observed, corrected, true).is_some(),
-        prediction: prediction_enabled,
+        prediction: prediction_enabled && !applied && !revert_available,
     }
 }
 
@@ -589,10 +608,13 @@ pub fn dispatch(value: &str) -> Result<serde_json::Value, String> {
         }));
     }
     if operation == "plan" {
-        return Ok(json!(request_plan(
+        let applied = request["applied"].as_bool().unwrap_or(false);
+        let revert_available = request["revertAvailable"].as_bool().unwrap_or(applied);
+        return Ok(json!(request_plan_for_state(
             request["correctionEnabled"].as_bool().unwrap_or(false),
             request["predictionEnabled"].as_bool().unwrap_or(false),
-            request["applied"].as_bool().unwrap_or(false),
+            applied,
+            revert_available,
             request["reading"].as_str().unwrap_or_default(),
             request["baselineReading"].as_str().unwrap_or_default(),
         )));
@@ -705,17 +727,30 @@ mod tests {
                         prediction
                     },
                 );
-                // Normal conversion and an adopted correction both suppress
-                // another fallback, even when sentence prediction is disabled.
-                for (applied, corrected) in [(false, "しました"), (true, "")] {
-                    assert_eq!(
-                        request_plan(correction, prediction, applied, "しますた", corrected),
-                        AssistRequestPlan {
-                            correction: false,
-                            prediction
-                        },
-                    );
-                }
+                // Normal conversion suppresses another correction fallback while keeping prediction.
+                assert_eq!(
+                    request_plan(correction, prediction, false, "しますた", "しました"),
+                    AssistRequestPlan {
+                        correction: false,
+                        prediction,
+                    },
+                );
+                // An applied correction suppresses both another fallback and sentence prediction.
+                assert_eq!(
+                    request_plan(correction, prediction, true, "しますた", ""),
+                    AssistRequestPlan {
+                        correction: false,
+                        prediction: false,
+                    },
+                );
+                // Continuing to type after auto-apply allows refinement correction while keeping prediction suppressed.
+                assert_eq!(
+                    request_plan_for_state(correction, prediction, false, true, "これからもよろ", ""),
+                    AssistRequestPlan {
+                        correction,
+                        prediction: false,
+                    },
+                );
             }
         }
         assert!(request_plan(true, false, false, "しました", "しました").correction);
@@ -732,6 +767,16 @@ mod tests {
         assert_eq!(
             response,
             serde_json::json!({"correction":false,"prediction":true})
+        );
+        let response = dispatch(r#"{"op":"plan","correctionEnabled":true,"predictionEnabled":true,"applied":true,"reading":"しますた"}"#).unwrap();
+        assert_eq!(
+            response,
+            serde_json::json!({"correction":false,"prediction":false})
+        );
+        let response = dispatch(r#"{"op":"plan","correctionEnabled":true,"predictionEnabled":true,"applied":false,"revertAvailable":true,"reading":"これからもよろ"}"#).unwrap();
+        assert_eq!(
+            response,
+            serde_json::json!({"correction":true,"prediction":false})
         );
     }
 

@@ -3430,6 +3430,8 @@ class ZeroConvertInputMethodService : InputMethodService(),
                                 originTouchHints = earlyOriginTouchHints,
                                 appliedPrefix = earlyAppliedPrefix,
                                 englishFallbackEnabled = englishFallbackEnabled,
+                                correctionApplied = corrections.isApplied,
+                                revertAvailable = corrections.canRevert,
                             ) { update ->
                                 ensureActive()
                                 earlyTypoUpdate.set(update)
@@ -3628,6 +3630,8 @@ class ZeroConvertInputMethodService : InputMethodService(),
                         }
                         val autoStrengthSnapshot = autoTypoCorrectionStrengthState.value.storageValue
                         val autoEnabledSnapshot = autoTypoCorrectionStrengthState.value.isEnabled
+                        val correctionAppliedSnapshot = corrections.isApplied
+                        val revertAvailableSnapshot = corrections.canRevert
                         aiAssistJob = serviceScope.launch(Dispatchers.IO) {
                             try {
                             com.zeroconvert.ime.assist.TypoLearning.ensureLoaded(applicationContext)
@@ -3647,6 +3651,8 @@ class ZeroConvertInputMethodService : InputMethodService(),
                                 originTouchHints = originTouchHints,
                                 appliedPrefix = appliedPrefix,
                                 englishFallbackEnabled = englishFallbackEnabled,
+                                correctionApplied = correctionAppliedSnapshot,
+                                revertAvailable = revertAvailableSnapshot,
                             ) { update ->
                                 ensureActive()
                                 if (editorContextMatches(connection, context, sensitive)) {
@@ -3671,7 +3677,11 @@ class ZeroConvertInputMethodService : InputMethodService(),
                                         candidatesList.addAll(merged)
                                         applyPromotedEnglishLivePreview(connection, surface, activeTypo, rangeConversion)
                                         val selected = earlyTypo?.takeUnless { it.promoteToTopCandidate || it.isEnglishFallback } ?: update.selected?.takeUnless {
-                                            it.revertToOrigin || it.promoteToTopCandidate || it.isEnglishFallback || corrections.isRejected(surface, it.text)
+                                            it.revertToOrigin ||
+                                                it.promoteToTopCandidate ||
+                                                it.isEnglishFallback ||
+                                                corrections.isRejected(surface, it.text) ||
+                                                (corrections.canRevert && it.type == com.zeroconvert.ime.assist.AiAssistType.PREDICTION)
                                         }
                                         val hasAnySuggestion = suggestions.isNotEmpty() || earlyTypo != null
                                         aiAssistResultState.value = selected

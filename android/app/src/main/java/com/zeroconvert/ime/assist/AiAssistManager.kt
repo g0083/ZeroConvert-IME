@@ -43,11 +43,20 @@ object AiAssistManager {
         allowCorrection: Boolean = true,
         inference: AssistInference = ZenzNative.assistSession(),
         allowPrediction: Boolean = true,
-        policy: AssistPolicyTransport = SharedAssistPolicy.native
+        policy: AssistPolicyTransport = SharedAssistPolicy.native,
+        correctionApplied: Boolean = false,
+        revertAvailable: Boolean = correctionApplied
     ): AiAssistResult? = coroutineScope {
         val reading = hiragana.trim()
         if (reading.isEmpty()) return@coroutineScope null
-        val plan = SharedAssistPolicy.requestPlan(allowCorrection, allowPrediction, false, reading, policy = policy)
+        val plan = SharedAssistPolicy.requestPlan(
+            allowCorrection,
+            allowPrediction,
+            correctionApplied,
+            reading,
+            policy = policy,
+            revertAvailable = revertAvailable
+        )
         val correction = async(Dispatchers.IO) {
             if (plan.correction) ModelCorrector(inference).suggest(leftContext, reading, firstSurface) else null
         }
@@ -80,10 +89,19 @@ object AiAssistManager {
         originTouchHints: String = "",
         appliedPrefix: String = "",
         englishFallbackEnabled: Boolean = true,
+        correctionApplied: Boolean = false,
+        revertAvailable: Boolean = correctionApplied,
         onUpdate: suspend (AssistUpdate) -> Unit
     ) = coroutineScope {
-        val plan = SharedAssistPolicy.requestPlan(allowCorrection, allowPrediction, false,
-            reading, baselineReading, policy)
+        val plan = SharedAssistPolicy.requestPlan(
+            allowCorrection,
+            allowPrediction,
+            correctionApplied,
+            reading,
+            baselineReading,
+            policy,
+            revertAvailable = revertAvailable
+        )
         if (!plan.correction && !plan.prediction) return@coroutineScope
         val results = Channel<Pair<AiAssistType, AiAssistResult?>>(2)
         // On Android's shared engine both assist ops share one CPU inference lock; run prediction

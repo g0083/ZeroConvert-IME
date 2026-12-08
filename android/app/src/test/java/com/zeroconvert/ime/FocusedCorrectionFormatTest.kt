@@ -113,10 +113,35 @@ class FocusedCorrectionFormatTest {
             highlightBackground = Color.Yellow
         )
         assertEquals(parts.text, annotated.text)
+        val origHighlightStart = annotated.text.indexOf("kせ")
+        assertTrue(annotated.spanStyles.any {
+            it.start == origHighlightStart &&
+                it.end == origHighlightStart + 2 &&
+                it.item.background == Color.Yellow
+        })
         val highlightStart = annotated.text.indexOf("かえ")
         assertTrue(annotated.spanStyles.any {
             it.start == highlightStart &&
                 it.end == highlightStart + 2 &&
+                it.item.background == Color.Yellow
+        })
+    }
+
+    @Test
+    fun deletionOnlyTypoStillHighlightsOriginalChangedSpan() {
+        val parts = fitAppliedByLength("こっれ", "これ", maxChars = 20)
+        assertEquals("こっれ → これ", parts.text)
+        assertEquals("っ", parts.origChanged)
+        assertEquals("", parts.changed)
+        val annotated = parts.toAnnotatedString(
+            originalColor = Color.Gray,
+            targetColor = Color.White,
+            highlightBackground = Color.Yellow
+        )
+        val origStart = annotated.text.indexOf("っ")
+        assertTrue(annotated.spanStyles.any {
+            it.start == origStart &&
+                it.end == origStart + 1 &&
                 it.item.background == Color.Yellow
         })
     }
@@ -151,6 +176,24 @@ class FocusedCorrectionFormatTest {
         assertTrue(ultraNarrow.original.contains("kせ"))
         assertEquals("", ultraNarrow.arrow)
         assertEquals("", ultraNarrow.changed)
+    }
+
+    @Test
+    fun appliedWideMaxContextMaximizesOriginalAndFixesReplacementContextToOne() {
+        val source = "明日の午後の会議の資料をおkせりしますよろしく"
+        val replacement = "明日の午後の会議の資料をおかえりしますよろしく"
+        val parts = FocusedCorrectionFormat.fitApplied(
+            source = source,
+            replacement = replacement,
+            ellipsis = "",
+            maxContextChars = maxOf(source.length, replacement.length),
+            replacementContextChars = 1
+        ) { candidate ->
+            candidate.text.length <= 21
+        }
+        assertTrue(parts.original.contains("おkせりします"))
+        assertEquals("おかえり", parts.before + parts.changed + parts.after)
+        assertEquals("かえ", parts.changed)
     }
 
     private fun isValidSurrogatePosition(text: String, ch: Char): Boolean {

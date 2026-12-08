@@ -10,7 +10,9 @@ import java.text.BreakIterator
 import java.util.Locale
 
 internal data class FocusedCorrectionParts(
-    val original: String,
+    val origBefore: String,
+    val origChanged: String,
+    val origAfter: String,
     val arrow: String,
     val before: String,
     val changed: String,
@@ -18,19 +20,74 @@ internal data class FocusedCorrectionParts(
     val clippedLeft: Boolean = false,
     val clippedRight: Boolean = false
 ) {
+    constructor(
+        original: String,
+        arrow: String,
+        before: String,
+        changed: String,
+        after: String,
+        clippedLeft: Boolean = false,
+        clippedRight: Boolean = false
+    ) : this(
+        origBefore = original,
+        origChanged = "",
+        origAfter = "",
+        arrow = arrow,
+        before = before,
+        changed = changed,
+        after = after,
+        clippedLeft = clippedLeft,
+        clippedRight = clippedRight
+    )
+
+    val original: String
+        get() = origBefore + origChanged + origAfter
+
     val text: String
         get() = original + arrow + before + changed + after
 
     fun toAnnotatedString(
         originalColor: Color,
         targetColor: Color,
-        highlightBackground: Color
+        highlightBackground: Color,
+        originalHighlightBackground: Color = highlightBackground
     ): AnnotatedString = buildAnnotatedString {
-        if (original.isNotEmpty()) {
+        append(toOriginalAnnotatedString(originalColor, originalHighlightBackground))
+        append(toReplacementAnnotatedString(originalColor, targetColor, highlightBackground))
+    }
+
+    fun toOriginalAnnotatedString(
+        originalColor: Color,
+        originalHighlightBackground: Color
+    ): AnnotatedString = buildAnnotatedString {
+        if (origBefore.isNotEmpty()) {
             withStyle(SpanStyle(color = originalColor)) {
-                append(original)
+                append(origBefore)
             }
         }
+        if (origChanged.isNotEmpty()) {
+            withStyle(
+                SpanStyle(
+                    color = originalColor,
+                    fontWeight = FontWeight.SemiBold,
+                    background = originalHighlightBackground
+                )
+            ) {
+                append(origChanged)
+            }
+        }
+        if (origAfter.isNotEmpty()) {
+            withStyle(SpanStyle(color = originalColor)) {
+                append(origAfter)
+            }
+        }
+    }
+
+    fun toReplacementAnnotatedString(
+        originalColor: Color,
+        targetColor: Color,
+        highlightBackground: Color
+    ): AnnotatedString = buildAnnotatedString {
         if (arrow.isNotEmpty()) {
             withStyle(SpanStyle(color = originalColor)) {
                 append(arrow)
@@ -91,7 +148,7 @@ internal object FocusedCorrectionFormat {
         replacement: String,
         ellipsis: String = ELLIPSIS,
         fits: (FocusedCorrectionParts) -> Boolean
-    ): FocusedCorrectionParts = fitInternal(source, replacement, preferOriginalOnTightFit = false, ellipsis = ellipsis, fits = fits)
+    ): FocusedCorrectionParts = fitInternal(source, replacement, preferOriginalOnTightFit = false, maxContextChars = 3, ellipsis = ellipsis, fits = fits)
 
     /**
      * Fits a diff for an already-applied correction where the editor already shows [replacement].
@@ -101,13 +158,25 @@ internal object FocusedCorrectionFormat {
         source: String,
         replacement: String,
         ellipsis: String = ELLIPSIS,
+        maxContextChars: Int = 6,
+        replacementContextChars: Int? = null,
         fits: (FocusedCorrectionParts) -> Boolean
-    ): FocusedCorrectionParts = fitInternal(source, replacement, preferOriginalOnTightFit = true, ellipsis = ellipsis, fits = fits)
+    ): FocusedCorrectionParts = fitInternal(
+        source = source,
+        replacement = replacement,
+        preferOriginalOnTightFit = true,
+        maxContextChars = maxContextChars,
+        replacementContextChars = replacementContextChars,
+        ellipsis = ellipsis,
+        fits = fits
+    )
 
     private fun fitInternal(
         source: String,
         replacement: String,
         preferOriginalOnTightFit: Boolean,
+        maxContextChars: Int,
+        replacementContextChars: Int? = null,
         ellipsis: String,
         fits: (FocusedCorrectionParts) -> Boolean
     ): FocusedCorrectionParts {
@@ -123,8 +192,8 @@ internal object FocusedCorrectionFormat {
 
         // 1. Prefer spaced "…誤 → 正…" and compact "…誤→正…" while keeping surrounding context.
         for (arrow in listOf(" → ", "→")) {
-            for (ctx in 3 downTo 1) {
-                val cand = buildCandidate(a, b, hunk, ctx, Int.MAX_VALUE, arrow, ellipsis)
+            for (ctx in maxContextChars downTo 1) {
+                val cand = buildCandidate(a, b, hunk, ctx, Int.MAX_VALUE, arrow, ellipsis, replacementContextChars)
                 if (fits(cand)) return cand
             }
         }
@@ -133,7 +202,9 @@ internal object FocusedCorrectionFormat {
         val zeroWithEllipses = buildCandidate(a, b, hunk, 0, Int.MAX_VALUE, "→", ellipsis)
         if (fits(zeroWithEllipses)) return zeroWithEllipses
         val bareZero = FocusedCorrectionParts(
-            original = a.subList(hunk.aStart, hunk.aEnd).joinToString(""),
+            origBefore = "",
+            origChanged = a.subList(hunk.aStart, hunk.aEnd).joinToString(""),
+            origAfter = "",
             arrow = "→",
             before = "",
             changed = b.subList(hunk.bStart, hunk.bEnd).joinToString(""),
@@ -155,14 +226,34 @@ internal object FocusedCorrectionFormat {
             // segment because the editor already displays the corrected text.
             for (ctx in 2 downTo 0) {
                 val win = buildSideWindow(a, hunk.aStart, hunk.aEnd, ctx, Int.MAX_VALUE, ellipsis)
-                val cand = FocusedCorrectionParts(win.joined, "", "", "", "", win.clippedLeft, win.clippedRight)
+                val cand = FocusedCorrectionParts(
+                    origBefore = win.before,
+                    origChanged = win.changed,
+                    origAfter = win.after,
+                    arrow = "",
+                    before = "",
+                    changed = "",
+                    after = "",
+                    clippedLeft = win.clippedLeft,
+                    clippedRight = win.clippedRight
+                )
                 if (fits(cand)) return cand
             }
             for (cap in DIFF_CAPS) {
                 val aChangedLen = hunk.aEnd - hunk.aStart
                 if (aChangedLen <= cap) continue
                 val win = buildSideWindow(a, hunk.aStart, hunk.aEnd, 0, cap, ellipsis)
-                val cand = FocusedCorrectionParts(win.joined, "", "", "", "", win.clippedLeft, win.clippedRight)
+                val cand = FocusedCorrectionParts(
+                    origBefore = win.before,
+                    origChanged = win.changed,
+                    origAfter = win.after,
+                    arrow = "",
+                    before = "",
+                    changed = "",
+                    after = "",
+                    clippedLeft = win.clippedLeft,
+                    clippedRight = win.clippedRight
+                )
                 if (fits(cand)) return cand
             }
             val tail = fitTailWindow(a, hunk.aEnd, ellipsis, fits)
@@ -239,12 +330,16 @@ internal object FocusedCorrectionFormat {
         contextChars: Int,
         maxChangedChars: Int,
         arrow: String,
-        ellipsis: String
+        ellipsis: String,
+        replacementContextChars: Int? = null
     ): FocusedCorrectionParts {
         val origWin = buildSideWindow(a, hunk.aStart, hunk.aEnd, contextChars, maxChangedChars, ellipsis)
-        val replWin = buildSideWindow(b, hunk.bStart, hunk.bEnd, contextChars, maxChangedChars, ellipsis)
+        val replCtx = replacementContextChars?.let { contextChars.coerceAtMost(it) } ?: contextChars
+        val replWin = buildSideWindow(b, hunk.bStart, hunk.bEnd, replCtx, maxChangedChars, ellipsis)
         return FocusedCorrectionParts(
-            original = origWin.joined,
+            origBefore = origWin.before,
+            origChanged = origWin.changed,
+            origAfter = origWin.after,
             arrow = arrow,
             before = replWin.before,
             changed = replWin.changed,

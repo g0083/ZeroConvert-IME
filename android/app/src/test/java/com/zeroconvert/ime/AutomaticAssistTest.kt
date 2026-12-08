@@ -23,7 +23,11 @@ class AutomaticAssistTest {
             val applied = SharedAssistPolicy.requestPlan(correction, prediction, true,
                 "しますた", policy = RustAssistPolicy)
             assertFalse(applied.correction)
-            assertEquals(prediction, applied.prediction)
+            assertFalse(applied.prediction)
+            val revertActive = SharedAssistPolicy.requestPlan(correction, prediction, false,
+                "これからもよろ", policy = RustAssistPolicy, revertAvailable = true)
+            assertEquals(correction, revertActive.correction)
+            assertFalse(revertActive.prediction)
         }
     }
 

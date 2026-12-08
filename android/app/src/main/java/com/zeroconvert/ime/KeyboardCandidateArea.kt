@@ -21,6 +21,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material3.Icon
@@ -535,80 +536,79 @@ fun KeyboardAssistBar(
             val textStyle = LocalTextStyle.current.copy(fontSize = fontSize)
             if (showAppliedDiff) {
                 val applied = appliedCorrection!!
-                val originalColor = palette.textPrimary.copy(alpha = 0.78f)
-                val highlightBg = palette.warningAmber.copy(alpha = 0.24f)
-                val renderedApplied = remember(
-                    label,
-                    applied.originalReading,
-                    applied.appliedSurface,
-                    availableWidth,
-                    textStyle,
-                    density.density,
-                    density.fontScale,
-                    palette.warningAmber,
-                    originalColor,
-                    palette.textPrimary,
-                    highlightBg
-                ) {
-                    val toAnnotated: (String, FocusedCorrectionParts) -> AnnotatedString = { prefix, parts ->
-                        buildAnnotatedString {
-                            if (prefix.isNotEmpty()) {
-                                withStyle(SpanStyle(color = palette.warningAmber)) {
-                                    append(prefix)
-                                }
-                            }
-                            append(
-                                parts.toAnnotatedString(
-                                    originalColor = originalColor,
-                                    targetColor = palette.textPrimary,
-                                    highlightBackground = highlightBg
-                                )
-                            )
-                        }
-                    }
-                    val fullParts = FocusedCorrectionFormat.fitApplied(applied.originalReading, applied.appliedSurface, ellipsis = "") { true }
-                    val effectiveAppliedLabel = if (availableWidth < 0 || label.isEmpty()) {
-                        label
-                    } else {
-                        val fitsWithLabel = measurer.measure(
-                            toAnnotated(label, fullParts),
-                            textStyle,
-                            softWrap = false,
-                            maxLines = 1
-                        ).size.width <= availableWidth
-                        if (fitsWithLabel) label else ""
-                    }
-                    val parts = if (availableWidth < 0) {
-                        fullParts
-                    } else {
-                        FocusedCorrectionFormat.fitApplied(applied.originalReading, applied.appliedSurface, ellipsis = "") { candidate ->
-                            measurer.measure(
-                                toAnnotated(effectiveAppliedLabel, candidate),
-                                textStyle,
-                                softWrap = false,
-                                maxLines = 1
-                            ).size.width <= availableWidth
-                        }
-                    }
-                    toAnnotated(effectiveAppliedLabel, parts) to parts
+                val trailingAfterApplied = if (reading.startsWith(applied.appliedSurface) && reading.length > applied.appliedSurface.length) {
+                    reading.removePrefix(applied.appliedSurface)
+                } else {
+                    ""
                 }
-                val (renderedAppliedText, appliedParts) = renderedApplied
+                val displayOriginal = applied.originalReading + trailingAfterApplied
+                val displayApplied = applied.appliedSurface + trailingAfterApplied
                 val appliedClickAction: Pair<String, () -> Unit>? = when {
                     onConfirmAppliedCorrection != null -> "補正を確定" to onConfirmAppliedCorrection
                     commitReading != null -> "そのまま確定" to commitReading
                     else -> null
                 }
-                Text(
-                    text = renderedAppliedText,
-                    fontSize = fontSize,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Clip,
+                val color = palette.warningAmber
+                val textFontSize = 14.sp
+                val iconSizeDp = 14.dp
+                val titleGapDp = 4.dp
+                val originalColor = palette.textPrimary.copy(alpha = 0.72f)
+                val highlightBg = color.copy(alpha = 0.24f)
+                val parts = remember(displayOriginal, displayApplied) {
+                    FocusedCorrectionFormat.fitApplied(
+                        displayOriginal,
+                        displayApplied,
+                        ellipsis = "",
+                        maxContextChars = maxOf(displayOriginal.length, displayApplied.length),
+                        replacementContextChars = 1
+                    ) { true }
+                }
+                val origAnnotated = remember(parts, originalColor, highlightBg) {
+                    parts.toOriginalAnnotatedString(
+                        originalColor = originalColor,
+                        originalHighlightBackground = highlightBg
+                    )
+                }
+                val replAnnotated = remember(parts, originalColor, palette.textPrimary, highlightBg) {
+                    parts.toReplacementAnnotatedString(
+                        originalColor = originalColor,
+                        targetColor = palette.textPrimary,
+                        highlightBackground = highlightBg
+                    )
+                }
+                val origScrollState = rememberScrollState()
+                val origTextLayoutRef = remember { arrayOfNulls<androidx.compose.ui.text.TextLayoutResult>(1) }
+                val origFocusStartIndex = parts.origBefore.length
+                LaunchedEffect(applied.originalReading, applied.appliedSurface) {
+                    if (origFocusStartIndex <= 2) {
+                        if (origScrollState.value != 0) {
+                            origScrollState.scrollTo(0)
+                        }
+                    } else {
+                        val layout = origTextLayoutRef[0]
+                        if (layout != null && origFocusStartIndex in 0..layout.layoutInput.text.length) {
+                            val leftPx = layout.getHorizontalPosition(origFocusStartIndex, usePrimaryDirection = true).toInt()
+                            val target = (leftPx - 24).coerceIn(0, origScrollState.maxValue)
+                            if (origScrollState.value != target) {
+                                origScrollState.scrollTo(target)
+                            }
+                        } else if (origScrollState.value != 0) {
+                            origScrollState.scrollTo(0)
+                        }
+                    }
+                }
+                val fadeLeft = true
+                val fadeRight by remember(origScrollState) {
+                    derivedStateOf { origScrollState.canScrollForward }
+                }
+                val canScrollBack by remember(origScrollState) {
+                    derivedStateOf { origScrollState.canScrollBackward }
+                }
+                Surface(
+                    color = color.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
-                        .fadingHorizontalEdges(
-                            fadeLeft = appliedParts.clippedLeft,
-                            fadeRight = appliedParts.clippedRight
-                        )
+                        .fillMaxSize()
                         .then(
                             if (appliedClickAction == null) {
                                 Modifier
@@ -618,8 +618,66 @@ fun KeyboardAssistBar(
                                 }
                             }
                         )
-                        .padding(vertical = 4.dp)
-                )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(titleGapDp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "補正済み",
+                                tint = color,
+                                modifier = Modifier.size(iconSizeDp)
+                            )
+                            Text(
+                                text = ":",
+                                color = color,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .fadingHorizontalEdges(
+                                        fadeLeft = fadeLeft,
+                                        fadeRight = fadeRight,
+                                        fadeWidth = if (canScrollBack || fadeRight) 12.dp else 8.dp
+                                    )
+                                    .horizontalScroll(origScrollState),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = origAnnotated,
+                                    fontSize = textFontSize,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Visible,
+                                    onTextLayout = { origTextLayoutRef[0] = it }
+                                )
+                            }
+                            if (replAnnotated.isNotEmpty()) {
+                                Text(
+                                    text = replAnnotated,
+                                    fontSize = textFontSize,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Clip
+                                )
+                            }
+                        }
+                    }
+                }
             } else {
                 val caretReservePx = with(density) { 2.dp.roundToPx() }
                 val textAvailableWidth = if (availableWidth >= 0) (availableWidth - caretReservePx).coerceAtLeast(0) else -1
@@ -932,11 +990,11 @@ fun KeyboardAssistBar(
         if (reading.isNotEmpty() && correctionApplied) {
             Row(
                 modifier = Modifier
-                    .width(80.dp)
                     .fillMaxHeight()
                     .semantics(mergeDescendants = true) { contentDescription = "補正を取り消す" }
                     .pointerDownHaptic()
-                    .clickable(onClick = onUndo),
+                    .clickable(onClick = onUndo)
+                    .padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1237,7 +1295,8 @@ internal fun ReadingAndAssistContentRow(
         val measurer = rememberTextMeasurer()
         val density = LocalDensity.current
         val showAppliedDiff = reading.isNotEmpty() && correctionApplied && appliedCorrection != null
-        val hasAssist = reading.isNotEmpty() && assist != null
+        val effectiveAssist = assist?.takeUnless { correctionApplied && it.type == AiAssistType.PREDICTION }
+        val hasAssist = reading.isNotEmpty() && effectiveAssist != null
         val expandReading = !hasAssist
         val commitReading = onCommitReading.takeIf { reading.isNotEmpty() }
         BoxWithConstraints(
@@ -1250,80 +1309,79 @@ internal fun ReadingAndAssistContentRow(
             val textStyle = LocalTextStyle.current.copy(fontSize = fontSize)
             if (showAppliedDiff) {
                 val applied = appliedCorrection!!
-                val originalColor = palette.textPrimary.copy(alpha = 0.78f)
-                val highlightBg = palette.warningAmber.copy(alpha = 0.24f)
-                val renderedApplied = remember(
-                    label,
-                    applied.originalReading,
-                    applied.appliedSurface,
-                    availableWidth,
-                    textStyle,
-                    density.density,
-                    density.fontScale,
-                    palette.warningAmber,
-                    originalColor,
-                    palette.textPrimary,
-                    highlightBg
-                ) {
-                    val toAnnotated: (String, FocusedCorrectionParts) -> AnnotatedString = { prefix, parts ->
-                        buildAnnotatedString {
-                            if (prefix.isNotEmpty()) {
-                                withStyle(SpanStyle(color = palette.warningAmber)) {
-                                    append(prefix)
-                                }
-                            }
-                            append(
-                                parts.toAnnotatedString(
-                                    originalColor = originalColor,
-                                    targetColor = palette.textPrimary,
-                                    highlightBackground = highlightBg
-                                )
-                            )
-                        }
-                    }
-                    val fullParts = FocusedCorrectionFormat.fitApplied(applied.originalReading, applied.appliedSurface, ellipsis = "") { true }
-                    val effectiveAppliedLabel = if (availableWidth < 0 || label.isEmpty()) {
-                        label
-                    } else {
-                        val fitsWithLabel = measurer.measure(
-                            toAnnotated(label, fullParts),
-                            textStyle,
-                            softWrap = false,
-                            maxLines = 1
-                        ).size.width <= availableWidth
-                        if (fitsWithLabel) label else ""
-                    }
-                    val parts = if (availableWidth < 0) {
-                        fullParts
-                    } else {
-                        FocusedCorrectionFormat.fitApplied(applied.originalReading, applied.appliedSurface, ellipsis = "") { candidate ->
-                            measurer.measure(
-                                toAnnotated(effectiveAppliedLabel, candidate),
-                                textStyle,
-                                softWrap = false,
-                                maxLines = 1
-                            ).size.width <= availableWidth
-                        }
-                    }
-                    toAnnotated(effectiveAppliedLabel, parts) to parts
+                val trailingAfterApplied = if (reading.startsWith(applied.appliedSurface) && reading.length > applied.appliedSurface.length) {
+                    reading.removePrefix(applied.appliedSurface)
+                } else {
+                    ""
                 }
-                val (renderedAppliedText, appliedParts) = renderedApplied
+                val displayOriginal = applied.originalReading + trailingAfterApplied
+                val displayApplied = applied.appliedSurface + trailingAfterApplied
                 val appliedClickAction: Pair<String, () -> Unit>? = when {
                     onConfirmAppliedCorrection != null -> "補正を確定" to onConfirmAppliedCorrection
                     commitReading != null -> "そのまま確定" to commitReading
                     else -> null
                 }
-                Text(
-                    text = renderedAppliedText,
-                    fontSize = fontSize,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Clip,
+                val color = palette.warningAmber
+                val textFontSize = 14.sp
+                val iconSizeDp = 14.dp
+                val titleGapDp = 4.dp
+                val originalColor = palette.textPrimary.copy(alpha = 0.72f)
+                val highlightBg = color.copy(alpha = 0.24f)
+                val parts = remember(displayOriginal, displayApplied) {
+                    FocusedCorrectionFormat.fitApplied(
+                        displayOriginal,
+                        displayApplied,
+                        ellipsis = "",
+                        maxContextChars = maxOf(displayOriginal.length, displayApplied.length),
+                        replacementContextChars = 1
+                    ) { true }
+                }
+                val origAnnotated = remember(parts, originalColor, highlightBg) {
+                    parts.toOriginalAnnotatedString(
+                        originalColor = originalColor,
+                        originalHighlightBackground = highlightBg
+                    )
+                }
+                val replAnnotated = remember(parts, originalColor, palette.textPrimary, highlightBg) {
+                    parts.toReplacementAnnotatedString(
+                        originalColor = originalColor,
+                        targetColor = palette.textPrimary,
+                        highlightBackground = highlightBg
+                    )
+                }
+                val origScrollState = rememberScrollState()
+                val origTextLayoutRef = remember { arrayOfNulls<androidx.compose.ui.text.TextLayoutResult>(1) }
+                val origFocusStartIndex = parts.origBefore.length
+                LaunchedEffect(applied.originalReading, applied.appliedSurface) {
+                    if (origFocusStartIndex <= 2) {
+                        if (origScrollState.value != 0) {
+                            origScrollState.scrollTo(0)
+                        }
+                    } else {
+                        val layout = origTextLayoutRef[0]
+                        if (layout != null && origFocusStartIndex in 0..layout.layoutInput.text.length) {
+                            val leftPx = layout.getHorizontalPosition(origFocusStartIndex, usePrimaryDirection = true).toInt()
+                            val target = (leftPx - 24).coerceIn(0, origScrollState.maxValue)
+                            if (origScrollState.value != target) {
+                                origScrollState.scrollTo(target)
+                            }
+                        } else if (origScrollState.value != 0) {
+                            origScrollState.scrollTo(0)
+                        }
+                    }
+                }
+                val fadeLeft = true
+                val fadeRight by remember(origScrollState) {
+                    derivedStateOf { origScrollState.canScrollForward }
+                }
+                val canScrollBack by remember(origScrollState) {
+                    derivedStateOf { origScrollState.canScrollBackward }
+                }
+                Surface(
+                    color = color.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
-                        .fadingHorizontalEdges(
-                            fadeLeft = appliedParts.clippedLeft,
-                            fadeRight = appliedParts.clippedRight
-                        )
+                        .fillMaxSize()
                         .then(
                             if (appliedClickAction == null) {
                                 Modifier
@@ -1333,8 +1391,66 @@ internal fun ReadingAndAssistContentRow(
                                 }
                             }
                         )
-                        .padding(vertical = 4.dp)
-                )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(titleGapDp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "補正済み",
+                                tint = color,
+                                modifier = Modifier.size(iconSizeDp)
+                            )
+                            Text(
+                                text = ":",
+                                color = color,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .fadingHorizontalEdges(
+                                        fadeLeft = fadeLeft,
+                                        fadeRight = fadeRight,
+                                        fadeWidth = if (canScrollBack || fadeRight) 12.dp else 8.dp
+                                    )
+                                    .horizontalScroll(origScrollState),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = origAnnotated,
+                                    fontSize = textFontSize,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Visible,
+                                    onTextLayout = { origTextLayoutRef[0] = it }
+                                )
+                            }
+                            if (replAnnotated.isNotEmpty()) {
+                                Text(
+                                    text = replAnnotated,
+                                    fontSize = textFontSize,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Clip
+                                )
+                            }
+                        }
+                    }
+                }
             } else {
                 val caretReservePx = with(density) { 2.dp.roundToPx() }
                 val textAvailableWidth = if (availableWidth >= 0) (availableWidth - caretReservePx).coerceAtLeast(0) else -1
@@ -1455,7 +1571,8 @@ internal fun ReadingAndAssistContentRow(
             modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 2.dp),
             contentAlignment = Alignment.CenterEnd
         ) {
-            if (reading.isNotEmpty() && assist != null) {
+            if (reading.isNotEmpty() && effectiveAssist != null) {
+                val assist = effectiveAssist
                 val isTypo = assist.type == AiAssistType.TYPO_CORRECTION
                 val title = if (isTypo) "補正" else "先読み"
                 val color = if (isTypo) palette.warningAmber else palette.primaryAccentSoft
@@ -1648,11 +1765,11 @@ internal fun ReadingAndAssistContentRow(
         if (reading.isNotEmpty() && correctionApplied) {
             Row(
                 modifier = Modifier
-                    .width(72.dp)
                     .fillMaxHeight()
                     .semantics(mergeDescendants = true) { contentDescription = "補正を取り消す" }
                     .pointerDownHaptic()
-                    .clickable(onClick = onUndo),
+                    .clickable(onClick = onUndo)
+                    .padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {

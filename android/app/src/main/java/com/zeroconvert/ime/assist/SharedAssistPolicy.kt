@@ -16,10 +16,12 @@ object SharedAssistPolicy {
 
     fun requestPlan(correctionEnabled: Boolean, predictionEnabled: Boolean, applied: Boolean,
                     reading: String, baselineReading: String = "",
-                    policy: AssistPolicyTransport = native): RequestPlan {
+                    policy: AssistPolicyTransport = native,
+                    revertAvailable: Boolean = applied): RequestPlan {
         val reply = policy.request(JSONObject().put("op", "plan")
             .put("correctionEnabled", correctionEnabled).put("predictionEnabled", predictionEnabled)
-            .put("applied", applied).put("reading", reading).put("baselineReading", baselineReading))
+            .put("applied", applied).put("revertAvailable", revertAvailable)
+            .put("reading", reading).put("baselineReading", baselineReading))
         return RequestPlan(reply.getBoolean("correction"), reply.getBoolean("prediction"))
     }
 

@@ -583,7 +583,7 @@ impl TextServiceFactory {
         {
             return Ok(());
         }
-        let (owner, context, composition, raw_input, candidates, corrected, applied) = {
+        let (owner, context, composition, raw_input, candidates, correction_applied, revert_available, applied) = {
             let service = self.borrow()?;
             let state = service.borrow_composition()?;
             if !eligible(&state)
@@ -609,7 +609,8 @@ impl TextServiceFactory {
                 state.tip_composition.clone().context("No composition")?,
                 state.raw_input.clone(),
                 state.candidates.clone(),
-                suppress_correction || state.typo.correction.is_applied(),
+                state.typo.correction.is_applied(),
+                state.typo.correction.can_revert(),
                 state.typo.applied.clone(),
             )
         };
@@ -618,7 +619,7 @@ impl TextServiceFactory {
         }
         // Direct replacement changes the input-ledger epoch. Resend context now,
         // before capturing its revision, rather than invalidating our own result.
-        if corrected {
+        if suppress_correction || correction_applied {
             let preview = self.borrow()?.borrow_composition()?.preview.clone();
             self.update_context(&preview)?;
         }
@@ -628,10 +629,11 @@ impl TextServiceFactory {
             .and_then(|surface| candidates.prediction_readings.get(surface))
             .cloned()
             .unwrap_or_default();
-        let plan = shared::assist_policy::request_plan(
-            config.general.experimental_typo_correction && !translation,
+        let plan = shared::assist_policy::request_plan_for_state(
+            config.general.experimental_typo_correction && !translation && !suppress_correction,
             config.general.experimental_ai_assist && !translation,
-            corrected,
+            correction_applied,
+            revert_available,
             &candidates.hiragana,
             &baseline_reading,
         );
