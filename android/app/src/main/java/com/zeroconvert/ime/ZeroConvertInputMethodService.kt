@@ -3667,7 +3667,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
     }
 
     private fun applyPromotedEnglishLivePreview(
-        connection: InputConnection,
+        connection: android.view.inputmethod.InputConnection,
         surface: String,
         correction: com.zeroconvert.ime.assist.AiAssistResult?,
         rangeConversion: Boolean,
