@@ -1057,7 +1057,7 @@ object WindowsEngine {
                baselineReading: String = "", rawInput: String = "", touchHints: String = "",
                inputMode: String = "", autoCorrectionStrength: String = "standard",
                originReading: String = "", originRaw: String = "", originTouchHints: String = "",
-               appliedPrefix: String = ""): AiAssistResult? {
+               appliedPrefix: String = "", englishFallbackEnabled: Boolean = true): AiAssistResult? {
         if (!ready) return null
         val requestJson = JSONObject().put("op", op)
             .put("revision", (inference.revision shl 32) xor AssistVocabulary.revision)
@@ -1075,6 +1075,7 @@ object WindowsEngine {
             if (originRaw.isNotEmpty()) requestJson.put("originRaw", originRaw)
             if (originTouchHints.isNotEmpty()) requestJson.put("originTouchHints", originTouchHints)
             if (appliedPrefix.isNotEmpty()) requestJson.put("appliedPrefix", appliedPrefix)
+            requestJson.put("englishFallbackEnabled", englishFallbackEnabled)
         }
         val raw = assistReply(nativeAssist(requestJson.toString(),
             CompletionHost(inference))) ?: return null

@@ -41,6 +41,7 @@ static ASSIST_REQUEST_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::co
 static JEV_CONVERSION_ENABLED: AtomicBool = AtomicBool::new(false);
 static AI_ASSIST_ENABLED: AtomicBool = AtomicBool::new(false);
 static TYPO_CORRECTION_ENABLED: AtomicBool = AtomicBool::new(false);
+static ENGLISH_FALLBACK_CORRECTION_ENABLED: AtomicBool = AtomicBool::new(true);
 static AUTO_TYPO_CORRECTION_STRENGTH: AtomicU8 =
     AtomicU8::new(shared::assist_policy::AutoTypoCorrectionStrength::Standard.to_u8());
 static TRANSLATION_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -106,6 +107,10 @@ fn reload_ai_assist_from_settings(config: &AppConfig) {
     AI_ASSIST_ENABLED.store(enabled, Ordering::Relaxed);
     let correction_enabled = config.general.experimental_typo_correction;
     TYPO_CORRECTION_ENABLED.store(correction_enabled, Ordering::Relaxed);
+    ENGLISH_FALLBACK_CORRECTION_ENABLED.store(
+        config.general.english_fallback_correction,
+        Ordering::Relaxed,
+    );
     let auto_correction = config.general.auto_typo_correction;
     AUTO_TYPO_CORRECTION_STRENGTH.store(auto_correction.to_u8(), Ordering::Relaxed);
     let is_lm_studio = config.general.experimental_ai_engine == "lm_studio";
@@ -146,6 +151,7 @@ fn current_assist_config() -> AiAssistConfig {
             shared::PREDICTION_SERVER_PORT
         },
         prediction_port: shared::PREDICTION_SERVER_PORT,
+        english_fallback_enabled: ENGLISH_FALLBACK_CORRECTION_ENABLED.load(Ordering::Relaxed),
     }
 }
 

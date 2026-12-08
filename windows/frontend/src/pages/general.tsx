@@ -61,6 +61,7 @@ type GeneralConfigState = {
     jev_conversion: boolean;
     predictive_conversion: boolean;
     experimental_typo_correction: boolean;
+    english_fallback_correction: boolean;
     auto_typo_correction: AutoTypoCorrectionStrength;
     experimental_ai_assist: boolean;
     experimental_translation: boolean;
@@ -96,6 +97,7 @@ const DEFAULT_GENERAL_CONFIG: GeneralConfigState = {
     jev_conversion: false,
     predictive_conversion: false,
     experimental_typo_correction: true,
+    english_fallback_correction: true,
     auto_typo_correction: "standard",
     experimental_ai_assist: true,
     experimental_translation: false,
@@ -242,6 +244,7 @@ const normalizeGeneralConfig = (value?: Record<string, unknown>): GeneralConfigS
         next.numpad_input = DEFAULT_GENERAL_CONFIG.numpad_input;
     }
     next.auto_typo_correction = normalizeAutoTypoCorrectionStrength(value?.auto_typo_correction);
+    next.english_fallback_correction = value?.english_fallback_correction ?? true;
     next.auto_commit_live_conversion = normalizeAutoCommitLiveConversionMode(value?.auto_commit_live_conversion);
     next.live_conversion_reading_vertical_adjustment =
         clampLiveConversionReadingVerticalAdjustment(value?.live_conversion_reading_vertical_adjustment);
@@ -657,6 +660,11 @@ export const General = ({ page }: { page: "input" | "conversion" | "keys" | "adv
                     <SettingsRow label="タイポ補正" description="打鍵の補正規則とZeroCon Modelで誤入力を補正します。通常変換で補正できなかった入力は、モデルによる補正候補を提案します。補正候補はTabキーで反映できます。" htmlFor="dictionary-typo-correction">
                         <Switch id="dictionary-typo-correction" checked={generalValue.experimental_typo_correction} onCheckedChange={(value) => void updateGeneralConfig("experimental_typo_correction", value)} />
                     </SettingsRow>
+                    {generalValue.experimental_typo_correction && (
+                        <SettingsRow label="英単語補正" description="日本語モードでそのまま打った英単語や日英混在の入力を英語候補として提案・予測補完します。" htmlFor="english-fallback-correction">
+                            <Switch id="english-fallback-correction" checked={generalValue.english_fallback_correction} onCheckedChange={(value) => void updateGeneralConfig("english_fallback_correction", value)} />
+                        </SettingsRow>
+                    )}
                     {generalValue.experimental_typo_correction && (
                         <SettingsRow label="補正候補を自動で反映" description="確信度の高いタイポ補正や学習済みの補正を自動で読みに反映する強さを選びます。確定前なら打ち進めたあとでもEscキーで補正箇所だけ元に戻せます。" htmlFor="auto-typo-correction">
                             <Select value={generalValue.auto_typo_correction} onValueChange={(value) => void updateGeneralConfig("auto_typo_correction", normalizeAutoTypoCorrectionStrength(value))}>
