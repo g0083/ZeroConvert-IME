@@ -22,8 +22,7 @@ pub const SOURCE_SHA256: &str = "dffae8066b78dce0a6667cf5f58e567054f902674667090
 pub const SOURCE_BYTES: u64 = 1_494_836;
 pub const SOURCE_LICENSE: &str =
     "CC BY-SA 4.0 (wordfreq data, https://creativecommons.org/licenses/by-sa/4.0/)";
-pub const SOURCE_ATTRIBUTION: &str =
-    "Frequency data from wordfreq 3.1.1 by Robyn Speer (Luminoso), filtered and re-ranked on device";
+pub const SOURCE_ATTRIBUTION: &str = "Frequency data from wordfreq 3.1.1 by Robyn Speer (Luminoso), filtered and re-ranked on device";
 
 pub const CACHE_FILENAME: &str = "english-words.txt";
 pub const CACHE_HEADER: &str = "# zerocon-english-dictionary v1";
@@ -168,6 +167,7 @@ const DENIED_WORDS: &[&str] = &[
 /// enough to be the only match (`kub`, `chatg`, `ll`).
 const SUPPLEMENT_WORDS: &[&str] = &[
     "ai",
+    "android",
     "api",
     "apis",
     "app",
@@ -397,6 +397,17 @@ impl Catalog {
 
     pub fn words(&self) -> &[String] {
         &self.words
+    }
+
+    /// Built-in modern/technical vocabulary used as a lightweight fallback before
+    /// the downloaded 30,000-word cache is available.
+    pub fn supplement() -> Self {
+        Self::from_ranked_words(
+            SUPPLEMENT_WORDS
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect(),
+        )
     }
 
     /// Dictionary membership check used by the commit-time learning rule.

@@ -27,6 +27,7 @@ data class AiAssistResult(
     val autoApply: Boolean = false,
     val sourceSurface: String = "",
     val revertToOrigin: Boolean = false,
+    val promoteToTopCandidate: Boolean = false,
 )
 
 object AiAssistManager {

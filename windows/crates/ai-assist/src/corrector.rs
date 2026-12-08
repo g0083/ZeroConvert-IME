@@ -79,6 +79,115 @@ fn has_floating_ascii(input: &str) -> bool {
     })
 }
 
+fn is_single_trailing_ascii_only(input: &str) -> bool {
+    let mut chars = input.trim().chars();
+    let Some(last) = chars.next_back() else {
+        return false;
+    };
+    let is_alpha = |c: char| {
+        c.is_ascii_alphabetic() || ('ａ'..='ｚ').contains(&c) || ('Ａ'..='Ｚ').contains(&c)
+    };
+    is_alpha(last) && !chars.any(is_alpha)
+}
+
+fn english_catalog_contains(lower: &str) -> bool {
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+    static CACHE: Mutex<Option<(Option<SystemTime>, shared::english_dictionary::Catalog)>> =
+        Mutex::new(None);
+    let path = super::runtime::english_dictionary_path();
+    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let needs_reload = match guard.as_ref() {
+        None => true,
+        Some((cached_mtime, _)) => *cached_mtime != mtime,
+    };
+    if needs_reload {
+        let catalog = mtime
+            .and_then(|_| shared::english_dictionary::load(&path))
+            .unwrap_or_else(shared::english_dictionary::Catalog::supplement);
+        *guard = Some((mtime, catalog));
+    }
+    guard
+        .as_ref()
+        .is_some_and(|(_, catalog)| catalog.contains(lower))
+}
+
+/// Returns true when `raw` is a pure ASCII alphabetic English word (3..=24 chars)
+/// present in the shared English dictionary (downloaded 30k catalog, built-in supplement,
+/// or promoted English learning store).
+pub fn is_english_dictionary_word(raw: &str) -> bool {
+    if !(3..=24).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    let lower = raw.to_ascii_lowercase();
+    english_catalog_contains(&lower) || super::english_learning::is_promoted_english_word(&lower)
+}
+
+/// Evaluates whether an English-dictionary raw key sequence typed in Japanese mode
+/// should be promoted to the top conversion candidate based on its Japanese likelihood.
+pub fn should_promote_english_candidate(
+    raw: &str,
+    input: &str,
+    likelihood: super::keyboard_hybrid::JapaneseLikelihood,
+) -> bool {
+    if !(3..=24).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    if super::reading_check::user_dictionary_contains_reading(input) || known_reading(input) {
+        return false;
+    }
+    if has_floating_ascii(input) {
+        // Guard 3-letter words whose only floating character is a single trailing consonant
+        // (e.g. `and` -> `あんd`, `mat` -> `まt`, `set` -> `せt`) against mid-typing flicker.
+        if raw.len() <= 3 && is_single_trailing_ascii_only(input) {
+            return false;
+        }
+        return likelihood.orig_lm_mean_hundredths <= -400
+            || likelihood.orig_path_score_tenths <= -300;
+    }
+    // Pure-kana readings that happen to spell an English word (e.g. `file` -> `ふぃぇ` vs
+    // `sushi` -> `すし`, `core` -> `これ`) require >= 4 letters and clearly low Japanese likelihood.
+    raw.len() >= 4
+        && (likelihood.orig_lm_mean_hundredths <= -555
+            || (likelihood.orig_lm_mean_hundredths <= -545
+                && likelihood.orig_path_score_tenths <= -130))
+}
+
+fn suggest_english_fallback_candidate(
+    context: &str,
+    reading: &str,
+    baseline: &str,
+    raw: &str,
+    touch_hints: &str,
+    input_mode: &str,
+    config: &AiAssistConfig,
+) -> Option<String> {
+    if !config.enabled || config.engine != "embedded" || !is_english_dictionary_word(raw) {
+        return None;
+    }
+    if baseline.eq_ignore_ascii_case(raw) {
+        return None;
+    }
+    if super::reading_check::user_dictionary_contains_reading(reading) || known_reading(reading) {
+        return None;
+    }
+    if has_floating_ascii(reading) && raw.len() <= 3 && is_single_trailing_ascii_only(reading) {
+        return None;
+    }
+    let response = super::keyboard_hybrid::repair_response_with_hints(
+        context,
+        reading,
+        raw,
+        touch_hints,
+        input_mode,
+        false,
+        true,
+    )?;
+    let likelihood = response.japanese_likelihood?;
+    should_promote_english_candidate(raw, reading, likelihood).then(|| raw.to_owned())
+}
+
 /// True when `cand` appends one or more untyped trailing characters after the
 /// end of `orig` (either as a pure suffix extension like `いちま` -> `いちまい`,
 /// or alongside an earlier edit like `あんAをさいよ` -> `あなをさいよう`).
@@ -126,6 +235,11 @@ pub enum CorrectionOutcome {
         suggestion: TypoSuggestion,
         auto_apply: bool,
         channel_backed: bool,
+    },
+    /// English word typed in Japanese mode whose Japanese conversion likelihood is low.
+    /// Promoted to the top of the conversion candidate list rather than shown as a typo pill.
+    EnglishCandidate {
+        text: String,
     },
 }
 
@@ -226,6 +340,17 @@ pub fn suggest_composition_outcome(
             strength,
             config,
         );
+    }
+    if let Some(english) = suggest_english_fallback_candidate(
+        context,
+        reading,
+        baseline,
+        raw,
+        touch_hints,
+        input_mode,
+        config,
+    ) {
+        return CorrectionOutcome::EnglishCandidate { text: english };
     }
     let Some(suggestion) = suggest_composition_with_input_hints(
         context,
@@ -1829,6 +1954,90 @@ mod tests {
             non_tail.1,
             make(950, 120, 107, -63),
             AutoTypoCorrectionStrength::Conservative,
+        ));
+    }
+
+    #[test]
+    fn english_fallback_promotes_low_likelihood_english_words_without_japanese_false_positives() {
+        let _dict_guard = super::super::USER_DICTIONARY_TEST_LOCK.lock().unwrap();
+        let ll = |lm_mean_h, path_t| super::super::keyboard_hybrid::JapaneseLikelihood {
+            orig_lm_mean_hundredths: lm_mean_h,
+            orig_min_tok_lp_tenths: Some(-110),
+            orig_path_score_tenths: path_t,
+        };
+
+        // Built-in supplement vocabulary recognizes modern tech terms even without external cache.
+        assert!(is_english_dictionary_word("android"));
+        assert!(is_english_dictionary_word("GitHub"));
+        assert!(is_english_dictionary_word("python"));
+        assert!(!is_english_dictionary_word("kyouha"));
+        assert!(!is_english_dictionary_word("an"));
+
+        // Floating-ASCII English words (e.g. android -> あんdろいd, github -> ぎてゅb) promote.
+        assert!(should_promote_english_candidate(
+            "android",
+            "あんdろいd",
+            ll(-471, -898)
+        ));
+        assert!(should_promote_english_candidate(
+            "github",
+            "ぎてゅb",
+            ll(-682, -744)
+        ));
+        assert!(should_promote_english_candidate(
+            "rust",
+            "るst",
+            ll(-600, -837)
+        ));
+
+        // 3-letter single-trailing-consonant prefixes (mid-typing Japanese) stay blocked.
+        assert!(!should_promote_english_candidate(
+            "and",
+            "あんd",
+            ll(-552, -424)
+        ));
+        assert!(!should_promote_english_candidate(
+            "set",
+            "せt",
+            ll(-679, -431)
+        ));
+        assert!(!should_promote_english_candidate(
+            "mat",
+            "まt",
+            ll(-633, -448)
+        ));
+
+        // Pure-kana readings: unnatural Japanese (`file` -> `ふぃぇ`, `gemini` -> `げみに`) promotes,
+        // while natural Japanese words (`sushi` -> `すし`, `core` -> `これ`, `make` -> `まけ`) do not.
+        assert!(should_promote_english_candidate(
+            "file",
+            "ふぃぇ",
+            ll(-565, -254)
+        ));
+        assert!(should_promote_english_candidate(
+            "gemini",
+            "げみに",
+            ll(-547, -141)
+        ));
+        assert!(!should_promote_english_candidate(
+            "sushi",
+            "すし",
+            ll(-533, -39)
+        ));
+        assert!(!should_promote_english_candidate(
+            "core",
+            "これ",
+            ll(-444, -38)
+        ));
+        assert!(!should_promote_english_candidate(
+            "make",
+            "まけ",
+            ll(-498, -77)
+        ));
+        assert!(!should_promote_english_candidate(
+            "tone",
+            "とね",
+            ll(-528, -40)
         ));
     }
 

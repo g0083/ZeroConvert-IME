@@ -40,6 +40,23 @@ pub fn reverse_dictionary_path() -> Option<PathBuf> {
     Some(shared::runtime_assets::dictionary_dir(&install).join("Reverse/reverse-v2.bin"))
 }
 
+pub fn english_dictionary_path() -> PathBuf {
+    if let Some(paths) = PATHS.get() {
+        if let Some(root) = paths.settings.parent() {
+            let direct = shared::english_dictionary::cache_path(root);
+            if direct.is_file() {
+                return direct;
+            }
+            let nested = shared::english_dictionary::cache_path(&root.join("english"));
+            if nested.is_file() {
+                return nested;
+            }
+            return direct;
+        }
+    }
+    shared::english_dictionary::cache_path(&shared::english_dictionary::windows_dictionary_root())
+}
+
 pub trait CompletionBackend {
     fn revision(&self) -> u64 {
         0
