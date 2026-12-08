@@ -53,6 +53,33 @@ fn input_scope_for_cookie(context: &ITfContext, cookie: u32) -> Option<(bool, Op
 }
 
 impl TextServiceFactory {
+    fn is_redundant_same_document_focus(
+        &self,
+        focus: Option<&ITfDocumentMgr>,
+        prevfocus: Option<&ITfDocumentMgr>,
+    ) -> bool {
+        let (Some(focus), Some(prevfocus)) = (focus, prevfocus) else {
+            return false;
+        };
+        if !has_same_com_identity(focus, prevfocus) {
+            return false;
+        }
+        let Ok(top_context) = (unsafe { focus.GetTop() }) else {
+            return false;
+        };
+        let Ok(text_service) = self.borrow() else {
+            return false;
+        };
+        text_service
+            .layout_sink_context
+            .as_ref()
+            .is_some_and(|current| has_same_com_identity(current, &top_context))
+            || text_service
+                .context
+                .as_ref()
+                .is_some_and(|current| has_same_com_identity(current, &top_context))
+    }
+
     pub(crate) fn set_private_input_for_field(&self, private_input: bool) -> Result<()> {
         let previous = std::mem::replace(&mut self.borrow_mut()?.private_input, private_input);
         if previous != private_input {
@@ -223,11 +250,18 @@ impl ITfThreadMgrEventSink_Impl for TextServiceFactory_Impl {
     fn OnSetFocus(
         &self,
         focus: Option<&ITfDocumentMgr>,
-        _prevfocus: Option<&ITfDocumentMgr>,
+        prevfocus: Option<&ITfDocumentMgr>,
     ) -> Result<()> {
         // A modifier key-up can be delivered to the newly focused thread or
         // document instead of this text service.
         self.clear_tracked_modifier_key_state();
+
+        if self.is_redundant_same_document_focus(focus, prevfocus) {
+            tracing::debug!("Ignore redundant OnSetFocus for the same TSF document");
+            self.set_keyboard_disabled_for_document_mgr(focus)?;
+            ensure_ipc_service_for_tsf_event("OnSetFocus");
+            return Ok(());
+        }
 
         // if focus is changed, the text layout sink should be updated
         if let Some(focus) = focus {

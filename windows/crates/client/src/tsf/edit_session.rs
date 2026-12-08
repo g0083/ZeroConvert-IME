@@ -460,6 +460,58 @@ fn decode_selected_text(text: &[u16]) -> anyhow::Result<SelectedText> {
     })
 }
 
+unsafe fn apply_text_to_composition_range(
+    cookie: u32,
+    context: &ITfContext,
+    composition: &ITfComposition,
+    display_attribute_atom: &std::collections::HashMap<windows::core::GUID, u32>,
+    text_len: i32,
+    combined_text_is_empty: bool,
+    text: &[u16],
+) -> anyhow::Result<()> {
+    let range = composition.GetRange()?;
+    range.SetText(cookie, TF_ST_CORRECTION, text)?;
+
+    // TSF rejects ShiftEnd(0) / SetValue on an empty range in hosts such
+    // as Windows 11 Notepad. Final deletion still has to update the
+    // composition range and caret, but there is no display span to style.
+    let mut caret_range = range.Clone()?;
+    if should_apply_display_attribute(text_len) {
+        let text_range = range.Clone()?;
+        text_range.Collapse(cookie, TF_ANCHOR_START)?;
+        let mut shifted: i32 = 0;
+        text_range.ShiftEnd(cookie, text_len, &mut shifted, std::ptr::null())?;
+        let display_attribute = display_attribute_atom.get(&GUID_DISPLAY_ATTRIBUTE);
+        if let Some(display_attribute) = display_attribute {
+            let pvar = VARIANT::from(*display_attribute as i32);
+            let prop = context.GetProperty(&GUID_PROP_ATTRIBUTE)?;
+            prop.SetValue(cookie, &text_range, &pvar)?;
+        }
+        text_range.Collapse(cookie, TF_ANCHOR_END)?;
+        caret_range = text_range;
+    } else if should_clear_display_attribute(text_len, combined_text_is_empty) {
+        // TF_ST_CORRECTION can retain the old property on the new
+        // suffix-only text. With no primary span, clear it explicitly.
+        let prop = context.GetProperty(&GUID_PROP_ATTRIBUTE)?;
+        prop.Clear(cookie, &range)?;
+        caret_range.Collapse(cookie, TF_ANCHOR_START)?;
+    } else {
+        caret_range.Collapse(cookie, TF_ANCHOR_END)?;
+    }
+
+    let selection = TF_SELECTION {
+        range: ManuallyDrop::new(Some(caret_range)),
+        style: TF_SELECTIONSTYLE {
+            ase: TF_AE_NONE,
+            fInterimChar: false.into(),
+        },
+    };
+
+    context.SetSelection(cookie, &[selection])?;
+
+    Ok(())
+}
+
 fn prepare_set_text(text: &str, subtext: &str) -> anyhow::Result<(i32, Vec<u16>)> {
     Ok((
         utf16_code_unit_len(text)?,
@@ -839,8 +891,20 @@ impl TextServiceFactory {
 
     #[tracing::instrument]
     pub fn start_composition(&self) -> Result<()> {
+        self.start_composition_with_optional_text(None)
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub fn start_composition_with_text(&self, text: &str, subtext: &str) -> Result<()> {
+        self.start_composition_with_optional_text(Some((text, subtext)))
+    }
+
+    fn start_composition_with_optional_text(
+        &self,
+        initial_text: Option<(&str, &str)>,
+    ) -> Result<()> {
         self.hide_selection_count();
-        tracing::debug!("start_composition");
+        tracing::debug!(has_initial_text = initial_text.is_some(), "start_composition");
 
         let tip_exists = {
             let text_service = self.borrow()?;
@@ -852,10 +916,20 @@ impl TextServiceFactory {
             self.end_composition()?;
         }
 
+        let prepared_text = initial_text
+            .map(|(text, subtext)| {
+                let (text_len, text) = prepare_set_text(text, subtext)?;
+                let combined_text_is_empty = text.is_empty();
+                Ok::<_, anyhow::Error>((text_len, combined_text_is_empty, text))
+            })
+            .transpose()?;
+
         // Closing a stale composition can run host callbacks and switch the active
         // context. Acquire every interface only after the close has completed.
         let mut text_service = self.borrow_mut()?;
         let context = text_service.context()?;
+        let context_for_text = text_service.context::<ITfContext>()?;
+        let display_attribute_atom = text_service.display_attribute_atom.clone();
         let context_composition = text_service.context::<ITfContextComposition>()?;
         let sink = text_service.this::<ITfCompositionSink>()?;
         let insert = text_service.context::<ITfInsertAtSelection>()?;
@@ -868,6 +942,18 @@ impl TextServiceFactory {
                     let range = insert.InsertTextAtSelection(cookie, TF_IAS_QUERYONLY, &[])?;
                     let composition =
                         context_composition.StartComposition(cookie, &range, &sink)?;
+                    if let Some((text_len, combined_text_is_empty, text)) = prepared_text.as_ref()
+                    {
+                        apply_text_to_composition_range(
+                            cookie,
+                            &context_for_text,
+                            &composition,
+                            &display_attribute_atom,
+                            *text_len,
+                            *combined_text_is_empty,
+                            text,
+                        )?;
+                    }
 
                     Ok(composition)
                 }
@@ -917,53 +1003,15 @@ impl TextServiceFactory {
                     let display_attribute_atom = text_service.display_attribute_atom.clone();
 
                     move |cookie| unsafe {
-                        let range = composition.GetRange()?;
-                        range.SetText(cookie, TF_ST_CORRECTION, &text)?;
-
-                        // TSF rejects ShiftEnd(0) / SetValue on an empty range in hosts such
-                        // as Windows 11 Notepad. Final deletion still has to update the
-                        // composition range and caret, but there is no display span to style.
-                        let mut caret_range = range.Clone()?;
-                        if should_apply_display_attribute(text_len) {
-                            let text_range = range.Clone()?;
-                            text_range.Collapse(cookie, TF_ANCHOR_START)?;
-                            let mut shifted: i32 = 0;
-                            text_range.ShiftEnd(
-                                cookie,
-                                text_len,
-                                &mut shifted,
-                                std::ptr::null(),
-                            )?;
-                            let display_attribute =
-                                display_attribute_atom.get(&GUID_DISPLAY_ATTRIBUTE);
-                            if let Some(display_attribute) = display_attribute {
-                                let pvar = VARIANT::from(*display_attribute as i32);
-                                let prop = context.GetProperty(&GUID_PROP_ATTRIBUTE)?;
-                                prop.SetValue(cookie, &text_range, &pvar)?;
-                            }
-                            text_range.Collapse(cookie, TF_ANCHOR_END)?;
-                            caret_range = text_range;
-                        } else if should_clear_display_attribute(text_len, combined_text_is_empty) {
-                            // TF_ST_CORRECTION can retain the old property on the new
-                            // suffix-only text. With no primary span, clear it explicitly.
-                            let prop = context.GetProperty(&GUID_PROP_ATTRIBUTE)?;
-                            prop.Clear(cookie, &range)?;
-                            caret_range.Collapse(cookie, TF_ANCHOR_START)?;
-                        } else {
-                            caret_range.Collapse(cookie, TF_ANCHOR_END)?;
-                        }
-
-                        let selection = TF_SELECTION {
-                            range: ManuallyDrop::new(Some(caret_range)),
-                            style: TF_SELECTIONSTYLE {
-                                ase: TF_AE_NONE,
-                                fInterimChar: false.into(),
-                            },
-                        };
-
-                        context.SetSelection(cookie, &[selection])?;
-
-                        Ok(())
+                        apply_text_to_composition_range(
+                            cookie,
+                            &context,
+                            &composition,
+                            &display_attribute_atom,
+                            text_len,
+                            combined_text_is_empty,
+                            &text,
+                        )
                     }
                 }),
             )?;

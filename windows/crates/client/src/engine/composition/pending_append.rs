@@ -303,13 +303,15 @@ impl TextServiceFactory {
         config_snapshot: AppConfigSnapshot,
         temporary_latin: bool,
         ipc_service: IPCService,
+        start_composition_if_needed: bool,
     ) -> Result<bool> {
-        let (owner, context, tip_composition) = {
+        let (owner, context, existing_tip_composition) = {
             let service = self.borrow()?;
             let state = service.borrow_composition()?;
-            let Some(tip_composition) = state.tip_composition.clone() else {
+            let tip_composition = state.tip_composition.clone();
+            if tip_composition.is_none() && !start_composition_if_needed {
                 return Ok(false);
-            };
+            }
             (
                 service.this::<ITfTextInputProcessor>()?,
                 service.context::<ITfContext>()?,
@@ -317,10 +319,12 @@ impl TextServiceFactory {
             )
         };
 
-        let existing_matches = PENDING_APPEND.with(|cell| {
-            cell.borrow().as_ref().is_some_and(|pending| {
-                has_same_com_identity(&pending.context, &context)
-                    && has_same_com_identity(&pending.tip_composition, &tip_composition)
+        let existing_matches = existing_tip_composition.as_ref().is_some_and(|tip| {
+            PENDING_APPEND.with(|cell| {
+                cell.borrow().as_ref().is_some_and(|pending| {
+                    has_same_com_identity(&pending.context, &context)
+                        && has_same_com_identity(&pending.tip_composition, tip)
+                })
             })
         });
 
@@ -370,8 +374,21 @@ impl TextServiceFactory {
         let base_suffix = base.suffix.clone();
 
         // Render unconverted incremental text into the input field immediately
-        // before dispatching the background server RPC.
-        self.set_text(&displayed_preview, &base_suffix)?;
+        // before dispatching the background server RPC. When starting a new
+        // composition, start and populate it in a single edit session so the
+        // host never observes an empty composition.
+        let tip_composition = if existing_tip_composition.is_some() {
+            self.set_text(&displayed_preview, &base_suffix)?;
+            existing_tip_composition.unwrap()
+        } else {
+            self.start_composition_with_text(&displayed_preview, &base_suffix)?;
+            let service = self.borrow()?;
+            let state = service.borrow_composition()?;
+            let Some(tip) = state.tip_composition.clone() else {
+                return Ok(false);
+            };
+            tip
+        };
         self.persist_projected_pending_state(
             displayed_preview,
             base_suffix,
@@ -717,7 +734,9 @@ impl TextServiceFactory {
         let transition = CompositionState::Composing;
         match disposition {
             ServerAppendDisposition::Selected { .. } => {
-                self.set_text(&state.base.preview, &state.base.suffix)?;
+                if !self.displayed_composition_matches(&state.base.preview, &state.base.suffix) {
+                    self.set_text(&state.base.preview, &state.base.suffix)?;
+                }
 
                 let empty_clauses: Vec<ClauseSnapshot> = Vec::new();
                 let empty_future_clauses: Vec<FutureClauseSnapshot> = Vec::new();
@@ -769,7 +788,9 @@ impl TextServiceFactory {
                 }
             }
             ServerAppendDisposition::SuffixOnly { .. } => {
-                self.set_text(&state.base.preview, &state.base.suffix)?;
+                if !self.displayed_composition_matches(&state.base.preview, &state.base.suffix) {
+                    self.set_text(&state.base.preview, &state.base.suffix)?;
+                }
                 self.persist_canonical_base(&state.base, state.temporary_latin, transition.clone())?;
                 let reading_update =
                     Self::live_conversion_reading(&app_config, &state.base.candidates, &transition);
@@ -813,6 +834,18 @@ impl TextServiceFactory {
         }
 
         Ok(())
+    }
+
+    fn displayed_composition_matches(&self, preview: &str, suffix: &str) -> bool {
+        self.borrow()
+            .ok()
+            .and_then(|service| {
+                service
+                    .borrow_composition()
+                    .ok()
+                    .map(|comp| comp.preview == preview && comp.suffix == suffix)
+            })
+            .unwrap_or(false)
     }
 
     fn persist_canonical_base(

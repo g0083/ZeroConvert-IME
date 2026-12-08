@@ -2899,6 +2899,23 @@ impl TextServiceFactory {
     }
 
     #[inline]
+    fn should_defer_start_composition(actions: &[DeferredClientAction], index: usize) -> bool {
+        let Some(rest) = actions.get(index + 1..) else {
+            return false;
+        };
+        for entry in rest {
+            match &entry.action {
+                ClientAction::SetTemporaryLatin(_)
+                | ClientAction::SetTemporaryLatinShiftPending(_) => continue,
+                ClientAction::AppendText(_)
+                | ClientAction::AppendTextRaw(_)
+                | ClientAction::AppendTextDirect(_) => return true,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     fn action_needs_context_update(action: &ClientAction) -> bool {
         matches!(
             action,
@@ -6869,6 +6886,23 @@ impl TextServiceFactory {
             if phase == KeyEventPhase::Handle
                 && !Self::ensure_ipc_service_for_key_event("process_key")
             {
+                tracing::warn!(
+                    wparam = format_args!("0x{:X}", wparam.0),
+                    "IPC service unavailable on OnKeyDown; queueing key instead of passing through"
+                );
+                IMEState::prewarm_ipc_service_in_background();
+                if self.enqueue_deferred_user_action(
+                    &composition,
+                    deferred_user_action,
+                    &config_snapshot,
+                    false,
+                )? {
+                    return Ok(Some((
+                        Vec::new(),
+                        composition.state.clone(),
+                        config_snapshot,
+                    )));
+                }
                 return Ok(None);
             }
 
@@ -6992,7 +7026,11 @@ impl TextServiceFactory {
 
     fn flush_deferred_user_actions(&self) -> Result<()> {
         self.cleanup_observed_disabled_context()?;
-        if let Some(ipc_service) = IMEState::ipc_service()? {
+        let Some(ipc_service) = IMEState::ipc_service()? else {
+            IMEState::prewarm_ipc_service_in_background();
+            return Ok(());
+        };
+        {
             ipc_service.ensure_server_restart_requested();
             if ipc_service.recovery_pending() && !ipc_service.recovery_restart_ready() {
                 return Ok(());
@@ -7219,7 +7257,7 @@ impl TextServiceFactory {
                 Ok(wparam.0 != VK_PACKET_KEY_CODE)
             }
             Err(error) => {
-                tracing::error!("handle_key failed: {error:?}");
+                tracing::error!(wparam = format_args!("0x{:X}", wparam.0), "handle_key failed: {error:?}");
                 self.recover_after_key_error();
                 Ok(false)
             }
@@ -8332,6 +8370,7 @@ impl TextServiceFactory {
         let mut failed_ledger_snapshot = None;
         let mut terminal_ui_cleanup_delegated_to_followup = false;
         let mut async_append_dispatched = false;
+        let mut deferred_start_composition: Option<usize> = None;
         let result: Result<()> = (|| {
             #[allow(clippy::let_and_return)]
             let (composition, mode) = {
@@ -8437,7 +8476,9 @@ impl TextServiceFactory {
                             config_snapshot.clone(),
                             temporary_latin,
                             ipc_service.clone(),
+                            deferred_start_composition.is_some(),
                         )? {
+                            deferred_start_composition = None;
                             async_append_dispatched = true;
                             break;
                         }
@@ -8462,7 +8503,11 @@ impl TextServiceFactory {
                             raw_hiragana = candidates.hiragana.clone();
                         }
                     }
-                    self.set_text(&preview, &suffix)?;
+                    if deferred_start_composition.take().is_some() {
+                        self.start_composition_with_text(&preview, &suffix)?;
+                    } else {
+                        self.set_text(&preview, &suffix)?;
+                    }
                 }};
             }
 
@@ -8584,9 +8629,10 @@ impl TextServiceFactory {
                     // after the document text has already disappeared.
                     self.hide_candidate_window_ui(&mut ipc_service)?;
                     if let Some(original) = reconversion_original.take() {
+                        deferred_start_composition = None;
                         self.set_text(&original, "")?;
                         self.end_composition()?;
-                    } else {
+                    } else if deferred_start_composition.take().is_none() {
                         self.discard_composition_text()?;
                     }
                     ipc_service.clear_text()?;
@@ -8627,6 +8673,7 @@ impl TextServiceFactory {
                     current_clause_remainder_origin = None;
                     next_split_group_id = 0;
 
+                    deferred_start_composition = None;
                     if let Some(original) = reconversion_original.take() {
                         self.set_text(&original, "")?;
                         self.end_composition()?;
@@ -8704,10 +8751,23 @@ impl TextServiceFactory {
             }
 
             for (action_index, deferred) in actions.iter().enumerate() {
-                failed_action_index = action_index;
+                failed_action_index = deferred_start_composition.unwrap_or(action_index);
                 failed_ledger_snapshot = Some(ipc_service.input_ledger_snapshot());
                 transition = deferred.transition.clone();
                 let action = &deferred.action;
+                if deferred_start_composition.is_some()
+                    && !matches!(
+                        action,
+                        ClientAction::SetTemporaryLatin(_)
+                            | ClientAction::SetTemporaryLatinShiftPending(_)
+                            | ClientAction::AppendText(_)
+                            | ClientAction::AppendTextRaw(_)
+                            | ClientAction::AppendTextDirect(_)
+                    )
+                {
+                    deferred_start_composition = None;
+                    self.start_composition()?;
+                }
                 if Self::action_needs_context_update(action) && !Self::has_pending_append() {
                     IMEState::set_ipc_service(ipc_service.clone())?;
                     self.update_context(&preview)?;
@@ -8738,9 +8798,15 @@ impl TextServiceFactory {
                     ClientAction::StartComposition => {
                         ipc_service.clear_pending_conversion_continuation();
                         // start_composition closes any stale TIP handle and then starts a
-                        // fresh composition. Merely seeing a handle is not sufficient: a
-                        // previous terminal edit may have emptied its range before failing.
-                        self.start_composition()?;
+                        // fresh composition. When an AppendText* follows immediately, defer
+                        // starting the TSF composition until the first text write so the
+                        // host never sees an empty composition between edit sessions.
+                        if Self::should_defer_start_composition(actions, action_index) {
+                            deferred_start_composition = Some(action_index);
+                        } else {
+                            deferred_start_composition = None;
+                            self.start_composition()?;
+                        }
                         let delivery = ipc_service.update_candidate_window(
                             Some(false),
                             None,
@@ -9199,7 +9265,11 @@ impl TextServiceFactory {
                                 &raw_input,
                                 cursor_position.unwrap_or(raw_input.chars().count()),
                             );
-                            self.set_text(&before, &after)?;
+                            if deferred_start_composition.take().is_some() {
+                                self.start_composition_with_text(&before, &after)?;
+                            } else {
+                                self.set_text(&before, &after)?;
+                            }
                             self.sync_candidate_window_after_text_update(
                                 &mut ipc_service,
                                 &candidates,
@@ -10910,6 +10980,9 @@ impl TextServiceFactory {
                 persist_local_state!();
             }
 
+            if deferred_start_composition.take().is_some() {
+                self.start_composition()?;
+            }
             if !async_append_dispatched {
                 persist_local_state!();
                 self.borrow()?
@@ -11021,6 +11094,49 @@ mod typo;
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn should_defer_start_composition_only_when_append_follows_immediately() {
+        let append = vec![
+            DeferredClientAction {
+                action: ClientAction::StartComposition,
+                transition: CompositionState::Composing,
+            },
+            DeferredClientAction {
+                action: ClientAction::AppendText("k".into()),
+                transition: CompositionState::Composing,
+            },
+        ];
+        assert!(TextServiceFactory::should_defer_start_composition(&append, 0));
+
+        let temp_latin = vec![
+            DeferredClientAction {
+                action: ClientAction::StartComposition,
+                transition: CompositionState::Composing,
+            },
+            DeferredClientAction {
+                action: ClientAction::SetTemporaryLatin(true),
+                transition: CompositionState::Composing,
+            },
+            DeferredClientAction {
+                action: ClientAction::AppendTextDirect("K".into()),
+                transition: CompositionState::Composing,
+            },
+        ];
+        assert!(TextServiceFactory::should_defer_start_composition(
+            &temp_latin,
+            0
+        ));
+
+        let standalone = vec![DeferredClientAction {
+            action: ClientAction::StartComposition,
+            transition: CompositionState::Composing,
+        }];
+        assert!(!TextServiceFactory::should_defer_start_composition(
+            &standalone,
+            0
+        ));
+    }
 
     #[test]
     fn authorization_denial_defers_actions_without_server_resynchronization() {

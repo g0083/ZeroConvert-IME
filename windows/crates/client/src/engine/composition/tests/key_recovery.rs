@@ -959,3 +959,107 @@ fn initial_ime_open_defaults_to_false_and_follows_config() -> anyhow::Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn flush_deferred_user_actions_preserves_queue_while_ipc_service_is_missing() -> anyhow::Result<()> {
+    let _lock = TEST_LOCK.lock().unwrap();
+    let _restore = RestoreGlobals::new();
+    IMEState::get()?.ipc_service = None;
+
+    let processor = TextServiceFactory::create::<ITfTextInputProcessor>()?;
+    let factory = unsafe { processor.as_impl() };
+    let config_snapshot = IMEState::app_config_snapshot()?;
+    let composition = snapshot(factory);
+
+    assert!(factory.enqueue_deferred_user_action(
+        &composition,
+        DeferredUserAction {
+            action: UserAction::Input('k'),
+            is_shift_pressed: false,
+            is_shift_key: false,
+            shift_alphabet_shortcut: false,
+        },
+        &config_snapshot,
+        false,
+    )?);
+
+    factory.flush_deferred_user_actions()?;
+    assert!(factory.has_deferred_input()?);
+    assert_eq!(snapshot(factory).deferred_inputs.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn redundant_same_document_on_set_focus_preserves_active_composition() -> anyhow::Result<()> {
+    use windows::Win32::UI::TextServices::{
+        IEnumTfContexts, ITfContext, ITfDocumentMgr, ITfDocumentMgr_Impl, ITfThreadMgrEventSink,
+    };
+
+    #[windows::core::implement(ITfDocumentMgr)]
+    struct TestDocumentMgr(ITfContext);
+
+    impl ITfDocumentMgr_Impl for TestDocumentMgr_Impl {
+        fn CreateContext(
+            &self,
+            _: u32,
+            _: u32,
+            _: Option<&windows::core::IUnknown>,
+            _: *mut Option<ITfContext>,
+            _: *mut u32,
+        ) -> windows::core::Result<()> {
+            Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_NOTIMPL,
+            ))
+        }
+        fn Push(&self, _: Option<&ITfContext>) -> windows::core::Result<()> {
+            Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_NOTIMPL,
+            ))
+        }
+        fn Pop(&self, _: u32) -> windows::core::Result<()> {
+            Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_NOTIMPL,
+            ))
+        }
+        fn GetTop(&self) -> windows::core::Result<ITfContext> {
+            Ok(self.0.clone())
+        }
+        fn GetBase(&self) -> windows::core::Result<ITfContext> {
+            Ok(self.0.clone())
+        }
+        fn EnumContexts(&self) -> windows::core::Result<IEnumTfContexts> {
+            Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_NOTIMPL,
+            ))
+        }
+    }
+
+    let _lock = TEST_LOCK.lock().unwrap();
+    let _restore = RestoreGlobals::new();
+    let processor = TextServiceFactory::create::<ITfTextInputProcessor>()?;
+    let factory = unsafe { processor.as_impl() };
+    let sink: ITfThreadMgrEventSink = processor.cast()?;
+    let context = test_context::new(false);
+    let doc_mgr: ITfDocumentMgr = TestDocumentMgr(context.clone()).into();
+
+    {
+        let mut service = factory.borrow_mut()?;
+        service.context = Some(context.clone());
+        service.layout_sink_context = Some(context);
+        let mut comp = service.borrow_mut_composition()?;
+        comp.state = CompositionState::Composing;
+        comp.raw_input = "k".into();
+        comp.preview = "k".into();
+    }
+
+    unsafe { sink.OnSetFocus(Some(&doc_mgr), Some(&doc_mgr))? };
+
+    let comp = snapshot(factory);
+    assert_eq!(comp.state, CompositionState::Composing);
+    assert_eq!(comp.raw_input, "k");
+
+    // Different/null focus still ends the composition as usual.
+    unsafe { sink.OnSetFocus(None, Some(&doc_mgr))? };
+    assert_eq!(snapshot(factory).state, CompositionState::None);
+    Ok(())
+}
