@@ -106,7 +106,7 @@ roman_decode_with_map(const std::string &keys, std::vector<size_t> &rom_to_kana,
   is_raw_ascii.assign(keys.size(), false);
   for (size_t i = 0; i < keys.size();) {
     if (i + 1 < keys.size() && keys[i] == keys[i + 1] &&
-        !is_aeioun_char(keys[i])) {
+        keys[i] >= 'a' && keys[i] <= 'z' && !is_aeioun_char(keys[i])) {
       rom_to_kana[i] = result.size();
       result += U'っ';
       ++i;
@@ -142,6 +142,14 @@ roman_decode_with_map(const std::string &keys, std::vector<size_t> &rom_to_kana,
       result += U'、';
     else if (keys[i] == '.')
       result += U'。';
+#ifndef _WIN32
+    else if (keys[i] == '|')
+      result += U'￥';
+    else if (keys[i] == '`')
+      result += U'"';
+    else if (keys[i] == '~')
+      result += U'〜';
+#endif
     else {
       result += char32_t(keys[i]);
       if ((keys[i] >= 'a' && keys[i] <= 'z') ||
@@ -860,6 +868,15 @@ assist_candidates(const std::string &raw_keys, const std::u32string &input_hira,
   if (H < 2 || H > 128)
     return {};
   const bool is_flick_mode = is_flick_keyboard_mode(mode);
+  const bool is_swipe_sym_mode = is_qwerty_swipe_sym_mode(mode);
+#ifndef _WIN32
+  auto is_qwerty_swipe_symbol_char = [](char32_t c) {
+    return c == U'@' || c == U'#' || c == U'$' || c == U'%' || c == U'^' ||
+           c == U'&' || c == U'*' || c == U'(' || c == U')' || c == U'_' ||
+           c == U'+' || c == U'"' || c == U'\'' || c == U':' || c == U';' ||
+           c == U'￥' || c == U'〜' || c == U'~' || c == U'（' || c == U'）';
+  };
+#endif
   if (!std::all_of(orig.begin(), orig.end(), [&](char32_t c) {
         if ((c >= U'ぁ' && c <= U'ゖ') || c == U'ー' || c == U'、' ||
             c == U'。' || c == U'！' || c == U'？' || c == U'!' ||
@@ -868,6 +885,10 @@ assist_candidates(const std::string &raw_keys, const std::u32string &input_hira,
         if (is_flick_mode &&
             (c == U'（' || c == U'）' || c == U'〜' || c == U'・'))
           return true;
+#ifndef _WIN32
+        if (is_swipe_sym_mode && is_qwerty_swipe_symbol_char(c))
+          return true;
+#endif
         return !is_flick_mode &&
                ((c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z') ||
                 (c >= U'ａ' && c <= U'ｚ') || (c >= U'Ａ' && c <= U'Ｚ') ||
@@ -957,11 +978,11 @@ assist_candidates(const std::string &raw_keys, const std::u32string &input_hira,
   std::unordered_map<std::u32string, double> penalties;
   penalties.reserve(2048);
   auto add = [&](const std::u32string &raw_cand, double pen,
-                 bool no_len_pen = false) {
+                 bool no_len_pen = false, bool allow_digit_override = false) {
     if (raw_cand.empty())
       return;
     std::u32string cand = raw_cand;
-    if (!orig_digits.empty()) {
+    if (!orig_digits.empty() && !allow_digit_override) {
       size_t d_idx = 0;
       for (size_t idx = 0; idx < cand.size(); ++idx) {
         if (is_digit_char(cand[idx])) {
@@ -1022,6 +1043,55 @@ assist_candidates(const std::string &raw_keys, const std::u32string &input_hira,
     }
     return 0.0;
   };
+#ifndef _WIN32
+  if (is_swipe_sym_mode && using_aligned_raw && !touch_hints.empty()) {
+    const bool has_paren_pair =
+        rom.find('(') != std::string::npos && rom.find(')') != std::string::npos;
+    std::vector<std::pair<size_t, char>> swipe_fixes;
+    swipe_fixes.reserve(2);
+    for (const auto &h : touch_hints) {
+      if (h.weight < 0.99 || h.index >= rom.size())
+        continue;
+      if (!(h.key >= 'a' && h.key <= 'z'))
+        continue;
+      const char cur = rom[h.index];
+      if (cur >= 'a' && cur <= 'z')
+        continue;
+      // Preserve intentional punctuation at the very end, balanced parentheses, and email-like `@`.
+      if (h.index + 1 == rom.size() &&
+          (cur == '!' || cur == '?' || cur == '-' || cur == '~'))
+        continue;
+      if (has_paren_pair && (cur == '(' || cur == ')'))
+        continue;
+      if (cur == '@' && h.index > 0 && h.index + 1 < rom.size()) {
+        const unsigned char prev = static_cast<unsigned char>(rom[h.index - 1]);
+        const unsigned char next = static_cast<unsigned char>(rom[h.index + 1]);
+        if (std::isalnum(prev) && std::isalnum(next) &&
+            orig.find(U'ぁ') == std::u32string::npos &&
+            std::none_of(orig.begin(), orig.end(),
+                         [](char32_t c) { return c >= U'ぁ' && c <= U'ゖ'; }))
+          continue;
+      }
+      if (std::none_of(swipe_fixes.begin(), swipe_fixes.end(),
+                       [&](const auto &p) { return p.first == h.index; })) {
+        swipe_fixes.push_back({h.index, h.key});
+        if (swipe_fixes.size() >= 2)
+          break;
+      }
+    }
+    for (const auto &[idx, key] : swipe_fixes) {
+      std::string fixed = rom;
+      fixed[idx] = key;
+      add(roman_decode(fixed), 0.25, true, true);
+    }
+    if (swipe_fixes.size() == 2) {
+      std::string fixed = rom;
+      fixed[swipe_fixes[0].first] = swipe_fixes[0].second;
+      fixed[swipe_fixes[1].first] = swipe_fixes[1].second;
+      add(roman_decode(fixed), 0.50, true, true);
+    }
+  }
+#endif
 
   static const auto qwerty_subs = make_qwerty_sub_table();
   static const std::string vowels = "aiueo";

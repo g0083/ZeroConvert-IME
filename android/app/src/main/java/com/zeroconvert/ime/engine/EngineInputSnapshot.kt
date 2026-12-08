@@ -19,7 +19,8 @@ internal data class EngineInputElement(val text: String, val style: String, val 
 internal fun engineInputMode(
     input: ComposingText,
     layout: JapaneseInputLayout,
-    isFlickOnly: Boolean = true
+    isFlickOnly: Boolean = true,
+    qwertySwipeSymbolsEnabled: Boolean = false
 ): String {
     if (layout == JapaneseInputLayout.FLICK_12KEY &&
         input.input.isNotEmpty() &&
@@ -27,17 +28,28 @@ internal fun engineInputMode(
     ) {
         return if (isFlickOnly) "flick" else "flick_toggle"
     }
-    return "qwerty"
+    return if (qwertySwipeSymbolsEnabled) "qwerty_swipe_sym" else "qwerty"
 }
 
 internal fun isFlickEngineMode(mode: String): Boolean =
     mode == "flick" || mode == "flick_toggle"
 
-private fun normalizeQwertyHintChar(c: Char): Char? {
+internal fun isQwertyEngineMode(mode: String): Boolean =
+    mode == "qwerty" || mode == "qwerty_swipe_sym"
+
+private fun normalizeQwertyHintChar(c: Char, allowSwipeSymbols: Boolean = false): Char? {
     val lowered = c.lowercaseChar()
     return when {
         lowered in 'a'..'z' -> lowered
         lowered == 'ー' || lowered == '-' -> '-'
+        !allowSwipeSymbols -> null
+        lowered in '0'..'9' -> lowered
+        lowered == '！' || lowered == '!' -> '!'
+        lowered == '？' || lowered == '?' -> '?'
+        lowered == '￥' -> '|'
+        lowered == '"' -> '`'
+        lowered == '〜' || lowered == '~' -> '~'
+        lowered in "@#\$%^&*()_+':;," -> lowered
         else -> null
     }
 }
@@ -47,7 +59,10 @@ private data class RawRomajiMapping(
     val charEntries: List<Pair<Char, Int>>,
 )
 
-private fun buildRawRomajiMapping(input: ComposingText): RawRomajiMapping? {
+private fun buildRawRomajiMapping(
+    input: ComposingText,
+    allowSwipeSymbols: Boolean = false
+): RawRomajiMapping? {
     if (!input.isAtEndIndex || input.input.isEmpty()) return null
     val out = StringBuilder(input.input.size)
     val charEntries = ArrayList<Pair<Char, Int>>(input.input.size)
@@ -62,7 +77,7 @@ private fun buildRawRomajiMapping(input: ComposingText): RawRomajiMapping? {
             }
             is InputPiece.CharPiece -> {
                 if (element.inputStyle != InputStyle.ROMAN2KANA) return null
-                val normalized = normalizeQwertyHintChar(piece.char) ?: return null
+                val normalized = normalizeQwertyHintChar(piece.char, allowSwipeSymbols) ?: return null
                 if (pendingSeparatorAfterSingleN) {
                     if (normalized in "aiueoyn") {
                         out.append('n')
@@ -79,8 +94,11 @@ private fun buildRawRomajiMapping(input: ComposingText): RawRomajiMapping? {
     return RawRomajiMapping(out.toString(), charEntries)
 }
 
-/** Extract aligned lowercase ASCII romaji (and `-` for `ー`) for continuous QWERTY input. */
-internal fun engineRawRomaji(input: ComposingText): String = buildRawRomajiMapping(input)?.raw.orEmpty()
+/** Extract aligned lowercase ASCII romaji (and `-` for `ー`, plus normalized swipe symbols when enabled) for QWERTY input. */
+internal fun engineRawRomaji(
+    input: ComposingText,
+    allowSwipeSymbols: Boolean = false
+): String = buildRawRomajiMapping(input, allowSwipeSymbols)?.raw.orEmpty()
 
 private fun isFlickHintAltChar(ch: Char): Boolean =
     (ch in 'ぁ'..'ゖ') || ch == 'ー' || ch == '（' || ch == '）' || ch == '〜'
@@ -144,15 +162,19 @@ internal fun engineFlickTouchHints(input: ComposingText, biases: List<TouchKeyBi
  * Format measured touch boundary hints aligned to [engineRawRomaji] as `"idx:alt=w,...;..."`.
  * Returns empty when the composing buffer cannot be aligned cleanly to QWERTY romaji indices.
  */
-internal fun engineTouchHints(input: ComposingText, biases: List<TouchKeyBias>): String {
+internal fun engineTouchHints(
+    input: ComposingText,
+    biases: List<TouchKeyBias>,
+    allowSwipeSymbols: Boolean = false
+): String {
     if (biases.isEmpty()) return ""
-    val mapping = buildRawRomajiMapping(input) ?: return ""
+    val mapping = buildRawRomajiMapping(input, allowSwipeSymbols) ?: return ""
     val offset = mapping.charEntries.size - biases.size
     if (offset < 0) return ""
     val parts = ArrayList<String>(biases.size)
     for ((index, bias) in biases.withIndex()) {
         val (expected, rawIndex) = mapping.charEntries[offset + index]
-        val biasChar = normalizeQwertyHintChar(bias.typedChar) ?: return ""
+        val biasChar = normalizeQwertyHintChar(bias.typedChar, allowSwipeSymbols) ?: return ""
         if (expected != biasChar) return ""
         val alts = bias.nearbyChars.mapNotNull { (key, weight) ->
             val alt = normalizeQwertyHintChar(key)

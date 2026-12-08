@@ -7,11 +7,20 @@
 #include <string_view>
 #include <vector>
 
-enum class InputKeyboardMode { Qwerty, Flick, FlickToggle };
+enum class InputKeyboardMode { Qwerty, QwertySwipeSym, Flick, FlickToggle };
 
 inline bool is_flick_keyboard_mode(InputKeyboardMode mode) {
   return mode == InputKeyboardMode::Flick ||
          mode == InputKeyboardMode::FlickToggle;
+}
+
+inline bool is_qwerty_swipe_sym_mode(InputKeyboardMode mode) {
+#ifdef _WIN32
+  (void)mode;
+  return false;
+#else
+  return mode == InputKeyboardMode::QwertySwipeSym;
+#endif
 }
 
 inline InputKeyboardMode parse_input_keyboard_mode(const std::string &mode_str) {
@@ -19,6 +28,10 @@ inline InputKeyboardMode parse_input_keyboard_mode(const std::string &mode_str) 
     return InputKeyboardMode::FlickToggle;
   if (mode_str == "flick")
     return InputKeyboardMode::Flick;
+#ifndef _WIN32
+  if (mode_str == "qwerty_swipe_sym")
+    return InputKeyboardMode::QwertySwipeSym;
+#endif
   return InputKeyboardMode::Qwerty;
 }
 

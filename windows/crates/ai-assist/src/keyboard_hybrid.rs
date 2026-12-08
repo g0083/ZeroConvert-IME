@@ -659,6 +659,39 @@ fn is_valid_raw_keys(raw: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || matches!(c, b'-' | b',' | b'.' | b'?' | b'!'))
 }
 
+#[cfg(not(windows))]
+fn is_valid_qwerty_swipe_sym_raw(raw: &str) -> bool {
+    (3..=192).contains(&raw.len())
+        && raw.bytes().all(|c| {
+            c.is_ascii_lowercase()
+                || c.is_ascii_digit()
+                || matches!(
+                    c,
+                    b'-' | b','
+                        | b'.'
+                        | b'?'
+                        | b'!'
+                        | b'@'
+                        | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'^'
+                        | b'&'
+                        | b'*'
+                        | b'('
+                        | b')'
+                        | b'_'
+                        | b'+'
+                        | b'`'
+                        | b'\''
+                        | b':'
+                        | b';'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
 fn parse_japanese_likelihood(response: &Value) -> Option<JapaneseLikelihood> {
     let orig_lm_mean = response
         .get("orig_lm_mean")
@@ -727,7 +760,12 @@ pub fn repair_response_with_hints(
     {
         return None;
     }
+    #[cfg(not(windows))]
+    let swipe_sym_raw_ok = input_mode == "qwerty_swipe_sym" && is_valid_qwerty_swipe_sym_raw(raw);
+    #[cfg(windows)]
+    let swipe_sym_raw_ok = false;
     let valid_raw = if is_valid_raw_keys(raw)
+        || swipe_sym_raw_ok
         || (allow_pending_ascii_tail && is_valid_english_probe_raw(raw))
     {
         raw
