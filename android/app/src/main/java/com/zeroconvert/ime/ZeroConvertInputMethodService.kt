@@ -3408,12 +3408,13 @@ class ZeroConvertInputMethodService : InputMethodService(),
                                                 }
                                             }
                                         } else if (displayedConversionTicket == ticket && suggestions.isNotEmpty()) {
-                                            val merged = ConversionCandidateMerge.withCorrection(
-                                                candidatesList,
-                                                suggestions.firstOrNull { it.type == com.zeroconvert.ime.assist.AiAssistType.TYPO_CORRECTION }
-                                            )
+                                            val earlyTypo = suggestions.firstOrNull {
+                                                it.type == com.zeroconvert.ime.assist.AiAssistType.TYPO_CORRECTION
+                                            }
+                                            val merged = ConversionCandidateMerge.withCorrection(candidatesList, earlyTypo)
                                             candidatesList.clear()
                                             candidatesList.addAll(merged)
+                                            applyPromotedEnglishLivePreview(connection, surface, earlyTypo, rangeConversion)
                                             aiAssistResultState.value = selected
                                             displayedAssistTicket = ticket
                                             assistInputConnection = connection
@@ -3492,6 +3493,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                     candidatesList.clear()
                     candidatesList.addAll(results)
                     displayedConversionTicket = ticket
+                    var promotedEnglishPreview: String? = null
                     if (!suppressDowngrade) {
                         predictedCandidate.value = best
                         lastInferredSurface = surface
@@ -3510,12 +3512,18 @@ class ZeroConvertInputMethodService : InputMethodService(),
                                     it.revertToOrigin || corrections.isRejected(surface, it.text)
                                 }
                                 if (suggestions.isNotEmpty()) {
-                                    val merged = ConversionCandidateMerge.withCorrection(
-                                        candidatesList,
-                                        suggestions.firstOrNull { it.type == com.zeroconvert.ime.assist.AiAssistType.TYPO_CORRECTION }
-                                    )
+                                    val earlyTypo = suggestions.firstOrNull {
+                                        it.type == com.zeroconvert.ime.assist.AiAssistType.TYPO_CORRECTION
+                                    }
+                                    val merged = ConversionCandidateMerge.withCorrection(candidatesList, earlyTypo)
                                     candidatesList.clear()
                                     candidatesList.addAll(merged)
+                                    if (earlyTypo != null && earlyTypo.isEnglishFallback && earlyTypo.promoteToTopCandidate && earlyTypo.text.isNotEmpty()) {
+                                        promotedEnglishPreview = earlyTypo.text
+                                        predictedCandidate.value = earlyTypo.text
+                                        lastInferredSurface = surface
+                                        lastInferredResult = earlyTypo.text
+                                    }
                                     val selected = typoUpdate.selected?.takeUnless {
                                         it.revertToOrigin || it.promoteToTopCandidate || it.isEnglishFallback || corrections.isRejected(surface, it.text)
                                     }
@@ -3607,6 +3615,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                                         val merged = ConversionCandidateMerge.withCorrection(candidatesList, activeTypo)
                                         candidatesList.clear()
                                         candidatesList.addAll(merged)
+                                        applyPromotedEnglishLivePreview(connection, surface, activeTypo, rangeConversion)
                                         val selected = earlyTypo?.takeUnless { it.promoteToTopCandidate || it.isEnglishFallback } ?: update.selected?.takeUnless {
                                             it.revertToOrigin || it.promoteToTopCandidate || it.isEnglishFallback || corrections.isRejected(surface, it.text)
                                         }
@@ -3638,11 +3647,12 @@ class ZeroConvertInputMethodService : InputMethodService(),
                         }
                         }
                     }
+                    val livePreview = promotedEnglishPreview ?: best
                     if (isTranslationMode()) {
-                        scheduleTranslation(preferredSource = best.ifEmpty { surface })
-                    } else if ((isRealtimeInlineEnabled() || rangeConversion) && best.isNotEmpty() && !suppressDowngrade) {
+                        scheduleTranslation(preferredSource = livePreview.ifEmpty { surface })
+                    } else if ((isRealtimeInlineEnabled() || rangeConversion) && livePreview.isNotEmpty() && (!suppressDowngrade || promotedEnglishPreview != null)) {
                         val suffix = composingText.convertTarget.drop(composingText.convertTargetCursorPosition)
-                        if (!setComposingPreview(connection, best + suffix)) {
+                        if (!setComposingPreview(connection, livePreview + suffix)) {
                             cancelPendingInference(edited = false)
                             clearCandidateList()
                         }
@@ -3652,6 +3662,27 @@ class ZeroConvertInputMethodService : InputMethodService(),
                 throw cancelled
             } catch (error: Exception) {
                 Log.e(TAG, "Conversion failed", error)
+            }
+        }
+    }
+
+    private fun applyPromotedEnglishLivePreview(
+        connection: InputConnection,
+        surface: String,
+        correction: com.zeroconvert.ime.assist.AiAssistResult?,
+        rangeConversion: Boolean,
+    ) {
+        if (correction == null || !correction.isEnglishFallback || !correction.promoteToTopCandidate || correction.text.isEmpty()) {
+            return
+        }
+        predictedCandidate.value = correction.text
+        lastInferredSurface = surface
+        lastInferredResult = correction.text
+        if (!isTranslationMode() && (isRealtimeInlineEnabled() || rangeConversion)) {
+            val suffix = composingText.convertTarget.drop(composingText.convertTargetCursorPosition)
+            if (!setComposingPreview(connection, correction.text + suffix)) {
+                cancelPendingInference(edited = false)
+                clearCandidateList()
             }
         }
     }
