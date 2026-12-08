@@ -244,7 +244,10 @@ const normalizeGeneralConfig = (value?: Record<string, unknown>): GeneralConfigS
         next.numpad_input = DEFAULT_GENERAL_CONFIG.numpad_input;
     }
     next.auto_typo_correction = normalizeAutoTypoCorrectionStrength(value?.auto_typo_correction);
-    next.english_fallback_correction = value?.english_fallback_correction ?? true;
+    next.english_fallback_correction =
+        typeof value?.english_fallback_correction === "boolean"
+            ? value.english_fallback_correction
+            : true;
     next.auto_commit_live_conversion = normalizeAutoCommitLiveConversionMode(value?.auto_commit_live_conversion);
     next.live_conversion_reading_vertical_adjustment =
         clampLiveConversionReadingVerticalAdjustment(value?.live_conversion_reading_vertical_adjustment);
