@@ -459,7 +459,9 @@ fn score_english_span(raw_lower: &str, start: usize, end: usize) -> i32 {
             // Strongly discourage splitting a consonant-vowel syllable across EN|JP
             // (e.g. `googled|e` instead of `google|de`, `builds|uru` instead of `build|suru`).
             score -= 35;
-        } else if matches!((last_b, next_b), (b's', b'h') | (b'c', b'h') | (b't', b's')) {
+        } else if matches!((last_b, next_b), (b's', b'h') | (b'c', b'h'))
+            || (last_b == b't' && suffix.starts_with("su"))
+        {
             // Strongly discourage splitting digraphs (e.g. `tests|hita` instead of `test|shita`).
             score -= 35;
         }
