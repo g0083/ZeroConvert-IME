@@ -533,8 +533,8 @@ fun KeyboardRootView(
                                             imeService.handleChar(shiftState.characterFor(ch))
                                             shiftState = shiftState.afterCharacter()
                                         },
-                                        onKeyPressLiteral = { ch ->
-                                            imeService.handleChar(ch)
+                                        onKeyPressLiteral = { ch, touchBias ->
+                                            imeService.handleChar(ch, touchBias)
                                             shiftState = shiftState.afterCharacter()
                                         },
                                         onShiftToggle = onShiftToggle,
@@ -620,8 +620,8 @@ fun KeyboardRootView(
                                             imeService.handleEnglishChar(shiftState.characterFor(ch))
                                             shiftState = shiftState.afterCharacter()
                                         },
-                                        onCommitLiteralChar = { ch ->
-                                            imeService.handleEnglishChar(ch)
+                                        onCommitLiteralChar = { ch, touchBias ->
+                                            imeService.handleEnglishChar(ch, touchBias)
                                             shiftState = shiftState.afterCharacter()
                                         },
                                         onShiftToggle = onShiftToggle,
@@ -2674,7 +2674,7 @@ fun Aa1Button(
     }
 }
 
-private data class QwertyCharKeySpec(
+internal data class QwertyCharKeySpec(
     val id: String,
     val normalChar: Char,
     val shiftedChar: Char,
@@ -2691,7 +2691,7 @@ private data class QwertyCharKeySpec(
 }
 
 @Stable
-private class QwertyTouchHost(
+internal class QwertyTouchHost(
     val tracker: QwertyTouchTracker = QwertyTouchTracker()
 ) {
     var rootCoordinates by mutableStateOf<LayoutCoordinates?>(null)
@@ -2791,7 +2791,7 @@ private class QwertyTouchHost(
     fun flushAll(
         onCommitChar: (Char) -> Unit,
         onCommitWithBias: ((Char, TouchKeyBias?) -> Unit)? = null,
-        onCommitLiteralChar: ((Char) -> Unit)? = null
+        onCommitLiteralChar: ((Char, TouchKeyBias?) -> Unit)? = null
     ) {
         val commits = tracker.flushAllPending()
         if (commits.isNotEmpty()) {
@@ -2807,24 +2807,26 @@ private class QwertyTouchHost(
         commit: QwertyTouchEffect.CommitKey,
         onCommitChar: (Char) -> Unit,
         onCommitWithBias: ((Char, TouchKeyBias?) -> Unit)? = null,
-        onCommitLiteralChar: ((Char) -> Unit)? = null
+        onCommitLiteralChar: ((Char, TouchKeyBias?) -> Unit)? = null
     ) {
         val spec = specsById[commit.keyId] ?: return
         val shifted = commit.shiftState.isShifted
         val isSecondary = commit.upFlick || commit.longPress
         val secondaryChar = if (isSecondary) spec.upFlickFor(shifted) else null
         val ch = secondaryChar ?: spec.charFor(shifted)
-        when {
-            secondaryChar != null && onCommitLiteralChar != null -> onCommitLiteralChar(ch)
-            secondaryChar != null && onCommitWithBias != null -> {
-                val originKey = spec.normalChar.lowercaseChar()
-                val swipeBias = if (originKey in 'a'..'z') {
-                    TouchKeyBias(typedChar = ch, nearbyChars = listOf(originKey to 1.0f))
-                } else {
-                    null
-                }
-                onCommitWithBias(ch, swipeBias)
+        val swipeBias = if (secondaryChar != null) {
+            val originKey = spec.normalChar.lowercaseChar()
+            if (originKey in 'a'..'z') {
+                TouchKeyBias(typedChar = ch, nearbyChars = listOf(originKey to 1.0f))
+            } else {
+                null
             }
+        } else {
+            null
+        }
+        when {
+            secondaryChar != null && onCommitLiteralChar != null -> onCommitLiteralChar(ch, swipeBias)
+            secondaryChar != null && onCommitWithBias != null -> onCommitWithBias(ch, swipeBias)
             onCommitWithBias != null && !isSecondary -> onCommitWithBias(ch, commit.touchBias)
             else -> onCommitChar(ch)
         }
@@ -3023,7 +3025,7 @@ private fun SharedQwertyLayout(
     duplicateMiddleKeys: Boolean,
     nextKeyWeights: Map<Char, Float> = emptyMap(),
     onCommitCharWithBias: ((Char, TouchKeyBias?) -> Unit)? = null,
-    onCommitLiteralChar: ((Char) -> Unit)? = null,
+    onCommitLiteralChar: ((Char, TouchKeyBias?) -> Unit)? = null,
     nextKeyWeightsProvider: (() -> Map<Char, Float>)? = null,
     onToggleJpEn: () -> Unit = {},
     onOpenSymbols: () -> Unit = {},
@@ -3822,7 +3824,7 @@ fun JapaneseQwertyLayout(
     showNumberRow: Boolean = true,
     nextKeyWeights: Map<Char, Float> = emptyMap(),
     onKeyPressWithBias: ((Char, TouchKeyBias?) -> Unit)? = null,
-    onKeyPressLiteral: ((Char) -> Unit)? = null,
+    onKeyPressLiteral: ((Char, TouchKeyBias?) -> Unit)? = null,
     nextKeyWeightsProvider: (() -> Map<Char, Float>)? = null,
     splitGap: Dp = 0.dp,
     duplicateMiddleKeys: Boolean = QwertySplitLayout.DEFAULT_DUPLICATE_MIDDLE_KEYS,
@@ -3884,7 +3886,7 @@ fun EnglishQwertyLayout(
     showNumberRow: Boolean = true,
     nextKeyWeights: Map<Char, Float> = emptyMap(),
     onCommitCharWithBias: ((Char, TouchKeyBias?) -> Unit)? = null,
-    onCommitLiteralChar: ((Char) -> Unit)? = null,
+    onCommitLiteralChar: ((Char, TouchKeyBias?) -> Unit)? = null,
     nextKeyWeightsProvider: (() -> Map<Char, Float>)? = null,
     splitGap: Dp = 0.dp,
     duplicateMiddleKeys: Boolean = QwertySplitLayout.DEFAULT_DUPLICATE_MIDDLE_KEYS,
