@@ -573,7 +573,7 @@ pub fn dispatch(value: &str) -> Result<Value, String> {
     }
     if !matches!(
         request.input_mode.as_str(),
-        "" | "qwerty" | "flick" | "flick_toggle"
+        "" | "qwerty" | "qwerty_swipe_sym" | "flick" | "flick_toggle"
     ) {
         return Err("invalid inputMode".into());
     }
@@ -2319,6 +2319,68 @@ mod tests {
         assert_eq!(parsed["promoteToTopCandidate"], true);
         assert_eq!(parsed["autoApply"], false);
         assert_eq!(parsed["relevance"], 0);
+    }
+
+    #[test]
+    fn correction_forwards_qwerty_swipe_symbol_raw_and_hints_only_in_swipe_sym_mode() {
+        let _dict_guard = ai_assist::USER_DICTIONARY_TEST_LOCK.lock().unwrap();
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        struct CaptureCtx {
+            captured: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+            reply: CString,
+        }
+        unsafe extern "C" fn mock_complete(
+            ctx: *mut c_void,
+            _prediction_port: bool,
+            payload: *const c_char,
+            _timeout_ms: u64,
+        ) -> *mut c_char {
+            let state = &*(ctx as *const CaptureCtx);
+            let req_text = CStr::from_ptr(payload).to_str().unwrap_or("");
+            if let Ok(v) = serde_json::from_str::<Value>(req_text) {
+                state.captured.lock().unwrap().push(v);
+            }
+            CString::new(state.reply.as_bytes()).unwrap().into_raw()
+        }
+        unsafe extern "C" fn mock_release(_ctx: *mut c_void, ptr: *mut c_char) {
+            if !ptr.is_null() {
+                drop(CString::from_raw(ptr));
+            }
+        }
+        let ctx = CaptureCtx {
+            captured: captured.clone(),
+            reply: CString::new(
+                r#"{"observed":"おh@よう","reading":"おはよう","gain":110.0,"lm_delta":14.0,"lm_mean_delta":1.2,"orig_min_tok_lp":-12.0}"#,
+            )
+            .unwrap(),
+        };
+        let req = CString::new(
+            json!({
+                "op": "correction",
+                "context": "",
+                "input": "おh@よう",
+                "baseline": "おh@よう",
+                "raw": "oh@you",
+                "touchHints": "2:a=1.00",
+                "inputMode": "qwerty_swipe_sym"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let ptr = unsafe {
+            zerocon_assist_request(
+                req.as_ptr(),
+                mock_complete,
+                mock_release,
+                (&ctx as *const CaptureCtx).cast_mut().cast(),
+            )
+        };
+        unsafe { zerocon_engine_free(ptr) };
+        let calls = captured.lock().unwrap();
+        assert!(!calls.is_empty());
+        assert_eq!(calls[0]["mode"], "qwerty_swipe_sym");
+        assert_eq!(calls[0]["raw"], "oh@you");
+        assert_eq!(calls[0]["touch"], "2:a=1.00");
     }
 
     #[test]

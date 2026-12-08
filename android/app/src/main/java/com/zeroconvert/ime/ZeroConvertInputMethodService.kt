@@ -2926,7 +2926,11 @@ class ZeroConvertInputMethodService : InputMethodService(),
         if (isConfirming) return
         canRewindOnNextBackspace = false
 
-        if (isImmediateCommitChar(ch)) {
+        val composeQwertySwipeSymbol = isQwertyLongPressSymbolsState.value &&
+            !composingText.isEmpty &&
+            touchBias?.nearbyChars?.any { (key, weight) -> key in 'a'..'z' && weight >= 0.99f } == true
+
+        if (isImmediateCommitChar(ch) && !composeQwertySwipeSymbol) {
             if (SymbolCandidateCatalog.shouldComposeSymbol(ch, composingText.convertTargetBeforeCursor)) {
                 handleKana(ch.toString(), touchBias)
                 return
@@ -2941,6 +2945,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
 
         val readingPunctuation = PanelTextCommit.punctuationForReading(ch)
         if (readingPunctuation != null &&
+            !composeQwertySwipeSymbol &&
             !PanelTextCommit.shouldComposePunctuation(ch, composingText.convertTargetBeforeCursor.hasPendingRomaji())
         ) {
             val punc = readingPunctuation.toString()
@@ -2979,8 +2984,11 @@ class ZeroConvertInputMethodService : InputMethodService(),
             val insertedCount = composingText.input.size - prevInputCount
             if (appendAtEnd && insertedCount == 1) {
                 val lowered = effectiveChar.lowercaseChar()
-                val biasEntry = if (touchBias != null && touchBias.typedChar.lowercaseChar() == lowered) {
-                    touchBias
+                val rawLowered = ch.lowercaseChar()
+                val biasEntry = if (touchBias != null &&
+                    (touchBias.typedChar.lowercaseChar() == lowered || touchBias.typedChar.lowercaseChar() == rawLowered)
+                ) {
+                    if (touchBias.typedChar.lowercaseChar() == lowered) touchBias else touchBias.copy(typedChar = lowered)
                 } else {
                     TouchKeyBias(lowered)
                 }
@@ -3299,17 +3307,20 @@ class ZeroConvertInputMethodService : InputMethodService(),
         } else {
             null
         }
+        val swipeSymbolsEnabled = isQwertyLongPressSymbolsState.value
         val earlyInputMode = if (parallelTypoCorrection) {
             com.zeroconvert.ime.engine.engineInputMode(
                 earlyRefinement?.originInput ?: snapshot,
                 japaneseLayoutState.value,
-                isFlickOnlyState.value
+                isFlickOnlyState.value,
+                swipeSymbolsEnabled
             )
         } else {
             ""
         }
-        val earlyRawInput = if (parallelTypoCorrection && earlyInputMode == "qwerty") {
-            com.zeroconvert.ime.engine.engineRawRomaji(snapshot)
+        val earlyAllowSwipeSym = earlyInputMode == "qwerty_swipe_sym"
+        val earlyRawInput = if (parallelTypoCorrection && com.zeroconvert.ime.engine.isQwertyEngineMode(earlyInputMode)) {
+            com.zeroconvert.ime.engine.engineRawRomaji(snapshot, earlyAllowSwipeSym)
         } else {
             ""
         }
@@ -3318,12 +3329,12 @@ class ZeroConvertInputMethodService : InputMethodService(),
         } else if (com.zeroconvert.ime.engine.isFlickEngineMode(earlyInputMode)) {
             com.zeroconvert.ime.engine.engineFlickTouchHints(snapshot, touchBiasesSnapshot)
         } else {
-            com.zeroconvert.ime.engine.engineTouchHints(snapshot, touchBiasesSnapshot)
+            com.zeroconvert.ime.engine.engineTouchHints(snapshot, touchBiasesSnapshot, earlyAllowSwipeSym)
         }
         val earlyOriginReading = earlyRefinement?.originReading.orEmpty()
         val earlyAppliedPrefix = earlyRefinement?.appliedPrefix.orEmpty()
-        val earlyOriginRaw = if (earlyRefinement != null && earlyInputMode == "qwerty") {
-            com.zeroconvert.ime.engine.engineRawRomaji(earlyRefinement.originInput)
+        val earlyOriginRaw = if (earlyRefinement != null && com.zeroconvert.ime.engine.isQwertyEngineMode(earlyInputMode)) {
+            com.zeroconvert.ime.engine.engineRawRomaji(earlyRefinement.originInput, earlyAllowSwipeSym)
         } else {
             ""
         }
@@ -3332,7 +3343,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         } else if (com.zeroconvert.ime.engine.isFlickEngineMode(earlyInputMode)) {
             com.zeroconvert.ime.engine.engineFlickTouchHints(earlyRefinement.originInput, earlyRefinement.originBiases)
         } else {
-            com.zeroconvert.ime.engine.engineTouchHints(earlyRefinement.originInput, earlyRefinement.originBiases)
+            com.zeroconvert.ime.engine.engineTouchHints(earlyRefinement.originInput, earlyRefinement.originBiases, earlyAllowSwipeSym)
         }
         val earlyAutoStrength = autoTypoCorrectionStrengthState.value.storageValue
         val earlyAutoEnabled = autoTypoCorrectionStrengthState.value.isEnabled
@@ -3519,10 +3530,12 @@ class ZeroConvertInputMethodService : InputMethodService(),
                         val inputMode = com.zeroconvert.ime.engine.engineInputMode(
                             refinement?.originInput ?: snapshot,
                             japaneseLayoutState.value,
-                            isFlickOnlyState.value
+                            isFlickOnlyState.value,
+                            swipeSymbolsEnabled
                         )
-                        val rawInput = if (allowCorrection && inputMode == "qwerty") {
-                            com.zeroconvert.ime.engine.engineRawRomaji(snapshot)
+                        val allowSwipeSym = inputMode == "qwerty_swipe_sym"
+                        val rawInput = if (allowCorrection && com.zeroconvert.ime.engine.isQwertyEngineMode(inputMode)) {
+                            com.zeroconvert.ime.engine.engineRawRomaji(snapshot, allowSwipeSym)
                         } else {
                             ""
                         }
@@ -3531,12 +3544,12 @@ class ZeroConvertInputMethodService : InputMethodService(),
                         } else if (com.zeroconvert.ime.engine.isFlickEngineMode(inputMode)) {
                             com.zeroconvert.ime.engine.engineFlickTouchHints(snapshot, touchBiasesSnapshot)
                         } else {
-                            com.zeroconvert.ime.engine.engineTouchHints(snapshot, touchBiasesSnapshot)
+                            com.zeroconvert.ime.engine.engineTouchHints(snapshot, touchBiasesSnapshot, allowSwipeSym)
                         }
                         val originReading = refinement?.originReading.orEmpty()
                         val appliedPrefix = refinement?.appliedPrefix.orEmpty()
-                        val originRaw = if (refinement != null && inputMode == "qwerty") {
-                            com.zeroconvert.ime.engine.engineRawRomaji(refinement.originInput)
+                        val originRaw = if (refinement != null && com.zeroconvert.ime.engine.isQwertyEngineMode(inputMode)) {
+                            com.zeroconvert.ime.engine.engineRawRomaji(refinement.originInput, allowSwipeSym)
                         } else {
                             ""
                         }
@@ -3545,7 +3558,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                         } else if (com.zeroconvert.ime.engine.isFlickEngineMode(inputMode)) {
                             com.zeroconvert.ime.engine.engineFlickTouchHints(refinement.originInput, refinement.originBiases)
                         } else {
-                            com.zeroconvert.ime.engine.engineTouchHints(refinement.originInput, refinement.originBiases)
+                            com.zeroconvert.ime.engine.engineTouchHints(refinement.originInput, refinement.originBiases, allowSwipeSym)
                         }
                         val autoStrengthSnapshot = autoTypoCorrectionStrengthState.value.storageValue
                         val autoEnabledSnapshot = autoTypoCorrectionStrengthState.value.isEnabled

@@ -2816,6 +2816,15 @@ private class QwertyTouchHost(
         val ch = secondaryChar ?: spec.charFor(shifted)
         when {
             secondaryChar != null && onCommitLiteralChar != null -> onCommitLiteralChar(ch)
+            secondaryChar != null && onCommitWithBias != null -> {
+                val originKey = spec.normalChar.lowercaseChar()
+                val swipeBias = if (originKey in 'a'..'z') {
+                    TouchKeyBias(typedChar = ch, nearbyChars = listOf(originKey to 1.0f))
+                } else {
+                    null
+                }
+                onCommitWithBias(ch, swipeBias)
+            }
             onCommitWithBias != null && !isSecondary -> onCommitWithBias(ch, commit.touchBias)
             else -> onCommitChar(ch)
         }
