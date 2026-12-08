@@ -184,12 +184,17 @@ fun keyboardRowHeight(keyHeight: Dp, rowCount: Int, targetRowCount: Int): Dp =
     (keyboardContentHeight(keyHeight, targetRowCount) - KeyboardContentPadding) / rowCount
 
 @Composable
-fun SelectionCountLabel(count: SelectionCharacterCount, palette: ZeroConPalette, modifier: Modifier = Modifier) {
-    Box(modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
+fun SelectionCountLabel(
+    count: SelectionCharacterCount,
+    palette: ZeroConPalette,
+    modifier: Modifier = Modifier,
+    contentAlignment: Alignment = Alignment.CenterStart
+) {
+    Box(modifier.padding(horizontal = 8.dp), contentAlignment = contentAlignment) {
         Text(
             text = count.label,
             color = palette.primaryAccentSoft,
-            fontSize = 16.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             softWrap = false,

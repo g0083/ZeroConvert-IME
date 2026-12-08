@@ -610,6 +610,34 @@ class ZeroConvertInputMethodService : InputMethodService(),
         translationToast("訳文をコピーしました")
     }
 
+    fun cutSelectedText() {
+        val connection = currentInputConnection ?: return
+        val isPassword = currentInputEditorInfo?.let {
+            InputPrivacy.isPasswordInput(it.inputType)
+        } ?: false
+        if (!isPassword) {
+            val selected = connection.safeGetSelectedText(0)?.toString()
+            if (!selected.isNullOrEmpty()) {
+                val manager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                if (manager != null) {
+                    manager.setPrimaryClip(android.content.ClipData.newPlainText("selection", selected))
+                    if (connection.commitText("", 1)) {
+                        if (selected.length <= 200 && !isSensitiveInput()) {
+                            undoHistory.push(ImeUndoEntry.DeletedText(selected))
+                        }
+                        selectionTranslationState.value = null
+                        Toast.makeText(applicationContext, "切り取りました", Toast.LENGTH_SHORT).show()
+                        return
+                    }
+                }
+            }
+        }
+        if (connection.performContextMenuAction(android.R.id.cut)) {
+            selectionTranslationState.value = null
+            Toast.makeText(applicationContext, "切り取りました", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun copySelectedText() {
         val connection = currentInputConnection ?: return
         val isPassword = currentInputEditorInfo?.let {

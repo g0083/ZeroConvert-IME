@@ -24,6 +24,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -907,7 +908,9 @@ private fun KeyboardDockedTopHeadroom(
     val candidatesResolved = candidatesOverride ?: imeService.candidatesList
     val translation = imeService.translationState.value
     val selectionTranslation = imeService.selectionTranslationState.value
-    val showRow2 = !isPanelTab && (candidatesResolved.isNotEmpty() || selectionTranslation != null)
+    val selectionCount = imeService.selectedCharacterCountState.value
+    val showRow2 = !isPanelTab &&
+        (candidatesResolved.isNotEmpty() || selectionTranslation != null || selectionCount != null)
     val showTranslationTrapezoid = !isPanelTab && translation.active
     val trapezoidMinHeight = (KeyboardBarHeight * 0.62f).coerceAtLeast(26.dp)
     val trapezoidMaxHeight = 56.dp
@@ -1011,6 +1014,7 @@ private fun KeyboardDockedTopHeadroom(
                     currentSurface = currentSurfaceResolved,
                     candidates = candidatesResolved,
                     selectionTranslation = selectionTranslation,
+                    selectionCount = selectionCount,
                     aiAssistResultOverride = aiAssistResultOverride,
                     keyboardMode = keyboardMode,
                     palette = palette,
@@ -1037,7 +1041,8 @@ private fun KeyboardBodyTopCornerSeam(
         derivedStateOf {
             !isPanelTab &&
                 ((candidatesOverride ?: imeService.candidatesList).isNotEmpty() ||
-                    imeService.selectionTranslationState.value != null)
+                    imeService.selectionTranslationState.value != null ||
+                    imeService.selectedCharacterCountState.value != null)
         }
     }
     val seamAlphaState = animateFloatAsState(
@@ -1101,15 +1106,17 @@ private fun KeyboardFloatingCandidateRow2(
     val currentSurfaceResolved = currentSurfaceOverride ?: imeService.currentComposingSurface.value
     val candidatesResolved = candidatesOverride ?: imeService.candidatesList
     val selectionTranslation = imeService.selectionTranslationState.value
+    val selectionCount = imeService.selectedCharacterCountState.value
     LaunchedEffect(candidatesResolved.isEmpty()) {
         if (candidatesResolved.isEmpty()) onCollapseCandidates()
     }
-    if (candidatesResolved.isEmpty() && selectionTranslation == null) return
+    if (candidatesResolved.isEmpty() && selectionTranslation == null && selectionCount == null) return
     KeyboardCandidateRow2Bar(
         imeService = imeService,
         currentSurface = currentSurfaceResolved,
         candidates = candidatesResolved,
         selectionTranslation = selectionTranslation,
+        selectionCount = selectionCount,
         aiAssistResultOverride = aiAssistResultOverride,
         keyboardMode = keyboardMode,
         palette = palette,
@@ -1267,6 +1274,7 @@ private fun KeyboardCandidateRow2Bar(
     currentSurface: String,
     candidates: List<Candidate>,
     selectionTranslation: SelectionTranslationState?,
+    selectionCount: SelectionCharacterCount? = null,
     aiAssistResultOverride: com.zeroconvert.ime.assist.AiAssistResult? = null,
     keyboardMode: KeyboardMode = KeyboardMode.JAPANESE,
     palette: ZeroConPalette,
@@ -1295,6 +1303,12 @@ private fun KeyboardCandidateRow2Bar(
                     onInsert = { imeService.commitSelectionTranslation() },
                     onCopy = { imeService.copySelectionTranslation() },
                     onClose = { imeService.dismissSelectionTranslation() }
+                )
+            } else if (candidates.isEmpty() && selectionCount != null) {
+                SelectionActionsRow2Bar(
+                    imeService = imeService,
+                    palette = palette,
+                    actionKeyBg = actionKeyBg
                 )
             } else {
                 Row(
@@ -1395,6 +1409,103 @@ private fun KeyboardCandidateRow2Bar(
                 .fillMaxWidth()
                 .height(0.5.dp)
                 .background(dividerColor)
+        )
+    }
+}
+
+@Composable
+private fun SelectionActionsRow2Bar(
+    imeService: ZeroConvertInputMethodService,
+    palette: ZeroConPalette,
+    actionKeyBg: Color
+) {
+    val privateMode = imeService.isPrivateMode
+    val canReconvert = imeService.canReconvertSelection()
+    val canTranslate = !privateMode && imeService.translationEnabledState.value
+    val scrollState = rememberScrollState()
+    val fadeLeft by remember(scrollState) { derivedStateOf { scrollState.canScrollBackward } }
+    val fadeRight by remember(scrollState) { derivedStateOf { scrollState.canScrollForward } }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .fadingHorizontalEdges(fadeLeft = fadeLeft, fadeRight = fadeRight)
+                .horizontalScroll(scrollState)
+                .widthIn(min = maxWidth)
+                .padding(horizontal = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SelectionActionChip(
+                label = "切り取り",
+                palette = palette,
+                actionKeyBg = actionKeyBg,
+                onClick = { imeService.cutSelectedText() }
+            )
+            SelectionActionChip(
+                label = "コピー",
+                palette = palette,
+                actionKeyBg = actionKeyBg,
+                onClick = { imeService.copySelectedText() }
+            )
+            SelectionActionChip(
+                label = "貼り付け",
+                palette = palette,
+                actionKeyBg = actionKeyBg,
+                onClick = { imeService.pasteLatestClipboard() }
+            )
+            SelectionActionChip(
+                label = "全選択",
+                palette = palette,
+                actionKeyBg = actionKeyBg,
+                onClick = { imeService.selectAllText() }
+            )
+            if (canReconvert) {
+                SelectionActionChip(
+                    label = "再変換",
+                    palette = palette,
+                    actionKeyBg = actionKeyBg,
+                    onClick = { imeService.reconvertSelection() }
+                )
+            }
+            if (canTranslate) {
+                SelectionActionChip(
+                    label = "翻訳",
+                    palette = palette,
+                    actionKeyBg = actionKeyBg,
+                    onClick = { imeService.translateSelectedText() }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionActionChip(
+    label: String,
+    palette: ZeroConPalette,
+    actionKeyBg: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .height(28.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(actionKeyBg.copy(alpha = 0.50f))
+            .semantics(mergeDescendants = true) { role = Role.Button }
+            .pointerDownHaptic()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = palette.textPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -1562,71 +1673,15 @@ private fun KeyboardBaseRow1Bar(
             ) { mode ->
                 when (mode) {
                     Row1CenterMode.SELECTION_ACTIONS -> {
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (selectionCount != null) {
-                                SelectionCountLabel(
-                                    selectionCount,
-                                    palette,
-                                    Modifier.weight(1f).fillMaxHeight()
-                                )
-                            } else {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                            Box(
-                                Modifier
-                                    .fillMaxHeight()
-                                    .widthIn(min = 40.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .pointerDownHaptic()
-                                    .clickable { imeService.copySelectedText() }
-                                    .padding(horizontal = 6.dp),
+                        if (selectionCount != null) {
+                            SelectionCountLabel(
+                                count = selectionCount,
+                                palette = palette,
+                                modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center
-                            ) {
-                                Text("コピー", color = palette.primaryAccentSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
-                            }
-                            Box(
-                                Modifier
-                                    .fillMaxHeight()
-                                    .widthIn(min = 40.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .pointerDownHaptic()
-                                    .clickable { imeService.selectAllText() }
-                                    .padding(horizontal = 6.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("全選択", color = palette.primaryAccentSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
-                            }
-                            if (imeService.canReconvertSelection()) {
-                                Box(
-                                    Modifier
-                                        .fillMaxHeight()
-                                        .widthIn(min = 44.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .pointerDownHaptic()
-                                        .clickable { imeService.reconvertSelection() }
-                                        .padding(horizontal = 6.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text("再変換", color = palette.primaryAccentSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
-                                }
-                            }
-                            if (!privateMode && imeService.translationEnabledState.value) {
-                                Box(
-                                    Modifier
-                                        .fillMaxHeight()
-                                        .widthIn(min = 38.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .pointerDownHaptic()
-                                        .clickable { imeService.translateSelectedText() }
-                                        .padding(horizontal = 6.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text("翻訳", color = palette.primaryAccentSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
-                                }
-                            }
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.fillMaxSize())
                         }
                     }
                     Row1CenterMode.READING_AND_ASSIST -> {
