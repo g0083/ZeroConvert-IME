@@ -549,6 +549,25 @@ fn is_valid_reading_str(reading: &str, observed: &str) -> bool {
         })
 }
 
+/// Likelihood metrics for the original (unrepaired) Japanese reading returned by `keyboard-prior`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JapaneseLikelihood {
+    /// Scaled `orig_lm_mean * 100.0` (rounded).
+    pub orig_lm_mean_hundredths: i32,
+    /// Scaled `orig_min_tok_lp * 10.0` (rounded).
+    pub orig_min_tok_lp_tenths: Option<i32>,
+    /// Scaled `orig_path_score * 10.0` (rounded).
+    pub orig_path_score_tenths: i32,
+}
+
+/// Combined outcome returned by `keyboard-prior`: optional typo repair candidate
+/// plus optional Japanese likelihood metadata for the original reading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelRepairResponse {
+    pub candidate: Option<ChannelRepairCandidate>,
+    pub japanese_likelihood: Option<JapaneseLikelihood>,
+}
+
 /// Validated top repair reading and ranking confidence returned by `keyboard-prior`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelRepairCandidate {
@@ -640,6 +659,31 @@ fn is_valid_raw_keys(raw: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || matches!(c, b'-' | b',' | b'.' | b'?' | b'!'))
 }
 
+fn parse_japanese_likelihood(response: &Value) -> Option<JapaneseLikelihood> {
+    let orig_lm_mean = response
+        .get("orig_lm_mean")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())?;
+    let orig_path_score = response
+        .get("orig_path_score")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())?;
+    let orig_min_tok_lp_tenths = response
+        .get("orig_min_tok_lp")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .map(|v| (v.clamp(-1_000.0, 100.0) * 10.0).round() as i32);
+    Some(JapaneseLikelihood {
+        orig_lm_mean_hundredths: (orig_lm_mean.clamp(-1_000.0, 100.0) * 100.0).round() as i32,
+        orig_min_tok_lp_tenths,
+        orig_path_score_tenths: (orig_path_score.clamp(-10_000.0, 10_000.0) * 10.0).round() as i32,
+    })
+}
+
+fn is_valid_english_probe_raw(raw: &str) -> bool {
+    (3..=24).contains(&raw.len()) && raw.bytes().all(|c| c.is_ascii_alphabetic())
+}
+
 /// Like [`repair_readings`], returning the validated top repair candidate and confidence metadata.
 pub fn repair_candidate_with_hints(
     context: &str,
@@ -649,18 +693,47 @@ pub fn repair_candidate_with_hints(
     input_mode: &str,
     wait_for_worker: bool,
 ) -> Option<Option<ChannelRepairCandidate>> {
+    repair_response_with_hints(
+        context,
+        input,
+        raw,
+        touch_hints,
+        input_mode,
+        wait_for_worker,
+        false,
+    )
+    .map(|r| r.candidate)
+}
+
+/// Queries the native channel scorer, optionally allowing a trailing ASCII consonant
+/// when evaluating whether an English-dictionary raw key sequence has low Japanese likelihood.
+pub fn repair_response_with_hints(
+    context: &str,
+    input: &str,
+    raw: &str,
+    touch_hints: &str,
+    input_mode: &str,
+    wait_for_worker: bool,
+    allow_pending_ascii_tail: bool,
+) -> Option<ChannelRepairResponse> {
     let norm = normalize_reading(input);
     let char_count = norm.chars().count();
     if !(2..=128).contains(&char_count)
         || norm.chars().any(|c| ('一'..='鿿').contains(&c))
-        || norm
-            .chars()
-            .last()
-            .is_some_and(|c| c.is_ascii_alphabetic() && !"aeiou".contains(c.to_ascii_lowercase()))
+        || (!allow_pending_ascii_tail
+            && norm.chars().last().is_some_and(|c| {
+                c.is_ascii_alphabetic() && !"aeiou".contains(c.to_ascii_lowercase())
+            }))
     {
         return None;
     }
-    let valid_raw = if is_valid_raw_keys(raw) { raw } else { "" };
+    let valid_raw = if is_valid_raw_keys(raw)
+        || (allow_pending_ascii_tail && is_valid_english_probe_raw(raw))
+    {
+        raw
+    } else {
+        ""
+    };
     let normalized_context = context.replace(' ', "\u{3000}");
     let (masked_context, _) = super::corrector::mask_digits_with_nam(&normalized_context);
     let response = if let Some(hosted) = runtime::keyboard_repair_override_with_hints(
@@ -712,7 +785,10 @@ pub fn repair_candidate_with_hints(
     if response.get("observed")?.as_str()? != norm {
         return None;
     }
-    Some(validated_repair_candidate(&response, input))
+    Some(ChannelRepairResponse {
+        candidate: validated_repair_candidate(&response, input),
+        japanese_likelihood: parse_japanese_likelihood(&response),
+    })
 }
 
 /// Like [`repair_readings`], forwarding optional per-position touch hints (`"0:o=0.85;..."`)

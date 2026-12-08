@@ -1094,10 +1094,14 @@ object WindowsEngine {
         }
         val text = result.optString("text")
         if (text.isEmpty()) return null
+        val promoteToTop = correction && result.optBoolean("promoteToTopCandidate", false)
         return AiAssistResult(if (correction) AiAssistType.TYPO_CORRECTION else AiAssistType.PREDICTION,
-            text, "${if (correction) "💡" else "🔮"} $text", result.optInt("relevance"),
+            text, if (promoteToTop) text else "${if (correction) "💡" else "🔮"} $text",
+            result.optInt("relevance"),
             sourceReading = input, continuation = result.optString("continuation"),
-            autoApply = result.optBoolean("autoApply"), sourceSurface = baseline)
+            autoApply = if (promoteToTop) false else result.optBoolean("autoApply"),
+            sourceSurface = baseline,
+            promoteToTopCandidate = promoteToTop)
     }
 
     private fun assistRequest(request: JSONObject): String = nativeAssist(request.toString(), CompletionHost(object : AssistInference {

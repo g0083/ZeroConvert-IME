@@ -617,6 +617,16 @@ pub fn dispatch(value: &str) -> Result<Value, String> {
                     ai_assist::corrector::CorrectionOutcome::RevertToOrigin => {
                         json!({"revertToOrigin": true, "autoApply": true, "relevance": 100})
                     }
+                    ai_assist::corrector::CorrectionOutcome::EnglishCandidate { text }
+                        if !text.is_empty() && text != request.baseline =>
+                    {
+                        json!({
+                            "text": text,
+                            "promoteToTopCandidate": true,
+                            "autoApply": false,
+                            "relevance": 0
+                        })
+                    }
                     ai_assist::corrector::CorrectionOutcome::Suggestion {
                         suggestion,
                         auto_apply,
@@ -2257,6 +2267,58 @@ mod tests {
             call_with_strength("conservative", reply_alt_with_lead)["autoApply"],
             true
         );
+    }
+
+    #[test]
+    fn correction_promotes_mistyped_english_word_as_top_candidate_via_bridge() {
+        let _dict_guard = ai_assist::USER_DICTIONARY_TEST_LOCK.lock().unwrap();
+        unsafe extern "C" fn mock_complete(
+            ctx: *mut c_void,
+            _prediction_port: bool,
+            _payload: *const c_char,
+            _timeout_ms: u64,
+        ) -> *mut c_char {
+            let reply = &*(ctx as *const CString);
+            CString::new(reply.as_bytes()).unwrap().into_raw()
+        }
+        unsafe extern "C" fn mock_release(_ctx: *mut c_void, ptr: *mut c_char) {
+            if !ptr.is_null() {
+                drop(CString::from_raw(ptr));
+            }
+        }
+        let reply = CString::new(
+            r#"{"observed":"あんdろいd","orig_lm_mean":-4.71,"orig_min_tok_lp":-11.62,"orig_path_score":-89.8}"#,
+        )
+        .unwrap();
+        let req = CString::new(
+            json!({
+                "op": "correction",
+                "context": "",
+                "input": "あんdろいd",
+                "baseline": "案dロイd",
+                "raw": "android",
+                "inputMode": "qwerty"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let ptr = unsafe {
+            zerocon_assist_request(
+                req.as_ptr(),
+                mock_complete,
+                mock_release,
+                (&reply as *const CString).cast_mut().cast(),
+            )
+        };
+        let parsed: Value = unsafe {
+            let text = CStr::from_ptr(ptr).to_str().unwrap().to_owned();
+            zerocon_engine_free(ptr);
+            serde_json::from_str(&text).unwrap()
+        };
+        assert_eq!(parsed["text"], "android");
+        assert_eq!(parsed["promoteToTopCandidate"], true);
+        assert_eq!(parsed["autoApply"], false);
+        assert_eq!(parsed["relevance"], 0);
     }
 
     #[test]

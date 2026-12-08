@@ -404,7 +404,9 @@ fn append_suggestions(
         {
             continue;
         }
-        let at = if suggestion.candidate_id == shared::ai_candidate::TYPO_CORRECTION {
+        let at = if suggestion.candidate_id == shared::ai_candidate::ENGLISH_FALLBACK {
+            0
+        } else if suggestion.candidate_id == shared::ai_candidate::TYPO_CORRECTION {
             usize::from(!candidates.texts.is_empty())
         } else {
             candidates.texts.len()

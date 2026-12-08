@@ -462,13 +462,6 @@ std::string KeyboardScorer::run(const ChannelDictionary &dict, const std::string
   const auto input_hira = !input_utf8.empty()
                               ? hiragana(decode_utf8(input_utf8))
                               : roman_decode(raw_keys);
-  const auto candidates = assist_candidates(
-      raw_keys, input_hira, dict, 24, touch_hints, input_mode);
-  std::ostringstream out;
-  if (candidates.size() <= 1) {
-    out << "{\"observed\":" << json_string(encode_utf8(input_hira)) << "}";
-    return out.str();
-  }
   std::u32string ctx_u32;
   if (!context_utf8.empty()) {
     ctx_u32 = decode_utf8(context_utf8);
@@ -481,11 +474,60 @@ std::string KeyboardScorer::run(const ChannelDictionary &dict, const std::string
     if (ctx_u32.size() > 64)
       ctx_u32 = ctx_u32.substr(ctx_u32.size() - 64);
   }
+  const bool want_orig_likelihood =
+      raw_keys.size() >= 3 && raw_keys.size() <= 24 &&
+      std::all_of(raw_keys.begin(), raw_keys.end(), [](unsigned char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+      });
+  auto emit_orig_likelihood = [&](std::ostringstream &out_s,
+                                  const std::u32string &obs,
+                                  bool include_min_lp) {
+    if (!want_orig_likelihood)
+      return;
+    const auto masked_ctx = mask_digits_nam_u32(ctx_u32);
+    const std::u32string pfx = masked_ctx.empty()
+                                   ? U"\uee00"
+                                   : (U"\uee02" + masked_ctx + U"\uee00");
+    const auto pfx_toks = tokenize(vocab, encode_utf8(pfx));
+    if (pfx_toks.empty())
+      return;
+    const int pfx_l = int(pfx_toks.size());
+    auto seq = tokenize(
+        vocab,
+        encode_utf8(pfx + mask_digits_nam_u32(katakana(obs)) + U"\uee01"));
+    if (seq.empty())
+      return;
+    std::vector<std::vector<llama_token>> seqs = {seq};
+    std::vector<int> lens = {pfx_l};
+    double min_lp = 0.0;
+    const auto sc =
+        score_sequences(vocab, seqs, lens, include_min_lp ? &min_lp : nullptr);
+    if (sc.empty())
+      return;
+    const int scored = std::max(1, int(seq.size()) - pfx_l);
+    const double orig_mean = sc[0] / double(scored);
+    const auto dpath = dict.convert(obs);
+    out_s << ",\"orig_lm_mean\":" << std::setprecision(14) << orig_mean
+          << ",\"orig_path_score\":" << dpath.score;
+    if (include_min_lp)
+      out_s << ",\"orig_min_tok_lp\":" << min_lp;
+  };
+  const auto candidates = assist_candidates(
+      raw_keys, input_hira, dict, 24, touch_hints, input_mode);
+  std::ostringstream out;
+  if (candidates.size() <= 1) {
+    out << "{\"observed\":" << json_string(encode_utf8(input_hira));
+    emit_orig_likelihood(out, input_hira, true);
+    out << "}";
+    return out.str();
+  }
   const auto &orig = candidates[0];
   const auto windows = build_scoring_windows(orig.reading, ctx_u32, candidates,
                                              dict, input_mode);
   if (windows.empty()) {
-    out << "{\"observed\":" << json_string(encode_utf8(orig.reading)) << "}";
+    out << "{\"observed\":" << json_string(encode_utf8(orig.reading));
+    emit_orig_likelihood(out, orig.reading, true);
+    out << "}";
     return out.str();
   }
   struct Ranked {
@@ -650,7 +692,9 @@ std::string KeyboardScorer::run(const ChannelDictionary &dict, const std::string
     return a.stage1_delta > b.stage1_delta;
   });
   if (ranked.empty() || ranked[0].stage1_delta < 28.0) {
-    out << "{\"observed\":" << json_string(encode_utf8(orig.reading)) << "}";
+    out << "{\"observed\":" << json_string(encode_utf8(orig.reading));
+    emit_orig_likelihood(out, orig.reading, true);
+    out << "}";
     return out.str();
   }
   const size_t top_win = ranked[0].win_idx;
@@ -775,7 +819,9 @@ std::string KeyboardScorer::run(const ChannelDictionary &dict, const std::string
   const bool accepted =
       !is_borderline || (top.stage2_evaluated && top.borderline_promoted);
   if (!accepted) {
-    out << "{\"observed\":" << json_string(encode_utf8(orig.reading)) << "}";
+    out << "{\"observed\":" << json_string(encode_utf8(orig.reading));
+    emit_orig_likelihood(out, orig.reading, true);
+    out << "}";
     return out.str();
   }
   const size_t best = top.index;
@@ -791,7 +837,9 @@ std::string KeyboardScorer::run(const ChannelDictionary &dict, const std::string
   out << ",\"gain\":" << std::setprecision(14) << best_delta
       << ",\"lm_delta\":" << top.lm_delta
       << ",\"lm_mean_delta\":" << top.lm_mean_delta
-      << ",\"orig_min_tok_lp\":" << top.orig_min_tok_lp << "}";
+      << ",\"orig_min_tok_lp\":" << top.orig_min_tok_lp;
+  emit_orig_likelihood(out, orig.reading, false);
+  out << "}";
   return out.str();
 }
 

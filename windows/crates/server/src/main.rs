@@ -297,6 +297,17 @@ fn append_ai_assist_candidates_with_refinement(
             } => {
                 push_typo_suggestion(suggestion, can_auto, channel_backed);
             }
+            ai_assist::corrector::CorrectionOutcome::EnglishCandidate { text } => {
+                if !text.is_empty() && text != first_surface {
+                    final_suggestions.push(Suggestion {
+                        prediction_reading: Default::default(),
+                        text,
+                        subtext: String::new(),
+                        corresponding_count: whole_composition_count,
+                        candidate_id: shared::ai_candidate::ENGLISH_FALLBACK,
+                    });
+                }
+            }
         }
     }
 

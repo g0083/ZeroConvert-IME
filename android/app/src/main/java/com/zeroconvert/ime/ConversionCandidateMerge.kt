@@ -61,8 +61,13 @@ object ConversionCandidateMerge {
     fun withCorrection(current: List<Candidate>, correction: com.zeroconvert.ime.assist.AiAssistResult?): List<Candidate> {
         val ordinary = current.filter { it.assist == null }.toMutableList()
         if (correction != null && correction.type == com.zeroconvert.ime.assist.AiAssistType.TYPO_CORRECTION) {
-            ordinary.add(minOf(1, ordinary.size), Candidate(correction.text,
-                KanaKanjiConverter.toKatakana(correction.sourceReading), assist = correction))
+            if (correction.promoteToTopCandidate) {
+                ordinary.removeAll { it.text == correction.text }
+                ordinary.add(0, Candidate(correction.text, KanaKanjiConverter.toKatakana(correction.sourceReading)))
+            } else {
+                ordinary.add(minOf(1, ordinary.size), Candidate(correction.text,
+                    KanaKanjiConverter.toKatakana(correction.sourceReading), assist = correction))
+            }
         }
         return ordinary
     }

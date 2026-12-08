@@ -579,14 +579,6 @@ int main(int argc, char **argv) {
         const auto input_hira = !input_utf8.empty()
                                     ? hiragana(decode_utf8(input_utf8))
                                     : roman_decode(raw_keys);
-        const auto candidates = assist_candidates(
-            raw_keys, input_hira, dictionary, 24, touch_hints, input_mode);
-        std::ostringstream reply;
-        if (candidates.size() <= 1) {
-          reply << "{\"observed\":" << json_string(encode_utf8(input_hira))
-                << "}";
-          return reply.str();
-        }
         std::u32string ctx_u32;
         if (!context_utf8.empty()) {
           ctx_u32 = decode_utf8(context_utf8);
@@ -599,12 +591,52 @@ int main(int argc, char **argv) {
           if (ctx_u32.size() > 64)
             ctx_u32 = ctx_u32.substr(ctx_u32.size() - 64);
         }
+        const bool want_orig_likelihood =
+            raw_keys.size() >= 3 && raw_keys.size() <= 24 &&
+            std::all_of(raw_keys.begin(), raw_keys.end(), [](unsigned char c) {
+              return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+            });
+        auto emit_orig_likelihood = [&](std::ostringstream &out_s,
+                                        const std::u32string &obs) {
+          if (!want_orig_likelihood)
+            return;
+          const auto masked_ctx = mask_digits_nam_u32(ctx_u32);
+          const std::u32string pfx = masked_ctx.empty()
+                                         ? U"\uee00"
+                                         : (U"\uee02" + masked_ctx + U"\uee00");
+          const auto pfx_toks = tokenize(encode_utf8(pfx));
+          const int pfx_l = int(pfx_toks.size());
+          auto seq = tokenize(
+              encode_utf8(pfx + mask_digits_nam_u32(katakana(obs)) + U"\uee01"));
+          std::vector<std::vector<llama_token>> seqs = {seq};
+          std::vector<int> lens = {pfx_l};
+          double min_lp = 0.0;
+          const auto sc = score_sequences(seqs, lens, &min_lp);
+          if (sc.empty())
+            return;
+          const int scored = std::max(1, int(seq.size()) - pfx_l);
+          const double orig_mean = sc[0] / double(scored);
+          const auto dpath = dictionary.convert(obs);
+          out_s << ",\"orig_lm_mean\":" << std::setprecision(14) << orig_mean
+                << ",\"orig_min_tok_lp\":" << min_lp
+                << ",\"orig_path_score\":" << dpath.score;
+        };
+        const auto candidates = assist_candidates(
+            raw_keys, input_hira, dictionary, 24, touch_hints, input_mode);
+        std::ostringstream reply;
+        if (candidates.size() <= 1) {
+          reply << "{\"observed\":" << json_string(encode_utf8(input_hira));
+          emit_orig_likelihood(reply, input_hira);
+          reply << "}";
+          return reply.str();
+        }
         const auto &orig = candidates[0];
         const auto windows = build_scoring_windows(
             orig.reading, ctx_u32, candidates, dictionary, input_mode);
         if (windows.empty()) {
-          reply << "{\"observed\":" << json_string(encode_utf8(orig.reading))
-                << "}";
+          reply << "{\"observed\":" << json_string(encode_utf8(orig.reading));
+          emit_orig_likelihood(reply, orig.reading);
+          reply << "}";
           return reply.str();
         }
         struct RankedCandidate {
@@ -760,8 +792,9 @@ int main(int argc, char **argv) {
                     return a.stage1_delta > b.stage1_delta;
                   });
         if (ranked.empty() || ranked[0].stage1_delta < 28.0) {
-          reply << "{\"observed\":" << json_string(encode_utf8(orig.reading))
-                << "}";
+          reply << "{\"observed\":" << json_string(encode_utf8(orig.reading));
+          emit_orig_likelihood(reply, orig.reading);
+          reply << "}";
         } else {
           const size_t top_win = ranked[0].win_idx;
           const auto &win = windows[top_win];
@@ -882,8 +915,9 @@ int main(int argc, char **argv) {
           const bool accepted =
               !is_borderline || (top.stage2_evaluated && top.borderline_promoted);
           if (!accepted) {
-            reply << "{\"observed\":" << json_string(encode_utf8(orig.reading))
-                  << "}";
+            reply << "{\"observed\":" << json_string(encode_utf8(orig.reading));
+            emit_orig_likelihood(reply, orig.reading);
+            reply << "}";
           } else {
             const size_t best = top.index;
             const double best_delta = std::max(37.0, top.final_score);
@@ -900,8 +934,27 @@ int main(int argc, char **argv) {
             reply << ",\"gain\":" << std::setprecision(14) << best_delta
                   << ",\"lm_delta\":" << top.lm_delta
                   << ",\"lm_mean_delta\":" << top.lm_mean_delta
-                  << ",\"orig_min_tok_lp\":" << top.orig_min_tok_lp
-                  << "}";
+                  << ",\"orig_min_tok_lp\":" << top.orig_min_tok_lp;
+            if (want_orig_likelihood) {
+              const auto masked_ctx = mask_digits_nam_u32(ctx_u32);
+              const std::u32string pfx =
+                  masked_ctx.empty() ? U"\uee00"
+                                     : (U"\uee02" + masked_ctx + U"\uee00");
+              const int pfx_l = int(tokenize(encode_utf8(pfx)).size());
+              auto seq = tokenize(encode_utf8(
+                  pfx + mask_digits_nam_u32(katakana(orig.reading)) + U"\uee01"));
+              std::vector<std::vector<llama_token>> seqs = {seq};
+              std::vector<int> lens = {pfx_l};
+              const auto sc = score_sequences(seqs, lens, nullptr);
+              if (!sc.empty()) {
+                const int scored = std::max(1, int(seq.size()) - pfx_l);
+                const double orig_mean = sc[0] / double(scored);
+                const auto dpath = dictionary.convert(orig.reading);
+                reply << ",\"orig_lm_mean\":" << orig_mean
+                      << ",\"orig_path_score\":" << dpath.score;
+              }
+            }
+            reply << "}";
           }
         }
         return reply.str();

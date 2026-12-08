@@ -40,6 +40,8 @@ pub mod ai_candidate {
     pub const TRANSLATION: u64 = crate::assist_policy::TRANSLATION;
     /// Learned English-mode word / completion candidate.
     pub const ENGLISH_LEARNING: u64 = 999_905;
+    /// English word promoted to the top conversion candidate when typed in Japanese mode.
+    pub const ENGLISH_FALLBACK: u64 = 999_906;
 
     /// Lowest id of the reserved AI assist range.
     const AI_ASSIST_RANGE_START: u64 = TYPO_CORRECTION;
