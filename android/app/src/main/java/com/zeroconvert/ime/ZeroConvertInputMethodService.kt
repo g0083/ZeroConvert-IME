@@ -3299,9 +3299,13 @@ class ZeroConvertInputMethodService : InputMethodService(),
         val dictionaryCorrection = !sensitive && !reconversion && !rangeConversion && isDictionaryTypoCorrectionState.value
         val touchCorrectionSnapshot = !sensitive && isTouchTypoCorrectionEnabledState.value
         val touchBiasesSnapshot = if (touchCorrectionSnapshot) japaneseTouchBiases.toList() else emptyList()
+        val trailingIncompleteRomaji = hasTrailingIncompleteRomaji(surface)
+        val allowTrailingEnglishCorrection = trailingIncompleteRomaji &&
+            japaneseLayoutState.value == JapaneseInputLayout.QWERTY &&
+            surface.length >= 2
         val parallelTypoCorrection = dictionaryCorrection && !suppressCorrection &&
             !corrections.isApplied && fixedPrefix.isEmpty() &&
-            !hasTrailingIncompleteRomaji(surface)
+            (!trailingIncompleteRomaji || allowTrailingEnglishCorrection)
         val earlyRefinement = if (parallelTypoCorrection) {
             corrections.buildAutoRefinementContext(snapshot, touchBiasesSnapshot)
         } else {
@@ -3494,11 +3498,12 @@ class ZeroConvertInputMethodService : InputMethodService(),
                         lastInferredResult = best
                     }
                     if (!sensitive && !reconversion && !rangeConversion &&
-                        (isDictionaryTypoCorrectionState.value || isAiAssistEnabled()) && !hasTrailingIncompleteRomaji(surface)) {
+                        (isDictionaryTypoCorrectionState.value || isAiAssistEnabled()) &&
+                        (!trailingIncompleteRomaji || allowTrailingEnglishCorrection)) {
                         val allowCorrection = !parallelTypoCorrection && !suppressCorrection &&
                             isDictionaryTypoCorrectionState.value &&
                             !corrections.isApplied && fixedPrefix.isEmpty()
-                        val allowPrediction = isAiAssistEnabled()
+                        val allowPrediction = isAiAssistEnabled() && !trailingIncompleteRomaji
                         if (parallelTypoCorrection) {
                             earlyTypoUpdate.get()?.let { typoUpdate ->
                                 val suggestions = typoUpdate.suggestions.filterNot {

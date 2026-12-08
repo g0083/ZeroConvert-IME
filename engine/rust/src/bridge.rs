@@ -2315,7 +2315,7 @@ mod tests {
             zerocon_engine_free(ptr);
             serde_json::from_str(&text).unwrap()
         };
-        assert_eq!(parsed["text"], "android");
+        assert_eq!(parsed["text"], "Android");
         assert_eq!(parsed["promoteToTopCandidate"], true);
         assert_eq!(parsed["autoApply"], false);
         assert_eq!(parsed["relevance"], 0);

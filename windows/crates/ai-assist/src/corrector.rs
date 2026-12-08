@@ -90,7 +90,7 @@ fn is_single_trailing_ascii_only(input: &str) -> bool {
     is_alpha(last) && !chars.any(is_alpha)
 }
 
-fn english_catalog_contains(lower: &str) -> bool {
+fn with_english_catalog<T>(f: impl FnOnce(&shared::english_dictionary::Catalog) -> T) -> T {
     use std::sync::Mutex;
     use std::time::SystemTime;
     static CACHE: Mutex<Option<(Option<SystemTime>, shared::english_dictionary::Catalog)>> =
@@ -108,9 +108,25 @@ fn english_catalog_contains(lower: &str) -> bool {
             .unwrap_or_else(shared::english_dictionary::Catalog::supplement);
         *guard = Some((mtime, catalog));
     }
-    guard
-        .as_ref()
-        .is_some_and(|(_, catalog)| catalog.contains(lower))
+    f(&guard.as_ref().expect("catalog initialized").1)
+}
+
+fn english_catalog_contains(lower: &str) -> bool {
+    with_english_catalog(|catalog| catalog.contains(lower))
+}
+
+fn english_catalog_canonical(lower: &str) -> Option<String> {
+    with_english_catalog(|catalog| catalog.canonical(lower).map(str::to_owned))
+}
+
+/// Returns the display form for an English token: preserves explicit user uppercase
+/// (e.g. `GitHub`, `API`), otherwise applies canonical casing when known (e.g. `android` -> `Android`).
+pub fn english_display_word(raw_slice: &str) -> String {
+    if raw_slice.bytes().any(|b| b.is_ascii_uppercase()) {
+        return raw_slice.to_owned();
+    }
+    let lower = raw_slice.to_ascii_lowercase();
+    english_catalog_canonical(&lower).unwrap_or_else(|| raw_slice.to_owned())
 }
 
 /// Returns true when `raw` is a pure ASCII alphabetic English word (3..=24 chars)
@@ -154,7 +170,496 @@ pub fn should_promote_english_candidate(
                 && likelihood.orig_path_score_tenths <= -130))
 }
 
-fn suggest_english_fallback_candidate(
+/// High-value 3-letter technical acronyms allowed as embedded English spans when
+/// anchored by a floating ASCII letter (e.g. `gitde`, `apiwotsukau`, `urlwoharu`).
+const EMBEDDED_ENGLISH_3_ALLOWLIST: &[&str] = &[
+    "api", "app", "aws", "cli", "cpu", "css", "csv", "dns", "env", "gcp", "git", "gpu", "ios",
+    "jwt", "llm", "mac", "npm", "pdf", "php", "sdk", "sql", "ssh", "tsv", "url", "usb", "vpn",
+    "xml",
+];
+
+fn is_embedded_english_word(lower: &str) -> bool {
+    if !lower.bytes().all(|b| b.is_ascii_lowercase()) {
+        return false;
+    }
+    if lower.len() == 3 {
+        return EMBEDDED_ENGLISH_3_ALLOWLIST.contains(&lower);
+    }
+    (4..=24).contains(&lower.len())
+        && (english_catalog_contains(lower)
+            || super::english_learning::is_promoted_english_word(lower))
+}
+
+/// Decodes a lowercase ASCII romaji slice into hiragana while recording byte indices
+/// of any characters that did not match a valid Japanese romaji syllable.
+fn romaji_decode_with_floating(raw_lower: &str) -> (String, Vec<usize>) {
+    const RULES: &[(&str, &str)] = &[
+        ("xtsu", "っ"),
+        ("ltsu", "っ"),
+        ("kya", "きゃ"),
+        ("kyu", "きゅ"),
+        ("kyo", "きょ"),
+        ("sya", "しゃ"),
+        ("syu", "しゅ"),
+        ("syo", "しょ"),
+        ("sha", "しゃ"),
+        ("shu", "しゅ"),
+        ("sho", "しょ"),
+        ("shi", "し"),
+        ("tya", "ちゃ"),
+        ("tyu", "ちゅ"),
+        ("tyo", "ちょ"),
+        ("cha", "ちゃ"),
+        ("chu", "ちゅ"),
+        ("cho", "ちょ"),
+        ("chi", "ち"),
+        ("tsu", "つ"),
+        ("tsa", "つぁ"),
+        ("tsi", "つぃ"),
+        ("tse", "つぇ"),
+        ("tso", "つぉ"),
+        ("tha", "てゃ"),
+        ("thi", "てぃ"),
+        ("thu", "てゅ"),
+        ("the", "てぇ"),
+        ("tho", "てょ"),
+        ("dha", "でゃ"),
+        ("dhi", "でぃ"),
+        ("dhu", "でゅ"),
+        ("dhe", "でぇ"),
+        ("dho", "でょ"),
+        ("nya", "にゃ"),
+        ("nyu", "にゅ"),
+        ("nyo", "にょ"),
+        ("hya", "ひゃ"),
+        ("hyu", "ひゅ"),
+        ("hyo", "ひょ"),
+        ("mya", "みゃ"),
+        ("myu", "みゅ"),
+        ("myo", "みょ"),
+        ("rya", "りゃ"),
+        ("ryu", "りゅ"),
+        ("ryo", "りょ"),
+        ("gya", "ぎゃ"),
+        ("gyu", "ぎゅ"),
+        ("gyo", "ぎょ"),
+        ("jya", "じゃ"),
+        ("jyu", "じゅ"),
+        ("jyo", "じょ"),
+        ("zya", "じゃ"),
+        ("zyu", "じゅ"),
+        ("zyo", "じょ"),
+        ("bya", "びゃ"),
+        ("byu", "びゅ"),
+        ("byo", "びょ"),
+        ("pya", "ぴゃ"),
+        ("pyu", "ぴゅ"),
+        ("pyo", "ぴょ"),
+        ("xtu", "っ"),
+        ("ltu", "っ"),
+        ("xya", "ゃ"),
+        ("xyu", "ゅ"),
+        ("xyo", "ょ"),
+        ("lya", "ゃ"),
+        ("lyu", "ゅ"),
+        ("lyo", "ょ"),
+        ("xwa", "ゎ"),
+        ("lwa", "ゎ"),
+        ("ja", "じゃ"),
+        ("ju", "じゅ"),
+        ("jo", "じょ"),
+        ("ka", "か"),
+        ("ki", "き"),
+        ("ku", "く"),
+        ("ke", "け"),
+        ("ko", "こ"),
+        ("sa", "さ"),
+        ("si", "し"),
+        ("su", "す"),
+        ("se", "せ"),
+        ("so", "そ"),
+        ("ta", "た"),
+        ("ti", "ち"),
+        ("tu", "つ"),
+        ("te", "て"),
+        ("to", "と"),
+        ("na", "な"),
+        ("ni", "に"),
+        ("nu", "ぬ"),
+        ("ne", "ね"),
+        ("no", "の"),
+        ("ha", "は"),
+        ("hi", "ひ"),
+        ("hu", "ふ"),
+        ("he", "へ"),
+        ("ho", "ほ"),
+        ("fu", "ふ"),
+        ("fa", "ふぁ"),
+        ("fi", "ふぃ"),
+        ("fe", "ふぇ"),
+        ("fo", "ふぉ"),
+        ("ma", "ま"),
+        ("mi", "み"),
+        ("mu", "む"),
+        ("me", "め"),
+        ("mo", "も"),
+        ("ya", "や"),
+        ("yu", "ゆ"),
+        ("yo", "よ"),
+        ("ra", "ら"),
+        ("ri", "り"),
+        ("ru", "る"),
+        ("re", "れ"),
+        ("ro", "ろ"),
+        ("wa", "わ"),
+        ("wi", "うぃ"),
+        ("we", "うぇ"),
+        ("wo", "を"),
+        ("nn", "ん"),
+        ("ga", "が"),
+        ("gi", "ぎ"),
+        ("gu", "ぐ"),
+        ("ge", "げ"),
+        ("go", "ご"),
+        ("za", "ざ"),
+        ("zi", "じ"),
+        ("zu", "ず"),
+        ("ze", "ぜ"),
+        ("zo", "ぞ"),
+        ("ji", "じ"),
+        ("da", "だ"),
+        ("di", "ぢ"),
+        ("du", "づ"),
+        ("de", "で"),
+        ("do", "ど"),
+        ("ba", "ば"),
+        ("bi", "び"),
+        ("bu", "ぶ"),
+        ("be", "べ"),
+        ("bo", "ぼ"),
+        ("pa", "ぱ"),
+        ("pi", "ぴ"),
+        ("pu", "ぷ"),
+        ("pe", "ぺ"),
+        ("po", "ぽ"),
+        ("va", "ゔぁ"),
+        ("vi", "ゔぃ"),
+        ("vu", "ゔ"),
+        ("ve", "ゔぇ"),
+        ("vo", "ゔぉ"),
+        ("xa", "ぁ"),
+        ("xi", "ぃ"),
+        ("xu", "ぅ"),
+        ("xe", "ぇ"),
+        ("xo", "ぉ"),
+        ("la", "ぁ"),
+        ("li", "ぃ"),
+        ("lu", "ぅ"),
+        ("le", "ぇ"),
+        ("lo", "ぉ"),
+        ("a", "あ"),
+        ("i", "い"),
+        ("u", "う"),
+        ("e", "え"),
+        ("o", "お"),
+        ("-", "ー"),
+    ];
+
+    let bytes = raw_lower.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n * 2);
+    let mut floating = Vec::new();
+    let mut i = 0;
+
+    while i < n {
+        if i + 1 < n
+            && bytes[i] == bytes[i + 1]
+            && bytes[i].is_ascii_lowercase()
+            && !matches!(bytes[i], b'a' | b'i' | b'u' | b'e' | b'o' | b'n')
+        {
+            out.push('っ');
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'n'
+            && (i + 1 == n
+                || !matches!(bytes[i + 1], b'a' | b'i' | b'u' | b'e' | b'o' | b'y' | b'n'))
+        {
+            out.push('ん');
+            i += 1;
+            continue;
+        }
+        let mut matched = false;
+        let rest = &raw_lower[i..];
+        for &(rom, kana) in RULES {
+            if rest.starts_with(rom) {
+                out.push_str(kana);
+                i += rom.len();
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            floating.push(i);
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    (out, floating)
+}
+
+fn decodes_cleanly_to_kana(raw_lower: &str) -> Option<String> {
+    if raw_lower.is_empty() {
+        return Some(String::new());
+    }
+    let (kana, floating) = romaji_decode_with_floating(raw_lower);
+    floating.is_empty().then_some(kana)
+}
+
+fn ends_with_jp_particle(prefix_lower: &str) -> bool {
+    const SUFFIXES: &[&str] = &[
+        "kara", "made", "yori", "nado", "dake", "tte", "ha", "ga", "wo", "ni", "de", "to", "mo",
+        "no", "he", "ya", "na",
+    ];
+    SUFFIXES.iter().any(|s| prefix_lower.ends_with(s))
+}
+
+fn starts_with_jp_particle_or_verb(suffix_lower: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "shita", "shite", "sita", "site", "suru", "desu", "kara", "made", "yori", "nado", "dake",
+        "tte", "de", "ni", "wo", "ha", "ga", "to", "mo", "no", "he", "ya", "ka", "da",
+    ];
+    PREFIXES.iter().any(|p| suffix_lower.starts_with(p))
+}
+
+fn score_english_span(raw_lower: &str, start: usize, end: usize) -> i32 {
+    let word = &raw_lower[start..end];
+    let mut score = (word.len() as i32) * 4;
+    if english_catalog_canonical(word).is_some() {
+        score += 10;
+    }
+    if start == 0 {
+        score += 5;
+    } else if ends_with_jp_particle(&raw_lower[..start]) {
+        score += 30;
+    }
+    if end == raw_lower.len() {
+        score += 5;
+    } else {
+        let suffix = &raw_lower[end..];
+        if starts_with_jp_particle_or_verb(suffix) {
+            score += 40;
+        }
+        let last_b = word.as_bytes()[word.len() - 1];
+        let next_b = suffix.as_bytes()[0];
+        let last_is_non_n_consonant =
+            last_b != b'n' && !matches!(last_b, b'a' | b'i' | b'u' | b'e' | b'o');
+        let next_is_vowel = matches!(next_b, b'a' | b'i' | b'u' | b'e' | b'o');
+        if last_is_non_n_consonant && next_is_vowel {
+            // Strongly discourage splitting a consonant-vowel syllable across EN|JP
+            // (e.g. `googled|e` instead of `google|de`, `builds|uru` instead of `build|suru`).
+            score -= 35;
+        } else if matches!((last_b, next_b), (b's', b'h') | (b'c', b'h') | (b't', b's')) {
+            // Strongly discourage splitting digraphs (e.g. `tests|hita` instead of `test|shita`).
+            score -= 35;
+        }
+    }
+    score
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MixedSegment {
+    Japanese(String),
+    English(String),
+}
+
+/// Extracts 1 or 2 embedded English word spans anchored by floating ASCII letters
+/// inside a mixed Japanese+English romaji composition (e.g. `androidde`,
+/// `kyouhaandroidwotsukau`, `googledekensaku`, `githubnipushshita`).
+/// Returns `None` when there are no floating ASCII anchors, when the entire input is
+/// a single English word, or when any surrounding Japanese segment cannot decode cleanly.
+pub fn extract_english_spans(raw: &str) -> Option<Vec<MixedSegment>> {
+    if !(4..=128).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-')
+    {
+        return None;
+    }
+    let raw_lower = raw.to_ascii_lowercase();
+    let (_, floating) = romaji_decode_with_floating(&raw_lower);
+    if floating.is_empty() {
+        return None;
+    }
+    let first_f = floating[0];
+    let last_f = *floating.last().expect("non-empty floating");
+
+    // 1-span search covering all floating anchors.
+    let mut best_one: Option<(i32, (usize, usize))> = None;
+    let s_min = last_f.saturating_sub(23);
+    for s in s_min..=first_f {
+        let e_min = (last_f + 1).max(s + 3);
+        let e_max = (s + 24).min(raw_lower.len());
+        if e_min > e_max {
+            continue;
+        }
+        // Skip whole-string standalone word (handled by standalone path).
+        if s == 0 && e_min == raw_lower.len() && e_max == raw_lower.len() {
+            continue;
+        }
+        if decodes_cleanly_to_kana(&raw_lower[..s]).is_none() {
+            continue;
+        }
+        for e in e_min..=e_max {
+            if s == 0 && e == raw_lower.len() {
+                continue;
+            }
+            let word = &raw_lower[s..e];
+            if !is_embedded_english_word(word) {
+                continue;
+            }
+            if decodes_cleanly_to_kana(&raw_lower[e..]).is_none() {
+                continue;
+            }
+            let score = score_english_span(&raw_lower, s, e);
+            if score >= 0 && best_one.is_none_or(|(best_s, _)| score > best_s) {
+                best_one = Some((score, (s, e)));
+            }
+        }
+    }
+
+    let chosen_spans: Vec<(usize, usize)> = if let Some((_, span)) = best_one {
+        vec![span]
+    } else {
+        // 2-span search when two distinct English words appear (e.g. `githubnipushshita`).
+        let mut best_two: Option<(i32, (usize, usize), (usize, usize))> = None;
+        let s1_min = first_f.saturating_sub(23);
+        for s1 in s1_min..=first_f {
+            if decodes_cleanly_to_kana(&raw_lower[..s1]).is_none() {
+                continue;
+            }
+            let e1_min = (first_f + 1).max(s1 + 3);
+            let e1_max = (s1 + 24).min(raw_lower.len());
+            for e1 in e1_min..=e1_max {
+                if !is_embedded_english_word(&raw_lower[s1..e1]) {
+                    continue;
+                }
+                let Some(&next_f) = floating.iter().find(|&&idx| idx >= e1) else {
+                    continue;
+                };
+                let s2_min = last_f.saturating_sub(23).max(e1);
+                if s2_min > next_f {
+                    continue;
+                }
+                let score1 = score_english_span(&raw_lower, s1, e1);
+                for s2 in s2_min..=next_f {
+                    if decodes_cleanly_to_kana(&raw_lower[e1..s2]).is_none() {
+                        continue;
+                    }
+                    let e2_min = (last_f + 1).max(s2 + 3);
+                    let e2_max = (s2 + 24).min(raw_lower.len());
+                    for e2 in e2_min..=e2_max {
+                        if !is_embedded_english_word(&raw_lower[s2..e2]) {
+                            continue;
+                        }
+                        if decodes_cleanly_to_kana(&raw_lower[e2..]).is_none() {
+                            continue;
+                        }
+                        let score2 = score_english_span(&raw_lower, s2, e2);
+                        let total = score1 + score2;
+                        if score1 >= 0
+                            && score2 >= 0
+                            && best_two.is_none_or(|(best_s, _, _)| total > best_s)
+                        {
+                            best_two = Some((total, (s1, e1), (s2, e2)));
+                        }
+                    }
+                }
+            }
+        }
+        let (_, sp1, sp2) = best_two?;
+        vec![sp1, sp2]
+    };
+
+    let mut segments = Vec::with_capacity(chosen_spans.len() * 2 + 1);
+    let mut cursor = 0;
+    for (s, e) in chosen_spans {
+        if s > cursor {
+            let kana = decodes_cleanly_to_kana(&raw_lower[cursor..s])?;
+            if !kana.is_empty() {
+                segments.push(MixedSegment::Japanese(kana));
+            }
+        }
+        segments.push(MixedSegment::English(english_display_word(&raw[s..e])));
+        cursor = e;
+    }
+    if cursor < raw_lower.len() {
+        let kana = decodes_cleanly_to_kana(&raw_lower[cursor..])?;
+        if !kana.is_empty() {
+            segments.push(MixedSegment::Japanese(kana));
+        }
+    }
+    (!segments.is_empty()).then_some(segments)
+}
+
+fn is_plain_kana_particle_or_aux(kana: &str) -> bool {
+    const PLAIN: &[&str] = &[
+        "は",
+        "が",
+        "を",
+        "に",
+        "で",
+        "と",
+        "も",
+        "へ",
+        "の",
+        "や",
+        "か",
+        "ね",
+        "よ",
+        "さ",
+        "わ",
+        "ぞ",
+        "ぜ",
+        "な",
+        "から",
+        "まで",
+        "より",
+        "など",
+        "だけ",
+        "って",
+        "です",
+        "ます",
+        "した",
+        "して",
+        "する",
+        "せず",
+        "され",
+        "でき",
+        "ない",
+        "でした",
+        "ました",
+        "ている",
+        "ていた",
+        "ています",
+        "けど",
+        "けれど",
+        "ので",
+        "のに",
+        "とか",
+        "なら",
+        "じゃ",
+        "では",
+        "には",
+        "とは",
+        "でも",
+        "にも",
+        "への",
+        "での",
+        "からの",
+        "までの",
+    ];
+    PLAIN.contains(&kana)
+}
+
+fn suggest_standalone_english_candidate(
     context: &str,
     reading: &str,
     baseline: &str,
@@ -166,7 +671,8 @@ fn suggest_english_fallback_candidate(
     if !config.enabled || config.engine != "embedded" || !is_english_dictionary_word(raw) {
         return None;
     }
-    if baseline.eq_ignore_ascii_case(raw) {
+    let display = english_display_word(raw);
+    if baseline.eq_ignore_ascii_case(&display) {
         return None;
     }
     if super::reading_check::user_dictionary_contains_reading(reading) || known_reading(reading) {
@@ -175,7 +681,7 @@ fn suggest_english_fallback_candidate(
     if has_floating_ascii(reading) && raw.len() <= 3 && is_single_trailing_ascii_only(reading) {
         return None;
     }
-    let response = super::keyboard_hybrid::repair_response_with_hints(
+    if let Some(likelihood) = super::keyboard_hybrid::repair_response_with_hints(
         context,
         reading,
         raw,
@@ -183,9 +689,51 @@ fn suggest_english_fallback_candidate(
         input_mode,
         false,
         true,
-    )?;
-    let likelihood = response.japanese_likelihood?;
-    should_promote_english_candidate(raw, reading, likelihood).then(|| raw.to_owned())
+    )
+    .and_then(|response| response.japanese_likelihood)
+    {
+        return should_promote_english_candidate(raw, reading, likelihood).then_some(display);
+    }
+    // Structural fallback when the native keyboard-prior worker is cold or unavailable:
+    // require >= 4 letters and non-trivial floating ASCII (mid-word or >= 2 floating chars).
+    (raw.len() >= 4 && has_floating_ascii(reading) && !is_single_trailing_ascii_only(reading))
+        .then_some(display)
+}
+
+fn suggest_mixed_english_candidate(
+    context: &str,
+    reading: &str,
+    baseline: &str,
+    raw: &str,
+    config: &AiAssistConfig,
+) -> Option<String> {
+    if !config.enabled || config.engine != "embedded" || !has_floating_ascii(reading) {
+        return None;
+    }
+    if super::reading_check::user_dictionary_contains_reading(reading) || known_reading(reading) {
+        return None;
+    }
+    let segments = extract_english_spans(raw)?;
+    let mut assembled = String::with_capacity(reading.len() + 16);
+    let mut running_context = context.to_owned();
+    for seg in segments {
+        match seg {
+            MixedSegment::English(word) => {
+                assembled.push_str(&word);
+                running_context.push_str(&word);
+            }
+            MixedSegment::Japanese(kana) => {
+                let converted = if is_plain_kana_particle_or_aux(&kana) {
+                    kana
+                } else {
+                    infer(&running_context, &kana, config).unwrap_or(kana)
+                };
+                assembled.push_str(&converted);
+                running_context.push_str(&converted);
+            }
+        }
+    }
+    (!assembled.is_empty() && assembled != baseline && assembled != reading).then_some(assembled)
 }
 
 /// True when `cand` appends one or more untyped trailing characters after the
@@ -341,7 +889,7 @@ pub fn suggest_composition_outcome(
             config,
         );
     }
-    if let Some(english) = suggest_english_fallback_candidate(
+    if let Some(english) = suggest_standalone_english_candidate(
         context,
         reading,
         baseline,
@@ -352,7 +900,18 @@ pub fn suggest_composition_outcome(
     ) {
         return CorrectionOutcome::EnglishCandidate { text: english };
     }
-    let Some(suggestion) = suggest_composition_with_input_hints(
+    // When the reading ends in an incomplete romaji consonant (e.g. `kyouhaandroid` ->
+    // `きょうはあんdろいd`), skip ordinary Japanese typo correction and only evaluate
+    // embedded English spans.
+    if has_pending_romaji_tail(reading) {
+        if let Some(mixed) =
+            suggest_mixed_english_candidate(context, reading, baseline, raw, config)
+        {
+            return CorrectionOutcome::EnglishCandidate { text: mixed };
+        }
+        return CorrectionOutcome::None;
+    }
+    if let Some(suggestion) = suggest_composition_with_input_hints(
         context,
         reading,
         baseline,
@@ -362,21 +921,40 @@ pub fn suggest_composition_outcome(
         config,
     )
     .or_else(|| suggest_composition_heuristic(context, reading, baseline, config))
-    .filter(|s| s.surface != baseline && s.surface != reading) else {
-        return CorrectionOutcome::None;
-    };
-    let channel_backed = suggestion.channel_confidence.is_some();
-    let auto_apply = can_auto_apply_composition_suggestion_with_strength(
-        reading,
-        baseline,
-        &suggestion,
-        strength,
-    );
-    CorrectionOutcome::Suggestion {
-        suggestion,
-        auto_apply,
-        channel_backed,
+    .filter(|s| s.surface != baseline && s.surface != reading)
+    {
+        let channel_backed = suggestion.channel_confidence.is_some();
+        let auto_apply = can_auto_apply_composition_suggestion_with_strength(
+            reading,
+            baseline,
+            &suggestion,
+            strength,
+        );
+        let strong_japanese_typo = auto_apply
+            || suggestion.learned
+            || !channel_backed
+            || suggestion.channel_confidence.is_some_and(|c| {
+                c.gain_tenths >= 550
+                    && c.lm_delta_tenths.is_none_or(|d| d >= 75)
+                    && c.lm_mean_delta_hundredths.is_none_or(|d| d >= 50)
+            });
+        if !strong_japanese_typo {
+            if let Some(mixed) =
+                suggest_mixed_english_candidate(context, reading, baseline, raw, config)
+            {
+                return CorrectionOutcome::EnglishCandidate { text: mixed };
+            }
+        }
+        return CorrectionOutcome::Suggestion {
+            suggestion,
+            auto_apply,
+            channel_backed,
+        };
     }
+    if let Some(mixed) = suggest_mixed_english_candidate(context, reading, baseline, raw, config) {
+        return CorrectionOutcome::EnglishCandidate { text: mixed };
+    }
+    CorrectionOutcome::None
 }
 
 #[cfg(windows)]
@@ -2563,5 +3141,165 @@ mod tests {
             }
         });
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn english_display_word_applies_canonical_casing_and_preserves_user_case() {
+        assert_eq!(english_display_word("android"), "Android");
+        assert_eq!(english_display_word("github"), "GitHub");
+        assert_eq!(english_display_word("google"), "Google");
+        assert_eq!(english_display_word("typescript"), "TypeScript");
+        assert_eq!(english_display_word("push"), "push");
+        assert_eq!(english_display_word("MyAPI"), "MyAPI");
+    }
+
+    #[test]
+    fn extract_english_spans_handles_mixed_japanese_and_english_compositions() {
+        assert_eq!(
+            extract_english_spans("androidde"),
+            Some(vec![
+                MixedSegment::English("Android".into()),
+                MixedSegment::Japanese("で".into()),
+            ])
+        );
+        assert_eq!(
+            extract_english_spans("kyouhaandroid"),
+            Some(vec![
+                MixedSegment::Japanese("きょうは".into()),
+                MixedSegment::English("Android".into()),
+            ])
+        );
+        assert_eq!(
+            extract_english_spans("kyouhaandroidwotsukau"),
+            Some(vec![
+                MixedSegment::Japanese("きょうは".into()),
+                MixedSegment::English("Android".into()),
+                MixedSegment::Japanese("をつかう".into()),
+            ])
+        );
+        // Must prefer `Google` + `でけんさく` over `googled` + `えけんさく`
+        assert_eq!(
+            extract_english_spans("googledekensaku"),
+            Some(vec![
+                MixedSegment::English("Google".into()),
+                MixedSegment::Japanese("でけんさく".into()),
+            ])
+        );
+        // Must prefer `test` + `した` over `tests` + `ひた`
+        assert_eq!(
+            extract_english_spans("testshita"),
+            Some(vec![
+                MixedSegment::English("test".into()),
+                MixedSegment::Japanese("した".into()),
+            ])
+        );
+        // Must prefer `build` + `する` over `builds` + `うる`
+        assert_eq!(
+            extract_english_spans("buildsuru"),
+            Some(vec![
+                MixedSegment::English("build".into()),
+                MixedSegment::Japanese("する".into()),
+            ])
+        );
+        // 2-span mixed composition: `GitHubにpushした`
+        assert_eq!(
+            extract_english_spans("githubnipushshita"),
+            Some(vec![
+                MixedSegment::English("GitHub".into()),
+                MixedSegment::Japanese("に".into()),
+                MixedSegment::English("push".into()),
+                MixedSegment::Japanese("した".into()),
+            ])
+        );
+        // 3-letter tech acronym embedded (anchored by floating ASCII)
+        assert_eq!(
+            extract_english_spans("urlwotsukau"),
+            Some(vec![
+                MixedSegment::English("URL".into()),
+                MixedSegment::Japanese("をつかう".into()),
+            ])
+        );
+        // Pure Japanese & Japanese typos without valid English spans return None
+        assert_eq!(extract_english_spans("kyouhaiitenki"), None);
+        assert_eq!(extract_english_spans("henkasnn"), None);
+        assert_eq!(extract_english_spans("shimbashi"), None);
+        // Standalone English word is handled by standalone path, not span extractor
+        assert_eq!(extract_english_spans("android"), None);
+    }
+
+    #[test]
+    fn suggest_composition_outcome_promotes_standalone_and_mixed_english_with_trailing_consonant() {
+        let config = AiAssistConfig {
+            enabled: true,
+            corrector_port: 0,
+            engine: "embedded".into(),
+            ..AiAssistConfig::default()
+        };
+        // Standalone trailing-consonant English word with mid-word floating ASCII
+        assert_eq!(
+            suggest_composition_outcome(
+                "",
+                "あんdろいd",
+                "あんdろいd",
+                "android",
+                "",
+                "qwerty",
+                None,
+                AutoTypoCorrectionStrength::Standard,
+                &config,
+            ),
+            CorrectionOutcome::EnglishCandidate {
+                text: "Android".into()
+            }
+        );
+        // Continuing to type particle after English word keeps it promoted
+        assert_eq!(
+            suggest_composition_outcome(
+                "",
+                "あんdろいdで",
+                "あんdろいdで",
+                "androidde",
+                "",
+                "qwerty",
+                None,
+                AutoTypoCorrectionStrength::Standard,
+                &config,
+            ),
+            CorrectionOutcome::EnglishCandidate {
+                text: "Androidで".into()
+            }
+        );
+        // Mixed Japanese + trailing-consonant English word
+        assert_eq!(
+            suggest_composition_outcome(
+                "",
+                "きょうはあんdろいd",
+                "今日はあんdろいd",
+                "kyouhaandroid",
+                "",
+                "qwerty",
+                None,
+                AutoTypoCorrectionStrength::Standard,
+                &config,
+            ),
+            CorrectionOutcome::EnglishCandidate {
+                text: "きょうはAndroid".into()
+            }
+        );
+        // Non-English trailing consonant must NOT trigger correction
+        assert_eq!(
+            suggest_composition_outcome(
+                "",
+                "かんg",
+                "かんg",
+                "kang",
+                "",
+                "qwerty",
+                None,
+                AutoTypoCorrectionStrength::Standard,
+                &config,
+            ),
+            CorrectionOutcome::None
+        );
     }
 }
