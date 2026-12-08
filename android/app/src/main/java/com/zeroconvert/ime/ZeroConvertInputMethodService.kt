@@ -3388,7 +3388,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                                             it.revertToOrigin || corrections.isRejected(surface, it.text)
                                         }
                                         val selected = update.selected?.takeUnless {
-                                            it.revertToOrigin || it.promoteToTopCandidate || corrections.isRejected(surface, it.text)
+                                            it.revertToOrigin || it.promoteToTopCandidate || it.isEnglishFallback || corrections.isRejected(surface, it.text)
                                         }
                                         val automatic = update.automaticCorrection?.takeUnless {
                                             !it.revertToOrigin && corrections.isRejected(surface, it.text)
@@ -3517,7 +3517,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                                     candidatesList.clear()
                                     candidatesList.addAll(merged)
                                     val selected = typoUpdate.selected?.takeUnless {
-                                        it.revertToOrigin || it.promoteToTopCandidate || corrections.isRejected(surface, it.text)
+                                        it.revertToOrigin || it.promoteToTopCandidate || it.isEnglishFallback || corrections.isRejected(surface, it.text)
                                     }
                                     aiAssistResultState.value = selected
                                     displayedAssistTicket = ticket
@@ -3607,8 +3607,8 @@ class ZeroConvertInputMethodService : InputMethodService(),
                                         val merged = ConversionCandidateMerge.withCorrection(candidatesList, activeTypo)
                                         candidatesList.clear()
                                         candidatesList.addAll(merged)
-                                        val selected = earlyTypo?.takeUnless { it.promoteToTopCandidate } ?: update.selected?.takeUnless {
-                                            it.revertToOrigin || it.promoteToTopCandidate || corrections.isRejected(surface, it.text)
+                                        val selected = earlyTypo?.takeUnless { it.promoteToTopCandidate || it.isEnglishFallback } ?: update.selected?.takeUnless {
+                                            it.revertToOrigin || it.promoteToTopCandidate || it.isEnglishFallback || corrections.isRejected(surface, it.text)
                                         }
                                         val hasAnySuggestion = suggestions.isNotEmpty() || earlyTypo != null
                                         aiAssistResultState.value = selected

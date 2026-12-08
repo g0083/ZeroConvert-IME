@@ -406,6 +406,18 @@ fn append_suggestions(
         }
         let at = if suggestion.candidate_id == shared::ai_candidate::ENGLISH_FALLBACK {
             0
+        } else if suggestion.candidate_id == shared::ai_candidate::ENGLISH_FALLBACK_SECONDARY {
+            let has_top_english = candidates
+                .candidate_ids
+                .first()
+                .is_some_and(|&id| id == shared::ai_candidate::ENGLISH_FALLBACK);
+            let existing_sec = candidates
+                .candidate_ids
+                .iter()
+                .filter(|&&id| id == shared::ai_candidate::ENGLISH_FALLBACK_SECONDARY)
+                .count();
+            let base = if has_top_english { 1 } else { 2 };
+            (base + existing_sec).min(candidates.texts.len())
         } else if suggestion.candidate_id == shared::ai_candidate::TYPO_CORRECTION {
             usize::from(!candidates.texts.is_empty())
         } else {

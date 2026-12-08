@@ -297,8 +297,8 @@ fn append_ai_assist_candidates_with_refinement(
             } => {
                 push_typo_suggestion(suggestion, can_auto, channel_backed);
             }
-            ai_assist::corrector::CorrectionOutcome::EnglishCandidate { text } => {
-                if !text.is_empty() && text != first_surface {
+            ai_assist::corrector::CorrectionOutcome::EnglishCandidate { primary, secondary } => {
+                if let Some(text) = primary.filter(|t| !t.is_empty() && t != &first_surface) {
                     final_suggestions.push(Suggestion {
                         prediction_reading: Default::default(),
                         text,
@@ -306,6 +306,20 @@ fn append_ai_assist_candidates_with_refinement(
                         corresponding_count: whole_composition_count,
                         candidate_id: shared::ai_candidate::ENGLISH_FALLBACK,
                     });
+                }
+                for sec in secondary {
+                    if !sec.is_empty()
+                        && sec != first_surface
+                        && !final_suggestions.iter().any(|s| s.text == sec)
+                    {
+                        final_suggestions.push(Suggestion {
+                            prediction_reading: Default::default(),
+                            text: sec,
+                            subtext: String::new(),
+                            corresponding_count: whole_composition_count,
+                            candidate_id: shared::ai_candidate::ENGLISH_FALLBACK_SECONDARY,
+                        });
+                    }
                 }
             }
         }

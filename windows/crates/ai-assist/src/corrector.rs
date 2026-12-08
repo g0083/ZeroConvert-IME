@@ -481,6 +481,13 @@ pub enum MixedSegment {
 /// Returns `None` when there are no floating ASCII anchors, when the entire input is
 /// a single English word, or when any surrounding Japanese segment cannot decode cleanly.
 pub fn extract_english_spans(raw: &str) -> Option<Vec<MixedSegment>> {
+    extract_english_spans_with_min_score(raw, 45)
+}
+
+pub fn extract_english_spans_with_min_score(
+    raw: &str,
+    min_score: i32,
+) -> Option<Vec<MixedSegment>> {
     if !(4..=128).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-')
     {
         return None;
@@ -521,7 +528,7 @@ pub fn extract_english_spans(raw: &str) -> Option<Vec<MixedSegment>> {
                 continue;
             }
             let score = score_english_span(&raw_lower, s, e);
-            if score >= 45 && best_one.is_none_or(|(best_s, _)| score > best_s) {
+            if score >= min_score && best_one.is_none_or(|(best_s, _)| score > best_s) {
                 best_one = Some((score, (s, e)));
             }
         }
@@ -566,8 +573,8 @@ pub fn extract_english_spans(raw: &str) -> Option<Vec<MixedSegment>> {
                         }
                         let score2 = score_english_span(&raw_lower, s2, e2);
                         let total = score1 + score2;
-                        if score1 >= 45
-                            && score2 >= 45
+                        if score1 >= min_score
+                            && score2 >= min_score
                             && best_two.is_none_or(|(best_s, _, _)| total > best_s)
                         {
                             best_two = Some((total, (s1, e1), (s2, e2)));
@@ -661,6 +668,86 @@ fn is_plain_kana_particle_or_aux(kana: &str) -> bool {
     PLAIN.contains(&kana)
 }
 
+/// Returns up to `limit` frequency-ranked English completions / inflections
+/// (nouns, past tense, progressives, etc.) for `raw_stem`, applying canonical casing.
+pub fn english_completions_for_stem(raw_stem: &str, limit: usize) -> Vec<String> {
+    if limit == 0
+        || !(3..=24).contains(&raw_stem.len())
+        || !raw_stem.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        return Vec::new();
+    }
+    let lower = raw_stem.to_ascii_lowercase();
+    let preserve_prefix_case = raw_stem.bytes().any(|b| b.is_ascii_uppercase());
+    let format_completion = |w: &str| -> String {
+        if let Some(canon) = english_catalog_canonical(w) {
+            return canon;
+        }
+        if preserve_prefix_case && w.len() >= raw_stem.len() && w.starts_with(&lower) {
+            return format!("{raw_stem}{}", &w[raw_stem.len()..]);
+        }
+        w.to_owned()
+    };
+    let mut out = Vec::with_capacity(limit);
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(lower.clone());
+
+    for cand in
+        super::english_learning::suggest_english(&lower, limit, super::runtime::read_learning())
+    {
+        let key = cand.text.to_ascii_lowercase();
+        if key.len() >= 3 && seen.insert(key) {
+            out.push(cand.text);
+            if out.len() >= limit {
+                return out;
+            }
+        }
+    }
+
+    let raw_best: Vec<String> = with_english_catalog(|catalog| {
+        catalog
+            .prefix_best(&lower, limit * 3)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    });
+    for word in raw_best {
+        let key = word.to_ascii_lowercase();
+        if key.len() >= 3 && seen.insert(key) {
+            out.push(format_completion(&word));
+            if out.len() >= limit {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn floating_ascii_count(input: &str) -> usize {
+    input
+        .chars()
+        .filter(|c| {
+            c.is_ascii_alphabetic() || ('ａ'..='ｚ').contains(c) || ('Ａ'..='Ｚ').contains(c)
+        })
+        .count()
+}
+
+fn allow_tier2_english_word(raw: &str) -> bool {
+    if raw.len() >= 4 {
+        return true;
+    }
+    if raw.len() == 3 {
+        let lower = raw.to_ascii_lowercase();
+        return english_catalog_canonical(&lower).is_some()
+            || EMBEDDED_ENGLISH_3_ALLOWLIST.contains(&lower.as_str());
+    }
+    false
+}
+
+/// Evaluates standalone English word or in-progress English prefix.
+/// Returns `Some((primary, secondary))`:
+/// - Tier 1: `primary = Some(word)`, `secondary = completions` (rank 2+)
+/// - Tier 2: `primary = None`, `secondary = vec![word]` (rank 3+)
 fn suggest_standalone_english_candidate(
     context: &str,
     reading: &str,
@@ -669,37 +756,114 @@ fn suggest_standalone_english_candidate(
     touch_hints: &str,
     input_mode: &str,
     config: &AiAssistConfig,
-) -> Option<String> {
-    if !config.enabled || config.engine != "embedded" || !is_english_dictionary_word(raw) {
+) -> Option<(Option<String>, Vec<String>)> {
+    if !config.enabled || config.engine != "embedded" {
         return None;
     }
-    let display = english_display_word(raw);
-    if baseline.eq_ignore_ascii_case(&display) {
+    if !(3..=24).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_alphabetic()) {
         return None;
     }
     if super::reading_check::user_dictionary_contains_reading(reading) || known_reading(reading) {
         return None;
     }
-    if has_floating_ascii(reading) && raw.len() <= 3 && is_single_trailing_ascii_only(reading) {
+
+    if is_english_dictionary_word(raw) {
+        let display = english_display_word(raw);
+        if baseline.eq_ignore_ascii_case(&display) {
+            return None;
+        }
+        let has_float = has_floating_ascii(reading);
+        if has_float && raw.len() <= 3 && is_single_trailing_ascii_only(reading) {
+            return None;
+        }
+        let tier1 = if let Some(likelihood) = super::keyboard_hybrid::repair_response_with_hints(
+            context,
+            reading,
+            raw,
+            touch_hints,
+            input_mode,
+            false,
+            true,
+        )
+        .and_then(|response| response.japanese_likelihood)
+        {
+            should_promote_english_candidate(raw, reading, likelihood)
+        } else {
+            has_float
+                && (raw.len() >= 6 || (raw.len() >= 4 && !is_single_trailing_ascii_only(reading)))
+        };
+
+        if tier1 {
+            let completions = english_completions_for_stem(raw, 3);
+            return Some((Some(display), completions));
+        }
+        if allow_tier2_english_word(raw) {
+            return Some((None, vec![display]));
+        }
         return None;
     }
-    if let Some(likelihood) = super::keyboard_hybrid::repair_response_with_hints(
-        context,
-        reading,
-        raw,
-        touch_hints,
-        input_mode,
-        false,
-        true,
-    )
-    .and_then(|response| response.japanese_likelihood)
-    {
-        return should_promote_english_candidate(raw, reading, likelihood).then_some(display);
+
+    None
+}
+
+fn suggest_standalone_english_prefix_candidate(
+    reading: &str,
+    baseline: &str,
+    raw: &str,
+    config: &AiAssistConfig,
+) -> Option<(Option<String>, Vec<String>)> {
+    if !config.enabled || config.engine != "embedded" {
+        return None;
     }
-    // Structural fallback when the native keyboard-prior worker is cold or unavailable:
-    // require >= 4 letters and non-trivial floating ASCII (mid-word or >= 2 floating chars).
-    (raw.len() >= 4 && has_floating_ascii(reading) && !is_single_trailing_ascii_only(reading))
-        .then_some(display)
+    if !(4..=24).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    if is_english_dictionary_word(raw) {
+        return None;
+    }
+    if super::reading_check::user_dictionary_contains_reading(reading) || known_reading(reading) {
+        return None;
+    }
+    let float_cnt = floating_ascii_count(reading);
+    if (raw.len() >= 5 && float_cnt >= 1 && !is_single_trailing_ascii_only(reading))
+        || (raw.len() == 4 && float_cnt >= 2)
+    {
+        let mut completions = english_completions_for_stem(raw, 4);
+        if !completions.is_empty() {
+            let primary = completions.remove(0);
+            if !baseline.eq_ignore_ascii_case(&primary) {
+                return Some((Some(primary), completions));
+            }
+        }
+    }
+    None
+}
+
+fn assemble_mixed_segments(
+    context: &str,
+    segments: &[MixedSegment],
+    config: &AiAssistConfig,
+) -> String {
+    let mut assembled = String::with_capacity(64);
+    let mut running_context = context.to_owned();
+    for seg in segments {
+        match seg {
+            MixedSegment::English(word) => {
+                assembled.push_str(word);
+                running_context.push_str(word);
+            }
+            MixedSegment::Japanese(kana) => {
+                let converted = if is_plain_kana_particle_or_aux(kana) {
+                    kana.clone()
+                } else {
+                    infer(&running_context, kana, config).unwrap_or_else(|| kana.clone())
+                };
+                assembled.push_str(&converted);
+                running_context.push_str(&converted);
+            }
+        }
+    }
+    assembled
 }
 
 fn suggest_mixed_english_candidate(
@@ -707,35 +871,36 @@ fn suggest_mixed_english_candidate(
     reading: &str,
     baseline: &str,
     raw: &str,
+    min_score: i32,
+    tier1: bool,
     config: &AiAssistConfig,
-) -> Option<String> {
+) -> Option<(Option<String>, Vec<String>)> {
     if !config.enabled || config.engine != "embedded" || !has_floating_ascii(reading) {
         return None;
     }
     if super::reading_check::user_dictionary_contains_reading(reading) || known_reading(reading) {
         return None;
     }
-    let segments = extract_english_spans(raw)?;
-    let mut assembled = String::with_capacity(reading.len() + 16);
-    let mut running_context = context.to_owned();
-    for seg in segments {
-        match seg {
-            MixedSegment::English(word) => {
-                assembled.push_str(&word);
-                running_context.push_str(&word);
-            }
-            MixedSegment::Japanese(kana) => {
-                let converted = if is_plain_kana_particle_or_aux(&kana) {
-                    kana
-                } else {
-                    infer(&running_context, &kana, config).unwrap_or(kana)
-                };
-                assembled.push_str(&converted);
-                running_context.push_str(&converted);
+    let segments = extract_english_spans_with_min_score(raw, min_score)?;
+    let assembled = assemble_mixed_segments(context, &segments, config);
+    if assembled.is_empty() || assembled == baseline || assembled == reading {
+        return None;
+    }
+    if !tier1 {
+        return Some((None, vec![assembled]));
+    }
+    let mut secondary = Vec::new();
+    if let Some(MixedSegment::English(last_en)) = segments.last() {
+        let prefix_len = assembled.len().saturating_sub(last_en.len());
+        let jp_prefix = &assembled[..prefix_len];
+        for comp in english_completions_for_stem(last_en, 3) {
+            let full = format!("{jp_prefix}{comp}");
+            if full != assembled && full != baseline {
+                secondary.push(full);
             }
         }
     }
-    (!assembled.is_empty() && assembled != baseline && assembled != reading).then_some(assembled)
+    Some((Some(assembled), secondary))
 }
 
 /// True when `cand` appends one or more untyped trailing characters after the
@@ -786,10 +951,12 @@ pub enum CorrectionOutcome {
         auto_apply: bool,
         channel_backed: bool,
     },
-    /// English word typed in Japanese mode whose Japanese conversion likelihood is low.
-    /// Promoted to the top of the conversion candidate list rather than shown as a typo pill.
+    /// English word or mixed Japanese+English candidate typed in Japanese mode.
+    /// - Tier 1 (`primary: Some(text)`): promoted to index 0, with `secondary` completions at rank 2+.
+    /// - Tier 2 (`primary: None`): inserted into conversion candidates at rank 3+ without stealing rank 1.
     EnglishCandidate {
-        text: String,
+        primary: Option<String>,
+        secondary: Vec<String>,
     },
 }
 
@@ -891,7 +1058,7 @@ pub fn suggest_composition_outcome(
             config,
         );
     }
-    if let Some(english) = suggest_standalone_english_candidate(
+    let standalone = suggest_standalone_english_candidate(
         context,
         reading,
         baseline,
@@ -899,18 +1066,53 @@ pub fn suggest_composition_outcome(
         touch_hints,
         input_mode,
         config,
-    ) {
-        return CorrectionOutcome::EnglishCandidate { text: english };
+    );
+    if let Some((Some(primary), secondary)) = standalone {
+        return CorrectionOutcome::EnglishCandidate {
+            primary: Some(primary),
+            secondary,
+        };
     }
-    if let Some(mixed) = suggest_mixed_english_candidate(context, reading, baseline, raw, config) {
-        return CorrectionOutcome::EnglishCandidate { text: mixed };
+    if let Some((Some(primary), secondary)) =
+        suggest_mixed_english_candidate(context, reading, baseline, raw, 45, true, config)
+    {
+        return CorrectionOutcome::EnglishCandidate {
+            primary: Some(primary),
+            secondary,
+        };
+    }
+    if let Some((Some(primary), secondary)) =
+        suggest_standalone_english_prefix_candidate(reading, baseline, raw, config)
+    {
+        return CorrectionOutcome::EnglishCandidate {
+            primary: Some(primary),
+            secondary,
+        };
     }
     // When the reading ends in an incomplete romaji consonant (e.g. `かんg`),
-    // never run ordinary Japanese typo correction.
+    // never run ordinary Japanese typo correction; only Tier 2 English may apply.
     if has_pending_romaji_tail(reading) {
+        if let Some((None, secondary)) = standalone {
+            if !secondary.is_empty() {
+                return CorrectionOutcome::EnglishCandidate {
+                    primary: None,
+                    secondary,
+                };
+            }
+        }
+        if let Some((None, secondary)) =
+            suggest_mixed_english_candidate(context, reading, baseline, raw, 25, false, config)
+        {
+            if !secondary.is_empty() {
+                return CorrectionOutcome::EnglishCandidate {
+                    primary: None,
+                    secondary,
+                };
+            }
+        }
         return CorrectionOutcome::None;
     }
-    let Some(suggestion) = suggest_composition_with_input_hints(
+    let ordinary = suggest_composition_with_input_hints(
         context,
         reading,
         baseline,
@@ -920,9 +1122,29 @@ pub fn suggest_composition_outcome(
         config,
     )
     .or_else(|| suggest_composition_heuristic(context, reading, baseline, config))
-    .filter(|s| s.surface != baseline && s.surface != reading) else {
+    .filter(|s| s.surface != baseline && s.surface != reading);
+    if ordinary.is_none() {
+        if let Some((None, secondary)) = standalone {
+            if !secondary.is_empty() {
+                return CorrectionOutcome::EnglishCandidate {
+                    primary: None,
+                    secondary,
+                };
+            }
+        }
+        if let Some((None, secondary)) =
+            suggest_mixed_english_candidate(context, reading, baseline, raw, 25, false, config)
+        {
+            if !secondary.is_empty() {
+                return CorrectionOutcome::EnglishCandidate {
+                    primary: None,
+                    secondary,
+                };
+            }
+        }
         return CorrectionOutcome::None;
-    };
+    }
+    let suggestion = ordinary.expect("checked is_some");
     let channel_backed = suggestion.channel_confidence.is_some();
     let auto_apply = can_auto_apply_composition_suggestion_with_strength(
         reading,
@@ -3219,22 +3441,22 @@ mod tests {
             ..AiAssistConfig::default()
         };
         // Standalone trailing-consonant English word with mid-word floating ASCII
-        assert_eq!(
-            suggest_composition_outcome(
-                "",
-                "あんdろいd",
-                "あんdろいd",
-                "android",
-                "",
-                "qwerty",
-                None,
-                AutoTypoCorrectionStrength::Standard,
-                &config,
-            ),
-            CorrectionOutcome::EnglishCandidate {
-                text: "Android".into()
+        match suggest_composition_outcome(
+            "",
+            "あんdろいd",
+            "あんdろいd",
+            "android",
+            "",
+            "qwerty",
+            None,
+            AutoTypoCorrectionStrength::Standard,
+            &config,
+        ) {
+            CorrectionOutcome::EnglishCandidate { primary, .. } => {
+                assert_eq!(primary, Some("Android".into()));
             }
-        );
+            other => panic!("unexpected outcome: {other:?}"),
+        }
         // Continuing to type particle after English word keeps it promoted
         assert_eq!(
             suggest_composition_outcome(
@@ -3249,26 +3471,27 @@ mod tests {
                 &config,
             ),
             CorrectionOutcome::EnglishCandidate {
-                text: "Androidで".into()
+                primary: Some("Androidで".into()),
+                secondary: vec![],
             }
         );
         // Mixed Japanese + trailing-consonant English word
-        assert_eq!(
-            suggest_composition_outcome(
-                "",
-                "きょうはあんdろいd",
-                "今日はあんdろいd",
-                "kyouhaandroid",
-                "",
-                "qwerty",
-                None,
-                AutoTypoCorrectionStrength::Standard,
-                &config,
-            ),
-            CorrectionOutcome::EnglishCandidate {
-                text: "きょうはAndroid".into()
+        match suggest_composition_outcome(
+            "",
+            "きょうはあんdろいd",
+            "今日はあんdろいd",
+            "kyouhaandroid",
+            "",
+            "qwerty",
+            None,
+            AutoTypoCorrectionStrength::Standard,
+            &config,
+        ) {
+            CorrectionOutcome::EnglishCandidate { primary, .. } => {
+                assert_eq!(primary, Some("きょうはAndroid".into()));
             }
-        );
+            other => panic!("unexpected outcome: {other:?}"),
+        }
         // Non-English trailing consonant must NOT trigger correction
         assert_eq!(
             suggest_composition_outcome(
@@ -3284,5 +3507,107 @@ mod tests {
             ),
             CorrectionOutcome::None
         );
+    }
+
+    #[test]
+    fn english_tier2_and_completions_follow_rank_rules() {
+        let config = AiAssistConfig {
+            enabled: true,
+            corrector_port: 0,
+            engine: "embedded".into(),
+            ..AiAssistConfig::default()
+        };
+        assert_eq!(
+            suggest_composition_outcome(
+                "",
+                "ようつべ",
+                "ようつべ",
+                "youtube",
+                "",
+                "qwerty",
+                None,
+                AutoTypoCorrectionStrength::Standard,
+                &config,
+            ),
+            CorrectionOutcome::EnglishCandidate {
+                primary: None,
+                secondary: vec!["YouTube".into()],
+            }
+        );
+        assert_eq!(
+            suggest_composition_outcome(
+                "",
+                "すし",
+                "寿司",
+                "sushi",
+                "",
+                "qwerty",
+                None,
+                AutoTypoCorrectionStrength::Standard,
+                &config,
+            ),
+            CorrectionOutcome::EnglishCandidate {
+                primary: None,
+                secondary: vec!["sushi".into()],
+            }
+        );
+        match suggest_composition_outcome(
+            "",
+            "でゔぇぉp",
+            "でゔぇぉp",
+            "develop",
+            "",
+            "qwerty",
+            None,
+            AutoTypoCorrectionStrength::Standard,
+            &config,
+        ) {
+            CorrectionOutcome::EnglishCandidate { primary, secondary } => {
+                assert_eq!(primary, Some("develop".into()));
+                assert!(
+                    !secondary.is_empty(),
+                    "expected completions for Tier 1 stem `develop`"
+                );
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        match suggest_composition_outcome(
+            "",
+            "きょうはでゔぇぉp",
+            "今日はでゔぇぉp",
+            "kyouhadevelop",
+            "",
+            "qwerty",
+            None,
+            AutoTypoCorrectionStrength::Standard,
+            &config,
+        ) {
+            CorrectionOutcome::EnglishCandidate { primary, secondary } => {
+                assert_eq!(primary, Some("きょうはdevelop".into()));
+                assert!(
+                    secondary.iter().all(|s| s.starts_with("きょうはdevelop")),
+                    "unexpected mixed completions: {secondary:?}"
+                );
+                assert!(!secondary.is_empty());
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        match suggest_composition_outcome(
+            "",
+            "いmぷぇm",
+            "いmぷぇm",
+            "implem",
+            "",
+            "qwerty",
+            None,
+            AutoTypoCorrectionStrength::Standard,
+            &config,
+        ) {
+            CorrectionOutcome::EnglishCandidate { primary, secondary } => {
+                assert_eq!(primary.as_deref(), Some("implement"));
+                assert!(!secondary.is_empty());
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
     }
 }

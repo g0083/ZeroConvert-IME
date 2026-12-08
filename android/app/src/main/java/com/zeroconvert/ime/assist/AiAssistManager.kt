@@ -28,6 +28,8 @@ data class AiAssistResult(
     val sourceSurface: String = "",
     val revertToOrigin: Boolean = false,
     val promoteToTopCandidate: Boolean = false,
+    val isEnglishFallback: Boolean = false,
+    val secondaryCandidates: List<String> = emptyList(),
 )
 
 object AiAssistManager {

@@ -42,6 +42,8 @@ pub mod ai_candidate {
     pub const ENGLISH_LEARNING: u64 = 999_905;
     /// English word promoted to the top conversion candidate when typed in Japanese mode.
     pub const ENGLISH_FALLBACK: u64 = 999_906;
+    /// Secondary English fallback / completion candidates inserted at rank 2+ (Tier 1) or rank 3+ (Tier 2).
+    pub const ENGLISH_FALLBACK_SECONDARY: u64 = 999_907;
 
     /// Lowest id of the reserved AI assist range.
     const AI_ASSIST_RANGE_START: u64 = TYPO_CORRECTION;
