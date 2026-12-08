@@ -132,3 +132,13 @@ Distributed under the same MIT terms reproduced in section 1.
 - **Usage**: The bundled system dictionary and emoji dictionary are derived, through the azooKey dictionary storage, from Google Mozc dictionary data. The keyboard typo rewrite contract also follows Mozc `converter/key_corrector.cc`.
 - **Notice**: `app/src/main/assets/licenses/NOTICE-Mozc.txt`
 - **Repository**: https://github.com/google/mozc
+
+---
+
+## 13. cspell-dicts (Bundled English Technical & Proper-Noun Supplement)
+- **Copyright**: Copyright (c) Street Side Software
+- **License**: MIT License
+- **Repository**: https://github.com/streetsidesoftware/cspell-dicts
+- **Pinned Revision**: `821ce032b5a8b44b29c9b6afc09280de3e46dba4`
+- **Usage**: Selected MIT-licensed technical and company dictionaries (`software-terms`, `companies`, `fullstack`, `aws`, `docker`, `k8s`, `git`, `npm`, `rust`, `swift`, `sql`, `redis`, `css`, `terraform`, `data-science`, `google`, `gaming-terms`, `cryptocurrencies`, `kotlin`) are filtered and bundled with canonical casing in `windows/crates/shared/src/english_supplement.txt` alongside ASCII nouns from SudachiDict Full 20260723 (Apache License 2.0) and ZeroCon's curated list.
+- **Notice**: `app/src/main/assets/licenses/NOTICE-MIT.txt`

@@ -36,7 +36,7 @@
       "title": "SudachiDict Full 20260723（追加辞書）",
       "credit": "Works Applications Co., Ltd. / UniDic Consortium / NEologd contributors",
       "license": "Apache-2.0 / 上流の LEGAL に記載された個別条件",
-      "note": "名詞を抽出し、読み・品詞・スコアをazooKey形式に変換して組み込みました。ライセンス全文と上流の帰属表示は設定画面と配布辞書に収録しています。",
+      "note": "名詞を抽出し、日本語追加辞書（azooKey形式）および英字補助辞書（技術語・固有名詞）に組み込みました。ライセンス全文と上流の帰属表示は設定画面と配布辞書に収録しています。",
       "platforms": ["android", "windows"]
     },
     {
@@ -99,6 +99,14 @@
       "credit": "wordfreq by Robyn Speer (Luminoso)",
       "license": "CC BY-SA 4.0（データ）／Apache-2.0（コード）",
       "note": "初回起動時に取得し、端末内で ASCII 小文字の頻度上位 30,000 語に抽出します（卑語・短縮形語幹は除外）。改変物は端末内にのみ存在し、配布物には含まれません。",
+      "platforms": ["android", "windows"]
+    },
+    {
+      "id": "cspell-dicts",
+      "title": "英語補助辞書（cspell-dicts 技術語・企業名、同梱）",
+      "credit": "Copyright (c) Street Side Software",
+      "license": "MIT License",
+      "note": "MITライセンスの技術用語・企業名・開発者向け辞書から抽出し、正規表記付きで同梱しています。",
       "platforms": ["android", "windows"]
     },
     {

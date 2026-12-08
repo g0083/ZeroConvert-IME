@@ -239,3 +239,13 @@ The complete crate list, with versions and license expressions, is generated int
   - Not bundled with this package. When translation input is enabled, the settings app downloads the pinned GGUF from Hugging Face.
   - Free for personal, academic, and non-commercial use without registration. Commercial use is free for individuals/organizations with annual revenue of JPY 1 billion or less in the most recent fiscal year, subject to advance registration via PFN's form. Commercial use above that threshold requires a separate license agreement with PFN.
   - Full license text: https://huggingface.co/pfnet (PLaMo Community License).
+
+---
+
+## 12. cspell-dicts (Bundled English Technical & Proper-Noun Supplement)
+
+- **Copyright**: Copyright (c) Street Side Software
+- **License**: MIT License (same terms as reproduced in section 1)
+- **Repository**: https://github.com/streetsidesoftware/cspell-dicts
+- **Pinned Revision**: `821ce032b5a8b44b29c9b6afc09280de3e46dba4`
+- **Usage**: Selected MIT-licensed technical and company dictionaries (`software-terms`, `companies`, `fullstack`, `aws`, `docker`, `k8s`, `git`, `npm`, `rust`, `swift`, `sql`, `redis`, `css`, `terraform`, `data-science`, `google`, `gaming-terms`, `cryptocurrencies`, `kotlin`) are filtered and bundled with canonical casing in `windows/crates/shared/src/english_supplement.txt` alongside ASCII nouns from SudachiDict Full 20260723 (Apache License 2.0) and ZeroCon's curated list.

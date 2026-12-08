@@ -1970,6 +1970,11 @@ mod tests {
         assert!(is_english_dictionary_word("android"));
         assert!(is_english_dictionary_word("GitHub"));
         assert!(is_english_dictionary_word("python"));
+        assert!(is_english_dictionary_word("cloudflare"));
+        assert!(is_english_dictionary_word("anthropic"));
+        assert!(is_english_dictionary_word("postgresql"));
+        assert!(is_english_dictionary_word("PayPay"));
+        assert!(is_english_dictionary_word("Qiita"));
         assert!(!is_english_dictionary_word("kyouha"));
         assert!(!is_english_dictionary_word("an"));
 
