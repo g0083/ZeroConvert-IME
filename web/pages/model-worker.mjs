@@ -29,7 +29,7 @@ let session = null;
 // An edit, selection, settings change or focus change invalidates a request.
 let generation = 0;
 let assist = null;
-let settings = { correction: true, prediction: true };
+let settings = { correction: true, prediction: true, englishFallback: true, autoCorrectionStrength: 'standard' };
 let learning = null;
 let assistTimer;
 let assistClient;
@@ -38,6 +38,8 @@ let primaryAssist = null;
 let appliedCorrection = null;
 let offerRevision = null;
 let clauseBoundary = null;
+let touchHints = [];
+let lastInputMode = 'qwerty';
 const graphemes = new Intl.Segmenter('ja', { granularity: 'grapheme' });
 
 const readingLength = () => state.readingCount ?? [...state.reading].length;
@@ -58,6 +60,42 @@ function candidatesWithAssist() {
     const answer = offered.find(row => row.id === assist.typoCorrection);
     if (!answer) return state.candidates;
     const rows = state.candidates.slice();
+    if (answer.isEnglishFallback || answer.promoteToTopCandidate) {
+        const seen = new Set(rows.map(row => row.text + row.suffix));
+        const englishRows = [];
+        const addEnglish = (text, suffixId) => {
+            if (!text || seen.has(text)) return;
+            seen.add(text);
+            englishRows.push({
+                text,
+                suffix: '',
+                id: `${answer.id}-en-${suffixId}`,
+                inputCount: inputLength(),
+                englishFallback: true,
+            });
+        };
+        if (answer.promoteToTopCandidate) {
+            addEnglish(answer.text, 'top');
+            if (Array.isArray(answer.secondaryCandidates)) {
+                answer.secondaryCandidates.forEach((text, i) => addEnglish(text, `s${i}`));
+            }
+            if (englishRows.length) {
+                rows.splice(0, 0, englishRows[0]);
+                if (englishRows.length > 1) {
+                    rows.splice(Math.min(2, rows.length), 0, ...englishRows.slice(1));
+                }
+            }
+        } else {
+            addEnglish(answer.text, 't2');
+            if (Array.isArray(answer.secondaryCandidates)) {
+                answer.secondaryCandidates.forEach((text, i) => addEnglish(text, `s${i}`));
+            }
+            if (englishRows.length) {
+                rows.splice(Math.min(2, rows.length), 0, ...englishRows);
+            }
+        }
+        return rows;
+    }
     rows.splice(1, 0, { text: answer.text, suffix: '', id: String(answer.id), inputCount: inputLength(), answer });
     return rows;
 }
@@ -109,9 +147,22 @@ async function flushLearning() {
 loading.then(([request, live]) => {
     state = request('clear');
     assist = assistIds(live);
-    if (request.settings) settings = request.settings;
+    if (request.settings) settings = { ...settings, ...request.settings };
     learning = live.learning({ mode: settings.learning ?? 'enabled', target: false });
     postMessage({ type: 'ready', state, assist, learning, settings, modelMeta: request.modelMeta ?? null });
+    // Pre-warm the assist worker in the background so the first typo/prediction has no cold-start stall.
+    if (!request.assist && typeof request.copyModel === 'function' && typeof Worker !== 'undefined') {
+        setTimeout(() => {
+            if (assistClient) return;
+            const buf = request.copyModel();
+            if (!buf) return;
+            try {
+                assistClient = createAssistClient(buf, loadState => postMessage({ type: 'assist-load', state: loadState }));
+            } catch {
+                postMessage({ type: 'assist-load', state: 'failed' });
+            }
+        }, 50);
+    }
 }).catch(error => postMessage({ type: 'failed', message: error.message }));
 
 function autoCommit(request, live) {
@@ -123,7 +174,8 @@ function autoCommit(request, live) {
     const next = state.candidates[0]?.text;
     const boundary = next && top.text.endsWith(next) ? top.text.length - next.length : 0;
     committed += boundary ? top.text.slice(0, boundary) : prefix.surface;
-    state = request('context', { value: conversionContext() });
+    touchHints = [];
+    state = request('context', { value: conversionContext(), skipCandidates: true });
     live.reset();
 }
 
@@ -164,11 +216,12 @@ function commit(request, candidate, partial) {
         if (learned.learningChanged) persistLearning(request, 'record');
     }
     if (partial && candidate.inputCount > 0 && candidate.inputCount < inputLength()) {
-        state = request('shrink', { offset: candidate.inputCount });
+        state = request('shrink', { offset: candidate.inputCount, skipCandidates: true });
     } else {
         state = request('clear');
     }
     appliedCorrection = null;
+    touchHints = [];
     state = request('context', { value: conversionContext() });
 }
 
@@ -194,6 +247,7 @@ function startSession(request, live) {
     publishedCommitted = null;
     appliedCorrection = null;
     clauseBoundary = null;
+    touchHints = [];
     state = request('clear');
     state = request('context', { value: '' });
     live.reset();
@@ -224,19 +278,29 @@ function adopt(request, live, answer, explicit = true) {
 function scheduleAssist(request, live, revision) {
     const reading = state.reading;
     const length = readingLength();
+    const hasKana = /[ぁ-ん]/u.test(reading);
+    const hasAsciiEnglish = settings.englishFallback !== false && /^[a-zA-Z]{3,24}$/u.test(state.raw ?? '');
     if (selection !== null || state.cursor !== length
-        || length < 2 || !/[ぁ-ん]/u.test(reading)) return;
+        || length < 2 || (!hasKana && !hasAsciiEnglish)) return;
     const top = state.candidates[0];
     const baselineReading = top?.reading ?? '';
-    const plan = planAssist(live, settings, appliedCorrection, reading, baselineReading);
+    const plan = planAssist(live, settings, appliedCorrection, reading, baselineReading, Boolean(appliedCorrection));
     if (!plan.correction && !plan.prediction) return;
     const requested = generation;
     const requestSession = session;
     const baseline = top ? top.text + top.suffix : '';
+    const hintsStr = touchHints.length
+        ? touchHints.map(h => `${h.index}:${h.origin}=1.00`).join(';')
+        : '';
+    const inputMode = touchHints.length ? 'qwerty_swipe_sym' : lastInputMode;
     const input = {
         input: reading, raw: state.raw, baseline, baselineReading,
         context: conversionContext(), revision: requested,
         readLearning: false,
+        englishFallbackEnabled: settings.englishFallback !== false,
+        autoCorrectionStrength: settings.autoCorrectionStrength || 'standard',
+        inputMode,
+        ...(hintsStr ? { touchHints: hintsStr } : {}),
     };
     const answers = new Map();
     let correctionDone = !plan.correction;
@@ -279,7 +343,9 @@ function scheduleAssist(request, live, revision) {
         if (requested !== generation) return;
         if (op === 'correction') correctionDone = true;
         else predictionDone = true;
-        if (value?.text && !state.candidates.some(row => row.text + row.suffix === value.text)) answers.set(id, { ...value, id });
+        if (value?.text && (value.isEnglishFallback || !state.candidates.some(row => row.text + row.suffix === value.text))) {
+            answers.set(id, { ...value, id });
+        }
         if (correctionDone && predictionDone) clearTimeout(assistTimer);
         show();
     }
@@ -290,8 +356,16 @@ function scheduleAssist(request, live, revision) {
         if (requested !== generation) return;
         let complete;
         try {
-            complete = request.assist ?? (assistClient ??= createAssistClient(request.copyModel(),
-                state => postMessage({ type: 'assist-load', state })));
+            if (request.assist) {
+                complete = request.assist;
+            } else {
+                if (!assistClient) {
+                    const buf = request.copyModel?.();
+                    if (!buf) return;
+                    assistClient = createAssistClient(buf, loadState => postMessage({ type: 'assist-load', state: loadState }));
+                }
+                complete = assistClient;
+            }
         } catch {
             postMessage({ type: 'assist-load', state: 'failed' });
             return;
@@ -321,14 +395,17 @@ self.addEventListener('message', async ({ data }) => {
             invalidateAssist();
             const correction = value.correction !== false;
             const prediction = value.prediction !== false;
+            const englishFallback = value.englishFallback !== false;
             const next = typeof value.learning === 'string'
                 ? live.learning({ mode: value.learning, target: false }) : learning;
             if (request.applySettings && (correction !== settings.correction
-                || prediction !== settings.prediction || next.mode !== learning.mode)) {
-                state = request.applySettings({ correction, prediction, learning: next.mode });
+                || prediction !== settings.prediction
+                || englishFallback !== settings.englishFallback
+                || next.mode !== learning.mode)) {
+                state = request.applySettings({ correction, prediction, englishFallback, learning: next.mode });
                 selection = null;
             }
-            settings = { ...settings, correction, prediction };
+            settings = { ...settings, correction, prediction, englishFallback };
             learning = next;
             publishState('settings', revision, { settings, learning });
             return;
@@ -373,13 +450,30 @@ self.addEventListener('message', async ({ data }) => {
                 state = request('clear');
                 state = request('context', { value: '' });
                 committed = '';
+                touchHints = [];
+                lastInputMode = 'qwerty';
                 live.reset();
-                if (typeof value !== 'string' || !/^[a-z]{1,64}$/u.test(value)) value = 'ashitanokaigi';
+                if (typeof value !== 'string' || !/^[a-zA-Z0-9@#\-_!?.,'"]{1,64}$/u.test(value)) value = 'ashitanokaigi';
                 // Feed the entire sample in a single engine call instead of running
                 // neural conversion once per character.
                 state = request('append', { value });
             } else {
+                let originKey = null;
+                if (typeof value === 'object' && value !== null && typeof value.text === 'string') {
+                    originKey = typeof value.originKey === 'string' ? value.originKey : null;
+                    value = value.text;
+                }
                 const op = key === 'appendKana' ? 'appendDirect' : 'append';
+                if (originKey) {
+                    if (state.cursor === readingLength() && inputLength() < 256) {
+                        touchHints.push({ index: inputLength(), origin: originKey });
+                    }
+                    lastInputMode = 'qwerty_swipe_sym';
+                } else if (key === 'appendKana') {
+                    lastInputMode = 'flick';
+                } else if (!touchHints.length) {
+                    lastInputMode = 'qwerty';
+                }
                 // Keep individual edits around a cursor split or where auto-commit
                 // can free capacity before the rest of the run is appended.
                 const canBatch = batch && state.cursor === readingLength()
@@ -426,7 +520,7 @@ self.addEventListener('message', async ({ data }) => {
             const row = candidatesWithAssist()[value.index];
             if (row?.id === value.id) {
                 if (row.answer) adopt(request, live, row.answer);
-                else commit(request, row, true);
+                else commit(request, row, !row.englishFallback);
             }
         } else if (key === 'tab') {
             adopt(request, live, primaryAssist);
@@ -444,6 +538,8 @@ self.addEventListener('message', async ({ data }) => {
                 committed += '\n';
                 state = request('context', { value: conversionContext() });
             }
+        } else if (key === 'confirmAppliedCorrection') {
+            appliedCorrection = null;
         } else if (key === 'cancel' && appliedCorrection) {
             state = request('undoCorrection');
             appliedCorrection = null;
@@ -454,6 +550,7 @@ self.addEventListener('message', async ({ data }) => {
             selection = null;
         } else if (key === 'cancel') {
             state = request('clear');
+            touchHints = [];
         } else if (key === 'adjustClause' && state.reading && (value === -1 || value === 1)) {
             const boundary = clauseBoundary ?? selectedBeforeEdit?.inputCount ?? state.candidates[0]?.inputCount ?? inputLength();
             state = request('adjustClause', { inputCount: boundary, offset: value, value: state.raw });
@@ -471,8 +568,13 @@ self.addEventListener('message', async ({ data }) => {
                     cursor: state.cursor,
                     total: readingLength(),
                 }).delete;
-                if (deletion === 'backward') state = request('backspace');
-                else if (deletion === 'forward') state = request('delete');
+                if (deletion === 'backward') {
+                    state = request('backspace');
+                    touchHints = touchHints.filter(h => h.index < inputLength());
+                } else if (deletion === 'forward') {
+                    state = request('delete');
+                    touchHints = touchHints.filter(h => h.index < inputLength());
+                }
                 else if (key === 'backspace' && !state.reading) {
                     const last = graphemes.segment(committed).containing(committed.length - 1);
                     if (last) committed = committed.slice(0, last.index);

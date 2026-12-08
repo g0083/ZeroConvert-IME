@@ -158,7 +158,7 @@ async function compileWasmResponse(response) {
     return WebAssembly.compile(await response.arrayBuffer());
 }
 
-function desiredThreadCount() {
+function desiredThreadCount(maxThreads = 4) {
     const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
     const hasSab = typeof SharedArrayBuffer !== 'undefined'
         && (isNode || globalThis.crossOriginIsolated === true);
@@ -166,10 +166,10 @@ function desiredThreadCount() {
     const hw = typeof navigator !== 'undefined' && Number.isFinite(navigator.hardwareConcurrency)
         ? navigator.hardwareConcurrency
         : 4;
-    return Math.max(1, Math.min(4, hw));
+    return Math.max(1, Math.min(maxThreads, hw));
 }
 
-async function loadLlamaMt(base, request, manifest, cache, activeUrls) {
+async function loadLlamaMt(base, request, manifest, cache, activeUrls, maxThreads = 4) {
     const { default: createZeroConLlamaMt } = await import(new URL('./zerocon_llama_mt.mjs', base).href);
     const wasmResponse = await fetchManifestAsset(
         'llama', 'zerocon_llama_mt.wasm', manifest, base, request, cache, activeUrls, null,
@@ -181,7 +181,7 @@ async function loadLlamaMt(base, request, manifest, cache, activeUrls) {
             return new URL(`./${path}`, base).href;
         },
     });
-    const threads = desiredThreadCount();
+    const threads = desiredThreadCount(maxThreads);
     mt._mt_set_default_threads(threads);
     if (typeof process !== 'undefined' && process.versions?.node) {
         process.once('beforeExit', () => {
@@ -192,9 +192,36 @@ async function loadLlamaMt(base, request, manifest, cache, activeUrls) {
 }
 
 function createLlamaHostImports(mt, getWasiMemory) {
-    const wasiU8 = () => new Uint8Array(getWasiMemory().buffer);
-    const wasiI32 = () => new Int32Array(getWasiMemory().buffer);
-    const wasiF32 = () => new Float32Array(getWasiMemory().buffer);
+    let cachedBuffer = null;
+    let u8View = null;
+    let i32View = null;
+    let f32View = null;
+    function refreshViews() {
+        const buf = getWasiMemory().buffer;
+        if (buf !== cachedBuffer) {
+            cachedBuffer = buf;
+            u8View = new Uint8Array(buf);
+            i32View = new Int32Array(buf);
+            f32View = new Float32Array(buf);
+        }
+    }
+    const wasiU8 = () => { refreshViews(); return u8View; };
+    const wasiI32 = () => { refreshViews(); return i32View; };
+    const wasiF32 = () => { refreshViews(); return f32View; };
+
+    let scratchPtr = 0;
+    let scratchCap = 0;
+    function ensureScratch(bytes) {
+        if (bytes <= scratchCap) return scratchPtr;
+        if (scratchPtr) mt._free(scratchPtr);
+        scratchCap = Math.max(bytes, Math.max(4096, scratchCap * 2));
+        scratchPtr = mt._malloc(scratchCap);
+        if (!scratchPtr) {
+            scratchCap = 0;
+            throw new Error('Emscripten メモリを確保できませんでした。');
+        }
+        return scratchPtr;
+    }
 
     function mtAllocCopyU8(bytes) {
         const ptr = mt._malloc(Math.max(1, bytes.byteLength));
@@ -274,28 +301,32 @@ function createLlamaHostImports(mt, getWasiMemory) {
         memory_seq_cp: (ctx, src, dst, p0, p1) => mt._mt_llama_memory_seq_cp(ctx, src, dst, p0, p1),
         memory_seq_pos_max: (ctx, seqId) => mt._mt_llama_memory_seq_pos_max(ctx, seqId),
         decode_one(ctx, tokensPtr, nTokens) {
-            const mtTokens = mtAllocCopyI32(tokensPtr, nTokens);
-            try {
-                return mt._mt_llama_decode_one(ctx, mtTokens, nTokens);
-            } finally {
-                mt._free(mtTokens);
+            const base = ensureScratch(Math.max(4, nTokens * 4));
+            if (nTokens > 0) {
+                mt.HEAP32.set(wasiI32().subarray(tokensPtr >> 2, (tokensPtr >> 2) + nTokens), base >> 2);
             }
+            return mt._mt_llama_decode_one(ctx, base, nTokens);
         },
         decode_flat(ctx, nTokens, tokensPtr, posPtr, nSeqPtr, seqIdsPtr, totalSeqIds, logitsPtr) {
-            const mtTokens = mtAllocCopyI32(tokensPtr, nTokens);
-            const mtPos = mtAllocCopyI32(posPtr, nTokens);
-            const mtNSeq = mtAllocCopyI32(nSeqPtr, nTokens);
-            const mtSeqIds = mtAllocCopyI32(seqIdsPtr, Math.max(1, totalSeqIds));
-            const mtLogits = mtAllocCopyU8(wasiU8().subarray(logitsPtr, logitsPtr + nTokens));
-            try {
-                return mt._mt_llama_decode_flat(ctx, nTokens, mtTokens, mtPos, mtNSeq, mtSeqIds, mtLogits);
-            } finally {
-                mt._free(mtLogits);
-                mt._free(mtSeqIds);
-                mt._free(mtNSeq);
-                mt._free(mtPos);
-                mt._free(mtTokens);
+            const seqCount = Math.max(1, totalSeqIds);
+            const offTokens = 0;
+            const offPos = nTokens * 4;
+            const offNSeq = offPos + nTokens * 4;
+            const offSeqIds = offNSeq + nTokens * 4;
+            const offLogits = offSeqIds + seqCount * 4;
+            const base = ensureScratch(offLogits + Math.max(1, nTokens));
+            const src32 = wasiI32();
+            const dst32 = mt.HEAP32;
+            dst32.set(src32.subarray(tokensPtr >> 2, (tokensPtr >> 2) + nTokens), (base + offTokens) >> 2);
+            dst32.set(src32.subarray(posPtr >> 2, (posPtr >> 2) + nTokens), (base + offPos) >> 2);
+            dst32.set(src32.subarray(nSeqPtr >> 2, (nSeqPtr >> 2) + nTokens), (base + offNSeq) >> 2);
+            if (totalSeqIds > 0) {
+                dst32.set(src32.subarray(seqIdsPtr >> 2, (seqIdsPtr >> 2) + totalSeqIds), (base + offSeqIds) >> 2);
             }
+            mt.HEAPU8.set(wasiU8().subarray(logitsPtr, logitsPtr + nTokens), base + offLogits);
+            return mt._mt_llama_decode_flat(
+                ctx, nTokens, base + offTokens, base + offPos, base + offNSeq, base + offSeqIds, base + offLogits,
+            );
         },
         logits_size(ctx) {
             return mt._mt_llama_get_logits_count(ctx) * mt._mt_llama_get_vocab_size_for_ctx(ctx);
@@ -423,7 +454,7 @@ export async function loadModelEngine(base = import.meta.url, request = fetch, l
         fetchManifestAsset('model', modelName, manifest, base, request, cache, activeUrls, wrappedReport)
             .then(readAsset),
         asset('./ime-settings.json').then(readAsset),
-        loadLlamaMt(base, request, manifest, cache, activeUrls),
+        loadLlamaMt(base, request, manifest, cache, activeUrls, 2),
     ]);
 
     const { mt, threads } = llamaMtResult;
@@ -498,15 +529,24 @@ export async function loadModelEngine(base = import.meta.url, request = fetch, l
         threads,
         crossOriginIsolated: typeof globalThis.crossOriginIsolated === 'boolean' ? globalThis.crossOriginIsolated : false,
     };
-    // Preserve the conversion instance's backing bytes and transfer one copy to the assist Worker.
-    send.copyModel = () => model.slice().buffer;
+    // Transfer the backing GGUF bytes once to the assist Worker and drop our reference to cut peak RAM.
+    let modelBytes = model;
+    send.copyModel = () => {
+        if (!modelBytes) return null;
+        const buf = modelBytes.byteOffset === 0 && modelBytes.byteLength === modelBytes.buffer.byteLength
+            ? modelBytes.buffer
+            : modelBytes.slice().buffer;
+        modelBytes = null;
+        return buf;
+    };
     let mode = send.settings.learning;
     let general = staged.general;
     send.applySettings = options => {
         mode = options.learning ?? mode;
         general = { ...general,
             experimental_typo_correction: options.correction ?? general.experimental_typo_correction,
-            experimental_ai_assist: options.prediction ?? general.experimental_ai_assist };
+            experimental_ai_assist: options.prediction ?? general.experimental_ai_assist,
+            english_fallback_correction: options.englishFallback ?? general.english_fallback_correction };
         settingsFile.data = encoder.encode(JSON.stringify({ ...staged, general, learning: { ...staged.learning, mode } }));
         return send('reloadSettings');
     };
@@ -519,6 +559,8 @@ export async function loadModelEngine(base = import.meta.url, request = fetch, l
     if (warmup.modelStatus !== `load file:///runtime/models/${modelName}`) {
         throw new Error(`ZeroCon Model を読み込めませんでした。${warmup.modelStatus}`);
     }
+    // llama.cpp loaded the tensors into heap (LLAMA_LOAD_MODE_NONE); unlink the MEMFS copy to reclaim RAM.
+    try { mt.FS.unlink(`/runtime/models/${modelName}`); } catch {}
     send('clear');
     wrappedReport({ asset: 'model', phase: 'done' });
     return send;
@@ -614,6 +656,7 @@ export async function loadAssistEngine(base = import.meta.url, request = fetch, 
     } finally {
         mt._free(path);
     }
+    try { mt.FS.unlink(`/runtime/${modelName}`); } catch {}
 
     const wasi = new WASI([], [], [], { debug: false });
     let rawKeys = '';
@@ -625,8 +668,8 @@ export async function loadAssistEngine(base = import.meta.url, request = fetch, 
             const payload = JSON.parse(serialized);
             if (payload.keyboard_repair === '1') {
                 // The composing host has the romaji ledger. Use it when the
-                // Windows fallback only supplied the observed kana.
-                const withRaw = serialized.replace('"raw":""', `"raw":"${rawKeys}"`);
+                // fallback only supplied the observed kana, safely JSON-escaped.
+                const withRaw = rawKeys ? serialized.replace('"raw":""', `"raw":${JSON.stringify(rawKeys)}`) : serialized;
                 const input = mtPut(mt, encoder.encode(`${withRaw}\0`));
                 try {
                     const result = mt._zerocon_keyboard_repair(input, timeout);
@@ -669,7 +712,9 @@ export async function loadAssistEngine(base = import.meta.url, request = fetch, 
     const paths = call(JSON.stringify({ op: 'configurePaths', settings: '/runtime/settings.json', reverse: `/runtime/${reverseName}` }));
     if (paths?.error) throw new Error(paths.error);
     return payload => {
-        rawKeys = /^[a-z]{4,64}$/u.test(payload.raw ?? '') ? payload.raw : '';
+        // Allow 3..64 printable ASCII chars so 3-letter English words (api, git, cpu)
+        // and Android QWERTY swipe symbols (@, #, !, ?, digits) reach keyboard_assist.
+        rawKeys = /^[\x21-\x7e]{3,64}$/u.test(payload.raw ?? '') ? payload.raw : '';
         budgetScale = payload.op === 'prediction' ? predictionBudgetScale : 1;
         try {
             return call(JSON.stringify(payload));

@@ -59,6 +59,7 @@
   font-size: 1rem;
 }
 #android-keyboard {
+  contain: layout style;
   grid-area: keyboard;
   display: block;
   min-inline-size: 0;
@@ -97,7 +98,8 @@
   font-size: 13px;
   white-space: pre;
 }
-.android-original.corrected { color: var(--android-warningAmber); }
+.android-original.corrected {
+  cursor: pointer; color: var(--android-warningAmber); }
 .android-original bdi { overflow: hidden; text-overflow: ellipsis; direction: rtl; }
 .android-assist-slot { min-width: 0; flex: 1; padding: 0 2px; }
 #android-keyboard .android-proposal {
@@ -199,7 +201,7 @@
 #android-keyboard .android-enter { background: var(--android-primaryAccent); color: var(--android-onAccent); font-size: 15px; font-weight: 700; }
 #android-keyboard .android-mode { flex-direction: row; color: var(--android-textMuted); font-size: 14px; }
 .android-mode .active { color: var(--android-textPrimary); font-weight: 700; }
-#android-keyboard .android-cap[data-pressed], #android-keyboard .android-cap:active { filter: brightness(.9); }
+#android-keyboard .android-cap[data-pressed], #android-keyboard .android-cap:active { background: color-mix(in srgb, var(--android-keyNormal) 86%, var(--android-textPrimary)); }
 .android-flick-guide {
   position: absolute;
   z-index: 1;

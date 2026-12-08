@@ -29,8 +29,13 @@ const editorButtons = document.querySelectorAll('[data-sample], [data-command]')
 const frame = document.querySelector('#candidate-window');
 const readingFrame = document.querySelector('#reading-window');
 const correctionSetting = document.querySelector('#enable-correction');
+const englishFallbackSetting = document.querySelector('#enable-english-fallback');
 const predictionSetting = document.querySelector('#enable-prediction');
 const vibrationSetting = document.querySelector('#android-vibration');
+const AUTO_CONFIRM_APPLIED_CORRECTION_MS = 5000;
+let autoConfirmTimer = null;
+let positionRafId = 0;
+let lastCandidatesKey = null;
 const learningSetting = document.querySelector('#learning-mode');
 const clearLearning = document.querySelector('#clear-learning');
 const learningStatus = document.querySelector('#learning-status');
@@ -70,6 +75,14 @@ function updateReadyMessage() {
     status.textContent = presentation === 'android' ? '準備完了。画面のキーボードで入力できます。' : '準備完了。ローマ字を入力できます。';
 }
 
+function ensureWindowsFramesLoaded() {
+    for (const iframe of [readingFrame, frame]) {
+        if (!iframe.getAttribute('src') && iframe.dataset.src) {
+            iframe.src = iframe.dataset.src;
+        }
+    }
+}
+
 function setPresentation(value) {
     presentation = value;
     demo.dataset.presentation = value;
@@ -79,6 +92,7 @@ function setPresentation(value) {
     vibrationSetting.closest('label').hidden = value !== 'android' || typeof navigator.vibrate !== 'function';
     editor.inputMode = value === 'android' ? 'none' : 'text';
     editorLabel.textContent = value === 'android' ? '入力欄' : 'ローマ字入力';
+    if (value === 'windows') ensureWindowsFramesLoaded();
     if (loader.dataset.state === 'ready') updateReadyMessage();
     render();
 }
@@ -156,8 +170,30 @@ function loadFailed(message) {
     retryModel.hidden = false;
 }
 
+function clearAutoConfirmTimer() {
+    if (autoConfirmTimer !== null) {
+        clearTimeout(autoConfirmTimer);
+        autoConfirmTimer = null;
+    }
+}
+
+function syncAutoConfirmTimer() {
+    if (!state?.appliedCorrection) {
+        clearAutoConfirmTimer();
+        return;
+    }
+    if (autoConfirmTimer !== null) return;
+    autoConfirmTimer = setTimeout(() => {
+        autoConfirmTimer = null;
+        if (state?.appliedCorrection && !editor.disabled) {
+            send('confirmAppliedCorrection');
+        }
+    }, AUTO_CONFIRM_APPLIED_CORRECTION_MS);
+}
+
 function send(key, value) {
     if (editor.disabled) return;
+    if (key !== 'confirmAppliedCorrection') clearAutoConfirmTimer();
     const hadOffer = Boolean(assistOffer);
     assistOffer = null;
     if (hadOffer || key === 'blur') render();
@@ -219,21 +255,33 @@ function positionCandidates() {
 }
 
 function positionWindows() {
+    if (presentation !== 'windows' || (frame.hidden && readingFrame.hidden)) return;
     positionReadingWindow();
     positionCandidates();
+}
+
+function schedulePositionWindows() {
+    if (positionRafId || presentation !== 'windows' || (frame.hidden && readingFrame.hidden)) return;
+    positionRafId = requestAnimationFrame(() => {
+        positionRafId = 0;
+        positionWindows();
+    });
 }
 
 function candidates() {
     frame.hidden = presentation !== 'windows' || !frameReady || !state?.candidates.length || !editing
         || (settings.showCandidatesAfterSpace && selection === null);
-    if (presentation !== 'windows') return;
-    if (frameReady) {
-        const rows = state?.candidates ?? [];
+    if (frame.hidden) return;
+    const rows = state?.candidates ?? [];
+    const activeIndex = selection ?? 0;
+    const nextKey = `${renderedRevision}:${activeIndex}:${rows.length}:${rows[0]?.id ?? ''}:${rows[1]?.id ?? ''}`;
+    if (nextKey !== lastCandidatesKey) {
+        lastCandidatesKey = nextKey;
         frame.contentWindow.zeroconRows = {
             revision: renderedRevision, ids: rows.map(row => row.id),
             forget: rows.map(row => learning?.forget && row.learningAllowed === true),
         };
-        frame.contentWindow.updateCandidates(rows.map(row => row.text + row.suffix + (row.answer ? ' 〔補正〕' : '')), selection ?? 0);
+        frame.contentWindow.updateCandidates(rows.map(row => row.text + row.suffix + (row.answer ? ' 〔補正〕' : '')), activeIndex);
     }
     positionCandidates();
 }
@@ -253,6 +301,7 @@ function render() {
     reading.textContent = state?.reading ?? '';
     display.dataset.empty = String(!confirmed.hasChildNodes() && !state?.reading);
     if (presentation === 'android') renderAndroidKeyboard(state, selection, assistOffer, editor.disabled);
+    syncAutoConfirmTimer();
     renderReadingWindow();
     candidates();
 }
@@ -303,9 +352,11 @@ window.addEventListener('message', event => {
             readingFrame.style.height = `${Math.min(innerHeight - 16, message.height)}px`;
             readingFrame.hidden = false;
             positionWindows();
+        } else if (message.type === 'ruby-assist-undo' && editing && renderedRevision === revision) {
+            if (state?.appliedCorrection) send('cancel');
         } else if (message.type === 'ruby-assist-click' && editing && renderedRevision === revision) {
             if (assistOffer) send('tab');
-            else if (state?.appliedCorrection) send('cancel');
+            else if (state?.appliedCorrection) send('confirmAppliedCorrection');
         }
     } else if (message.type === 'candidate-ready') {
         attachCandidateWindow();
@@ -345,6 +396,10 @@ worker.addEventListener('message', ({ data }) => {
         renderModelMeta(data.modelMeta);
         settings = readSettings(localStorage, { ...data.settings, learning: learning?.mode ?? 'disabled', vibration: androidVibrationDefault });
         correctionSetting.checked = settings.correction;
+        if (englishFallbackSetting) {
+            englishFallbackSetting.checked = settings.englishFallback !== false;
+            englishFallbackSetting.disabled = !settings.correction;
+        }
         predictionSetting.checked = settings.prediction;
         vibrationSetting.checked = settings.vibration;
         vibrationSetting.disabled = false;
@@ -374,6 +429,12 @@ worker.addEventListener('message', ({ data }) => {
             render();
         }
     } else if (data.type === 'assist' && editing && data.revision === revision) {
+        if (data.answer?.promoteToTopCandidate || data.answer?.isEnglishFallback) {
+            state = data.state;
+            assistOffer = null;
+            render();
+            return;
+        }
         const line = assistLine(data, assistIds, session, state?.reading);
         if (!line) return;
         // A key already sent to the Worker makes this result stale. Confirm an
@@ -435,10 +496,10 @@ editor.addEventListener('blur', event => {
     render();
 });
 window.addEventListener('resize', () => {
-    if (!readingFrame.hidden) readingFrame.contentWindow.measureRuby();
-    positionWindows();
+    if (!readingFrame.hidden) readingFrame.contentWindow?.measureRuby?.();
+    schedulePositionWindows();
 });
-window.addEventListener('scroll', positionWindows, { capture: true, passive: true });
+window.addEventListener('scroll', schedulePositionWindows, { capture: true, passive: true });
 for (const button of editorButtons) {
     button.addEventListener('pointerdown', event => {
         if (document.activeElement === editor) event.preventDefault();
@@ -450,10 +511,18 @@ for (const button of editorButtons) {
     });
 }
 retryModel.addEventListener('click', () => window.location.reload());
-for (const control of [correctionSetting, predictionSetting, learningSetting]) {
+const settingControls = [correctionSetting, predictionSetting, learningSetting];
+if (englishFallbackSetting) settingControls.push(englishFallbackSetting);
+for (const control of settingControls) {
     control.addEventListener('change', () => {
-        settings = { ...settings, correction: correctionSetting.checked,
-            prediction: predictionSetting.checked, learning: learningSetting.value };
+        if (englishFallbackSetting) englishFallbackSetting.disabled = !correctionSetting.checked;
+        settings = {
+            ...settings,
+            correction: correctionSetting.checked,
+            englishFallback: englishFallbackSetting ? englishFallbackSetting.checked : settings.englishFallback !== false,
+            prediction: predictionSetting.checked,
+            learning: learningSetting.value,
+        };
         writeSettings(localStorage, settings);
         send('settings', settings);
     });

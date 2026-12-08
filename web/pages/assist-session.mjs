@@ -12,12 +12,13 @@ export function assistIds(live) {
 }
 
 /// Asks the shared plan whether correction and prediction should run.
-export function planAssist(live, settings, correction, reading, baselineReading = '') {
+export function planAssist(live, settings, correction, reading, baselineReading = '', revertAvailable = Boolean(correction)) {
     return live.assist({
         op: 'plan',
         correctionEnabled: settings.correction,
         predictionEnabled: settings.prediction,
         applied: Boolean(correction),
+        revertAvailable: Boolean(revertAvailable),
         reading,
         baselineReading,
     });
@@ -52,6 +53,7 @@ export function assistLine(message, ids, session, reading) {
     const { answer } = message;
     if (!answer?.text || message.displayedAssist !== answer.id) return null;
     if (answer.id === ids.typoCorrection) {
+        if (answer.promoteToTopCandidate || answer.isEnglishFallback) return null;
         const baseline = message.state?.candidates[0];
         const source = baseline ? baseline.text + baseline.suffix : reading;
         if (answer.text === source) return null;

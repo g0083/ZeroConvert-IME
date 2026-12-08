@@ -29,6 +29,8 @@ const defaults = stagedSettings(staged);
 assert.deepEqual(defaults, {
     correction: true,
     prediction: false,
+    englishFallback: true,
+    autoCorrectionStrength: 'standard',
     autoCommit: true,
     showReading: true,
     showCandidatesAfterSpace: false,
@@ -58,6 +60,7 @@ assert.equal(writeSettings(disk, { ...defaults, prediction: true, learning: 'dis
 assert.deepEqual(JSON.parse(disk.getItem(SETTINGS_STORE_KEY)), {
     correction: true,
     prediction: true,
+    englishFallback: true,
     learning: 'disabled',
 });
 assert.equal(readSettings(disk, defaults).learning, 'disabled');
@@ -66,11 +69,16 @@ assert.equal(readSettings(disk, defaults).learning, 'disabled');
 assert.deepEqual(stagedSettings(null), {
     correction: true,
     prediction: true,
+    englishFallback: true,
+    autoCorrectionStrength: 'standard',
     autoCommit: false,
     showReading: true,
     showCandidatesAfterSpace: false,
     learning: 'enabled',
 });
+assert.equal(stagedSettings({ general: { auto_commit_live_conversion: 'standard', english_fallback_correction: false } }).autoCommit, true);
+assert.equal(stagedSettings({ general: { auto_commit_live_conversion: 'standard', english_fallback_correction: false } }).englishFallback, false);
+assert.equal(stagedSettings({ general: { auto_commit_live_conversion: 'off' } }).autoCommit, false);
 assert.equal(stagedSettings({ learning: { mode: 'none' } }).learning, 'disabled');
 
 process.stdout.write('Web settings follow the staged Windows values.\n');

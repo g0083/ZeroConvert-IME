@@ -100,8 +100,41 @@ export function createAndroidKeyboard(root, dispatch, vibrationEnabled) {
         layoutToggle.textContent = keyboardLayout === 'flick' ? '↻ QWERTY' : '↻ 12キー';
         renderKeys();
     });
+    let hasAppliedCorrection = false;
+    original.addEventListener('click', () => {
+        if (hasAppliedCorrection) dispatch('confirmAppliedCorrection');
+    });
     proposal.addEventListener('click', () => dispatch('tab'));
     undo.addEventListener('click', () => dispatch('cancel'));
+    const qwertyGuide = element('div', 'android-qwerty-guide');
+    qwertyGuide.setAttribute('aria-hidden', 'true');
+    qwertyGuide.hidden = true;
+    const flickGuide = element('div', 'android-flick-guide');
+    flickGuide.setAttribute('aria-hidden', 'true');
+    flickGuide.hidden = true;
+    const flickGuideCells = {};
+    for (const dir of ['up', 'left', 'center', 'right', 'down']) {
+        const cell = element('span', dir, '');
+        flickGuideCells[dir] = cell;
+        flickGuide.append(cell);
+    }
+    let qwertyKeyRefs = [];
+    let shiftKeyNode = null;
+    function updateQwertyShift() {
+        const numberHints = shifted ? qwerty.shiftedSymbols : qwerty.digits;
+        for (const ref of qwertyKeyRefs) {
+            const label = shifted ? ref.base.toUpperCase() : ref.base;
+            const up = ref.rowIndex === 0 ? numberHints[ref.colIndex] : ref.staticUp;
+            ref.def.label = label;
+            ref.def.center = label;
+            ref.def.up = up;
+            ref.def.subText = up;
+            ref.labelNode.textContent = label;
+            if (ref.subNode) ref.subNode.textContent = up ?? '';
+            ref.node.setAttribute('aria-label', `${label}を入力`);
+        }
+        if (shiftKeyNode) shiftKeyNode.setAttribute('aria-pressed', String(shifted));
+    }
     expand.addEventListener('click', () => {
         expanded = !expanded;
         picker = '';
@@ -153,7 +186,8 @@ export function createAndroidKeyboard(root, dispatch, vibrationEnabled) {
             renderKeys();
         } else if (action === 'shift') {
             shifted = !shifted;
-            renderKeys();
+            if (keyboardLayout === 'qwerty' && mode !== 'numeric' && qwertyKeyRefs.length) updateQwertyShift();
+            else renderKeys();
         } else if (action in pickers) {
             picker = action;
             renderPanel();
@@ -223,27 +257,37 @@ export function createAndroidKeyboard(root, dispatch, vibrationEnabled) {
             }
             const value = def[direction];
             if (!value) return;
-            if (mode === 'english') dispatch('literal', value);
-            else dispatch(/^[、。？ー]$/u.test(value) ? 'appendKana' : 'append', value);
+            if (mode === 'english') {
+                dispatch('literal', value);
+            } else if (direction === 'up' && def.originKey) {
+                // Keep QWERTY swipe/long-press symbols uncommitted with origin key bias for typo correction.
+                dispatch('append', { text: value, originKey: def.originKey });
+            } else {
+                dispatch(/^[、。？ー]$/u.test(value) ? 'appendKana' : 'append', value);
+            }
             if (shifted) {
                 shifted = false;
-                renderKeys();
+                if (qwertyKeyRefs.length) updateQwertyShift();
+                else renderKeys();
             }
         }
         const special = def.center === 'TOGGLE' || def.center === 'CASE_TOGGLE';
         const key = button(`android-cap${special ? ' android-action' : ''}`, '', event => {
             if (event.detail === 0) commit('center');
         }, `${def.label}を入力`);
-        key.append(element('span', def.label.length > 2 ? 'compact-label' : '', def.label));
-        if (def.subText) key.append(element('small', '', def.subText));
+        const labelNode = element('span', def.label.length > 2 ? 'compact-label' : '', def.label);
+        key.append(labelNode);
+        const subNode = def.subText ? element('small', '', def.subText) : null;
+        if (subNode) key.append(subNode);
+        key._labelNode = labelNode;
+        key._subNode = subNode;
         let gesture = null;
         key.addEventListener('pointerdown', event => {
             if (event.button !== 0 || gesture) return;
             key.setPointerCapture(event.pointerId);
             const keyBounds = key.getBoundingClientRect();
             const boardBounds = board.getBoundingClientRect();
-            const guide = element('div', isQwerty ? 'android-qwerty-guide' : 'android-flick-guide');
-            guide.setAttribute('aria-hidden', 'true');
+            const guide = isQwerty ? qwertyGuide : flickGuide;
             const center = keyBounds.left + keyBounds.width / 2 - boardBounds.left;
             if (isQwerty) {
                 guide.style.left = `${Math.max(20, Math.min(boardBounds.width - 20, center))}px`;
@@ -252,15 +296,26 @@ export function createAndroidKeyboard(root, dispatch, vibrationEnabled) {
             } else {
                 guide.style.left = `${Math.max(48, Math.min(boardBounds.width - 48, center))}px`;
                 guide.style.top = `${Math.max(48, Math.min(boardBounds.height - 48, keyBounds.top + keyBounds.height / 2 - boardBounds.top))}px`;
-                for (const direction of ['up', 'left', 'center', 'right', 'down']) {
-                    const cell = element('span', direction, direction === 'center' ? def.label : def[direction]);
+                for (const dir of ['up', 'left', 'center', 'right', 'down']) {
+                    const cell = flickGuideCells[dir];
+                    cell.textContent = dir === 'center' ? def.label : (def[dir] ?? '');
                     cell.hidden = !cell.textContent;
-                    guide.append(cell);
                 }
             }
             guide.dataset.direction = 'center';
-            board.append(guide);
-            gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, direction: 'center', guide };
+            guide.hidden = false;
+            if (guide.parentNode !== board) board.append(guide);
+            let longPressTimer = null;
+            if (isQwerty && def.up) {
+                longPressTimer = setTimeout(() => {
+                    if (!gesture || gesture.id !== event.pointerId) return;
+                    gesture.direction = 'up';
+                    gesture.longPressed = true;
+                    guide.textContent = def.up;
+                    guide.dataset.direction = 'up';
+                }, 380);
+            }
+            gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, direction: 'center', guide, longPressTimer, longPressed: false };
             key.dataset.pressed = '';
         });
         function follow(event) {
@@ -268,6 +323,11 @@ export function createAndroidKeyboard(root, dispatch, vibrationEnabled) {
             const dx = event.clientX - gesture.x;
             const dy = event.clientY - gesture.y;
             if (isQwerty) {
+                if (gesture.longPressed) return;
+                if (Math.hypot(dx, dy) > 10 && gesture.longPressTimer) {
+                    clearTimeout(gesture.longPressTimer);
+                    gesture.longPressTimer = null;
+                }
                 const up = def.up && (gesture.direction === 'up'
                     ? dy <= -geometry.flickThreshold * geometry.returnRatio
                     : dy <= -geometry.flickThreshold && -dy >= Math.abs(dx) * 0.6);
@@ -278,9 +338,10 @@ export function createAndroidKeyboard(root, dispatch, vibrationEnabled) {
         }
         function finish(event) {
             if (gesture?.id !== event.pointerId) return;
-            const { guide, direction } = gesture;
+            const { guide, direction, longPressTimer } = gesture;
+            if (longPressTimer) clearTimeout(longPressTimer);
             gesture = null;
-            guide.remove();
+            guide.hidden = true;
             delete key.dataset.pressed;
             if (event.type === 'pointerup') commit(direction);
         }
@@ -300,18 +361,45 @@ export function createAndroidKeyboard(root, dispatch, vibrationEnabled) {
         return key;
     }
 
-    function qwertyCharacter(character, up) {
+    function qwertyCharacter(character, up, rowIndex = -1, colIndex = -1) {
         const label = shifted ? character.toUpperCase() : character;
-        return characterKey({ label, center: label, up, subText: up }, true);
+        const def = { label, center: label, up, subText: up, originKey: /^[a-z]$/u.test(character) ? character : undefined };
+        const node = characterKey(def, true);
+        if (rowIndex >= 0) {
+            qwertyKeyRefs.push({
+                base: character,
+                rowIndex,
+                colIndex,
+                staticUp: rowIndex === 0 ? undefined : up,
+                def,
+                node,
+                labelNode: node._labelNode,
+                subNode: node._subNode,
+            });
+        }
+        return node;
     }
 
     function renderQwerty() {
+        qwertyKeyRefs = [];
+        shiftKeyNode = null;
         const numberHints = shifted ? qwerty.shiftedSymbols : qwerty.digits;
+        const row2Map = mode === 'japanese' ? (qwerty.row2SymbolsJp ?? {}) : (qwerty.row2SymbolsEn ?? {});
+        const row3Map = qwerty.row3Symbols ?? {};
         const rows = qwerty[mode].map((letters, index) => {
             const row = element('div', `android-qwerty-row android-qwerty-row-${index + 1}`);
-            const characters = letters.map((letter, column) => qwertyCharacter(letter, index === 0 ? numberHints[column] : undefined));
-            if (index === 2) row.append(sideKey('shift'), ...characters, sideKey('backspace'));
-            else row.append(...characters);
+            const characters = letters.map((letter, column) => {
+                const up = index === 0 ? numberHints[column]
+                    : index === 1 ? row2Map[letter]
+                    : row3Map[letter];
+                return qwertyCharacter(letter, up, index, column);
+            });
+            if (index === 2) {
+                shiftKeyNode = sideKey('shift');
+                row.append(shiftKeyNode, ...characters, sideKey('backspace'));
+            } else {
+                row.append(...characters);
+            }
             return row;
         });
         const footer = element('div', 'android-qwerty-row android-qwerty-footer');
@@ -331,6 +419,8 @@ export function createAndroidKeyboard(root, dispatch, vibrationEnabled) {
             renderQwerty();
             return;
         }
+        qwertyKeyRefs = [];
+        shiftKeyNode = null;
         const layout = layouts[mode === 'english' && shifted ? 'shifted' : mode];
         const keyRows = layout.map((keys, index) => {
             const row = element('div', 'android-key-row');
@@ -349,22 +439,52 @@ export function createAndroidKeyboard(root, dispatch, vibrationEnabled) {
             composing = Boolean(reading);
             board.querySelector('.android-qwerty-extra')?.replaceWith(qwertyExtraKey());
         }
-        const corrected = Boolean(state?.appliedCorrection);
-        originalPrefix.textContent = reading ? (corrected ? '補正済み: ' : '原文: ') : '入力待ち';
-        originalValue.textContent = reading;
-        original.title = reading;
+        const applied = state?.appliedCorrection;
+        const corrected = Boolean(applied);
+        hasAppliedCorrection = corrected;
+        if (corrected) {
+            const diffText = applied.source && applied.text && applied.source !== applied.text
+                ? `${applied.source} → ${applied.text}`
+                : reading;
+            originalPrefix.textContent = '補正済み · タップで確定: ';
+            originalValue.textContent = diffText;
+            original.title = `${diffText}（タップで確定）`;
+            original.setAttribute('role', 'button');
+            original.tabIndex = 0;
+        } else {
+            originalPrefix.textContent = reading ? '原文: ' : '入力待ち';
+            originalValue.textContent = reading;
+            original.title = reading;
+            original.removeAttribute('role');
+            original.removeAttribute('tabindex');
+        }
         original.classList.toggle('corrected', corrected);
-        proposal.hidden = !offer;
-        if (offer) {
-            const prediction = offer.status === 'prediction';
-            proposal.dataset.kind = offer.status;
+        // Suppress prediction pill while an applied correction is active; show typo proposal if any.
+        const activeOffer = offer && !(corrected && offer.status === 'prediction') ? offer : null;
+        proposal.hidden = !activeOffer;
+        if (activeOffer) {
+            const prediction = activeOffer.status === 'prediction';
+            proposal.dataset.kind = activeOffer.status;
             proposalTitle.textContent = prediction ? '先読み' : '補正';
-            proposalValue.textContent = prediction ? offer.continuation : offer.replacement;
+            proposalValue.textContent = prediction ? activeOffer.continuation : activeOffer.replacement;
             proposal.setAttribute('aria-label', `${proposalTitle.textContent} ${proposalValue.textContent} を採用`);
         }
-        undo.hidden = !corrected;
+        undo.hidden = !corrected || activeOffer?.status === 'proposal';
         const candidates = state?.candidates ?? [];
         if (rows === candidates && selected === selection) return;
+        if (rows === candidates) {
+            selected = selection;
+            const activeIndex = selected ?? 0;
+            Array.from(strip.children).forEach((node, idx) => {
+                node.setAttribute('aria-pressed', String(idx === activeIndex));
+            });
+            if (expanded) {
+                panel.querySelectorAll('.android-candidate').forEach((node, idx) => {
+                    node.setAttribute('aria-pressed', String(idx === activeIndex));
+                });
+            }
+            return;
+        }
         rows = candidates;
         selected = selection;
         const nextTop = `${reading}:${rows[0]?.text ?? ''}`;

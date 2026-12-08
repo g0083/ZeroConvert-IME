@@ -84,4 +84,13 @@ assert.deepEqual(
 );
 assert.equal(assistLine({ ...correctionMessage, displayedAssist: null }, ids, 2, 'しますた'), null);
 
+assert.equal(
+    assistLine({ ...correctionMessage, answer: { id: 999901, text: 'Android', promoteToTopCandidate: true, isEnglishFallback: true } }, ids, 2, 'しますた'),
+    null,
+);
+assert.equal(
+    assistLine({ ...correctionMessage, answer: { id: 999901, text: 'YouTube', promoteToTopCandidate: false, isEnglishFallback: true } }, ids, 2, 'しますた'),
+    null,
+);
+
 process.stdout.write('Correction and prediction arbitration matches the shared policy.\n');

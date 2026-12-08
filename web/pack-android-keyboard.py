@@ -56,16 +56,27 @@ def palettes(theme):
 def qwerty_layout():
     presets = (SOURCE / "layout/QwertyLayoutPresets.kt").read_text(encoding="utf-8")
     numbers = (SOURCE / "QwertyNumberRow.kt").read_text(encoding="utf-8")
+    hints = (SOURCE / "QwertySymbolHints.kt").read_text(encoding="utf-8")
     first, japanese_middle, english_middle, third = (re.search(rf"private val {name} = listOf\(([^\n]+)\)", presets)[1] for name in ("ROW1", "ROW2_JP_10", "ROW2_EN", "ROW3"))
 
     def rows(center):
         return [re.findall(r"'(.)'", row) for row in (first, center, third)]
+
+    def parse_char_map(name):
+        body = section(hints, f"private val {name}: Map<Char, Char> = mapOf(", "\n    )")
+        entries = {}
+        for k, v in re.findall(r"'(.)'\s+to\s+'(\\.|.)'", body):
+            entries[k] = v[1] if v.startswith("\\") else v
+        return entries
 
     return {
         "japanese": rows(japanese_middle),
         "english": rows(english_middle),
         "digits": re.search(r'val DIGITS = "([0-9]+)"', numbers)[1],
         "shiftedSymbols": re.search(r'val SHIFTED_SYMBOLS = "([^\"]+)"', numbers)[1],
+        "row2SymbolsEn": parse_char_map("row2SymbolsEn"),
+        "row2SymbolsJp": parse_char_map("row2SymbolsJp"),
+        "row3Symbols": parse_char_map("row3Symbols"),
     }
 
 

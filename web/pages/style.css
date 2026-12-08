@@ -120,6 +120,7 @@ h2 { font-size: clamp(1.65rem, 3vw, 2.65rem); line-height: 1.32; letter-spacing:
 .section-heading h2, .download h2 { margin-top: 5px; }
 .section-heading > p:last-child, .download p:not(.eyebrow) { margin-top: 9px; color: var(--muted); }
 .demo-shell {
+  contain: layout style;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(255px, 32%);
   gap: 0;

@@ -52,6 +52,7 @@ long long assist_epoch() { return 0; }
 
 ZEROCON_EXPORT void mt_set_default_threads(int32_t n) {
     g_max_threads = std::max<int32_t>(1, std::min<int32_t>(4, n));
+    keyboard_assist_configure_threads(g_max_threads, g_max_threads);
 }
 
 // ---------------------------------------------------------------------------
@@ -241,22 +242,29 @@ ZEROCON_EXPORT int32_t mt_llama_decode_flat(
     for (int32_t i = 0; i < n_tokens; ++i) {
         if (n_seq_id[i] > max_seq) max_seq = n_seq_id[i];
     }
-    llama_batch batch = llama_batch_init(n_tokens, 0, max_seq);
-    batch.n_tokens = n_tokens;
+    static llama_batch reusable_batch = {};
+    static int32_t reusable_cap_tokens = 0;
+    static int32_t reusable_cap_seq = 0;
+    if (n_tokens > reusable_cap_tokens || max_seq > reusable_cap_seq) {
+        if (reusable_cap_tokens > 0) llama_batch_free(reusable_batch);
+        reusable_cap_tokens = std::max(n_tokens, std::max(64, reusable_cap_tokens * 2));
+        reusable_cap_seq = std::max(max_seq, std::max(4, reusable_cap_seq));
+        reusable_batch = llama_batch_init(reusable_cap_tokens, 0, reusable_cap_seq);
+    }
+    reusable_batch.n_tokens = n_tokens;
     int32_t seq_cursor = 0;
     int32_t output_count = 0;
     for (int32_t i = 0; i < n_tokens; ++i) {
-        batch.token[i] = tokens[i];
-        batch.pos[i] = pos[i];
-        batch.n_seq_id[i] = n_seq_id[i];
+        reusable_batch.token[i] = tokens[i];
+        reusable_batch.pos[i] = pos[i];
+        reusable_batch.n_seq_id[i] = n_seq_id[i];
         for (int32_t j = 0; j < n_seq_id[i]; ++j) {
-            batch.seq_id[i][j] = seq_ids_flat[seq_cursor++];
+            reusable_batch.seq_id[i][j] = seq_ids_flat[seq_cursor++];
         }
-        batch.logits[i] = logits[i];
+        reusable_batch.logits[i] = logits[i];
         if (logits[i]) output_count++;
     }
-    int32_t rc = llama_decode(ctx, batch);
-    llama_batch_free(batch);
+    int32_t rc = llama_decode(ctx, reusable_batch);
     g_last_logits_count[ctx] = (rc == 0) ? std::max<int32_t>(output_count, 1) : 0;
     return rc;
 }
@@ -342,6 +350,7 @@ ZEROCON_EXPORT int zerocon_completion_init(const char *path) {
     g_comp_context = llama_init_from_model(g_comp_model, options);
     g_comp_sampler = g_comp_context ? llama_sampler_init_greedy() : nullptr;
     if (g_comp_sampler) {
+        keyboard_assist_configure_threads(g_max_threads, g_max_threads);
         keyboard_assist_attach(g_comp_model);
         return 1;
     }

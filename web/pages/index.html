@@ -19,7 +19,7 @@
 <body>
   <a class="skip-link" href="#demo">試用欄へ移動</a>
   <header class="site-header page-width">
-    <a class="wordmark" href="./" aria-label="ZeroConvert IME ホーム"><img class="logo" src="./favicon.png" alt="" width="34" height="34"> ZeroConvert <span class="wordmark-ime">IME</span></a>
+    <a class="wordmark" href="./" aria-label="ZeroConvert IME ホーム"><img class="logo" src="./favicon.png" alt="" width="34" height="34" decoding="async"> ZeroConvert <span class="wordmark-ime">IME</span></a>
     <nav class="site-nav" aria-label="サイト内メニュー">
       <a href="#demo">試す</a>
       <a href="#features">特徴</a>
@@ -46,7 +46,7 @@
       </div>
       <figure class="hero-visual">
         <div class="visual-app">
-          <div class="visual-title"><img class="logo small" src="./favicon.png" alt="" width="25" height="25"> ZeroConvert IME <span class="visual-mode">あ</span></div>
+          <div class="visual-title"><img class="logo small" src="./favicon.png" alt="" width="25" height="25" decoding="async"> ZeroConvert IME <span class="visual-mode">あ</span></div>
           <div class="visual-body">
             <span class="visual-input">ashitanokaigi</span>
             <div class="visual-phrase"><ruby>明日の会議<rt>あしたのかいぎ</rt></ruby><span class="visual-caret" aria-hidden="true"></span></div>
@@ -117,6 +117,7 @@
             <div class="example-buttons" aria-label="ワンクリック入力例">
               <button id="sample" type="button" data-sample="ashitanokaigi" disabled>ライブ変換「明日の会議」</button>
               <button type="button" data-sample="okseri" disabled>タイポ補正「okseri」</button>
+              <button type="button" data-sample="android" disabled>英単語補正「android」</button>
               <button type="button" data-sample="yorosikuonegaisi" disabled>先読み「よろしくお願いし」</button>
               <button type="button" data-sample="kyouhatenkigaiinodesanponiikimasu" disabled>長文変換「今日は天気がいいので…」</button>
             </div>
@@ -128,12 +129,13 @@
             <p id="keyboard-help" class="hint keyboard-help"><kbd>Space</kbd> 候補切替 <kbd>Enter</kbd> 確定 <kbd>Esc</kbd> 取消 <kbd>Tab</kbd> 補正・先読みの採用</p>
             <p id="reading" class="sr-only" aria-live="polite"></p>
             <p id="assist-status" class="hint" role="status" hidden></p>
-            <iframe id="reading-window" title="入力中の原文と提案" src="./reading-window.html" tabindex="-1" hidden></iframe>
-            <iframe id="candidate-window" title="変換候補" src="./candidate-window.html" hidden></iframe>
+            <iframe id="reading-window" title="入力中の原文と提案" data-src="./reading-window.html" tabindex="-1" hidden></iframe>
+            <iframe id="candidate-window" title="変換候補" data-src="./candidate-window.html" hidden></iframe>
             <details id="demo-settings" class="demo-settings">
               <summary>入力設定</summary>
               <div class="settings-grid">
                 <label><input id="enable-correction" type="checkbox" disabled> タイポ補正</label>
+                <label><input id="enable-english-fallback" type="checkbox" disabled> 英単語補正</label>
                 <label><input id="enable-prediction" type="checkbox" disabled> 先読み</label>
                 <label hidden><input id="android-vibration" type="checkbox" disabled> タッチ時に振動</label>
                 <label for="learning-mode">候補の学習</label>
@@ -185,8 +187,8 @@
         </article>
         <article class="feature">
           <div class="feature-example"><code class="example-muted">okseri</code><span aria-hidden="true">↓</span><strong>おか<span class="accent-text">え</span>り</strong></div>
-          <h3>打ち間違いを補正</h3>
-          <p>隣接キーの誤打や母音抜け・転置をメインモデル1本で判定して提案します。正常入力への誤補正を抑え、不要ならすぐ取り消せます。</p>
+          <h3>打ち間違い・英単語を補正</h3>
+          <p>隣接キーの誤打や記号誤スワイプ、日本語モードのまま打った英単語（GitHub・Android 等）までメインモデル1本で補正します。不要ならすぐ取り消せます。</p>
         </article>
         <article class="feature">
           <div class="feature-example"><span class="example-muted">よろしくお願いし</span><span aria-hidden="true">↓</span><strong>よろしくお願いし<span class="accent-text">ます。</span></strong></div>
@@ -204,9 +206,9 @@
       </div>
       <div class="metrics-grid">
         <article class="metric-card">
-          <p class="metric-label">タイポ補正（300件評価）</p>
+          <p class="metric-label">タイポ補正（255件評価）</p>
           <p class="metric-value">78.0% <small>実質 86.7%</small></p>
-          <p class="metric-desc">メインモデル統合により常駐プロセスを半減しつつ、正常入力の誤補正率 0.0% を維持。</p>
+          <p class="metric-desc">ZeroCon Model v4.5 統合により常駐プロセスを半減しつつ、正常入力の誤補正率 0.0% を維持。</p>
         </article>
         <article class="metric-card">
           <p class="metric-label">実機 CPU 変換速度</p>
@@ -240,7 +242,7 @@
     </section>
   </main>
   <footer class="site-footer page-width">
-    <div><a class="wordmark" href="./"><img class="logo small" src="./favicon.png" alt="" width="25" height="25"> ZeroConvert IME</a><p>azooKey を基盤とするオープンソースの日本語 IME。</p></div>
+    <div><a class="wordmark" href="./"><img class="logo small" src="./favicon.png" alt="" width="25" height="25" loading="lazy" decoding="async"> ZeroConvert IME</a><p>azooKey を基盤とするオープンソースの日本語 IME。</p></div>
     <nav aria-label="プロジェクト情報">
       <a href="https://github.com/g0083/ZeroConvert-IME">GitHub <span aria-hidden="true">↗</span></a>
       <a href="https://github.com/g0083/ZeroConvert-IME/issues">不具合を報告 <span aria-hidden="true">↗</span></a>

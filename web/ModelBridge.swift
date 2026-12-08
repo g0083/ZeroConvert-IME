@@ -115,7 +115,7 @@ public func modelRequest(_ address: UnsafePointer<CChar>?) -> UnsafeMutablePoint
     let caret = get_cursor_position()
     let reading = composingText.convertTarget
     let rows: [Row]
-    if command.skipCandidates == true || reading.isEmpty || ["clear", "recordLearning"].contains(command.key) {
+    if command.skipCandidates == true || reading.isEmpty || ["clear", "recordLearning", "initialize"].contains(command.key) {
         rows = []
     } else {
         var count: CInt = 0

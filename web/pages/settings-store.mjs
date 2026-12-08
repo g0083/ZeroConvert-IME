@@ -7,7 +7,7 @@
 
 export const SETTINGS_STORE_KEY = 'zerocon-settings-v1';
 
-const BOOLEAN_KEYS = ['correction', 'prediction', 'vibration'];
+const BOOLEAN_KEYS = ['correction', 'prediction', 'englishFallback', 'vibration'];
 const LEARNING_MODES = ['enabled', 'read_only', 'disabled'];
 
 /// Reads the effective settings: staged defaults, then any stored override.
@@ -51,10 +51,15 @@ export function writeSettings(storage, settings) {
 /// Maps the staged `ime-settings.json` to the values the page needs.
 export function stagedSettings(document) {
     const general = document?.general ?? {};
+    const rawAutoCommit = general.auto_commit_live_conversion;
+    const autoCommit = rawAutoCommit === true
+        || (typeof rawAutoCommit === 'string' && rawAutoCommit !== '' && rawAutoCommit !== 'off' && rawAutoCommit !== 'disabled');
     return {
         correction: general.experimental_typo_correction !== false,
         prediction: general.experimental_ai_assist !== false,
-        autoCommit: general.auto_commit_live_conversion === true,
+        englishFallback: general.english_fallback_correction !== false,
+        autoCorrectionStrength: typeof general.auto_typo_correction === 'string' ? general.auto_typo_correction : 'standard',
+        autoCommit,
         showReading: general.show_live_conversion_reading !== false,
         showCandidatesAfterSpace: general.show_candidate_window_after_space === true,
         learning: document?.learning?.mode === 'none' ? 'disabled' : document?.learning?.mode ?? 'enabled',
