@@ -519,7 +519,7 @@ pub fn extract_english_spans(raw: &str) -> Option<Vec<MixedSegment>> {
                 continue;
             }
             let score = score_english_span(&raw_lower, s, e);
-            if score >= 0 && best_one.is_none_or(|(best_s, _)| score > best_s) {
+            if score >= 45 && best_one.is_none_or(|(best_s, _)| score > best_s) {
                 best_one = Some((score, (s, e)));
             }
         }
@@ -564,8 +564,8 @@ pub fn extract_english_spans(raw: &str) -> Option<Vec<MixedSegment>> {
                         }
                         let score2 = score_english_span(&raw_lower, s2, e2);
                         let total = score1 + score2;
-                        if score1 >= 0
-                            && score2 >= 0
+                        if score1 >= 45
+                            && score2 >= 45
                             && best_two.is_none_or(|(best_s, _, _)| total > best_s)
                         {
                             best_two = Some((total, (s1, e1), (s2, e2)));
@@ -900,18 +900,15 @@ pub fn suggest_composition_outcome(
     ) {
         return CorrectionOutcome::EnglishCandidate { text: english };
     }
-    // When the reading ends in an incomplete romaji consonant (e.g. `kyouhaandroid` ->
-    // `きょうはあんdろいd`), skip ordinary Japanese typo correction and only evaluate
-    // embedded English spans.
+    if let Some(mixed) = suggest_mixed_english_candidate(context, reading, baseline, raw, config) {
+        return CorrectionOutcome::EnglishCandidate { text: mixed };
+    }
+    // When the reading ends in an incomplete romaji consonant (e.g. `かんg`),
+    // never run ordinary Japanese typo correction.
     if has_pending_romaji_tail(reading) {
-        if let Some(mixed) =
-            suggest_mixed_english_candidate(context, reading, baseline, raw, config)
-        {
-            return CorrectionOutcome::EnglishCandidate { text: mixed };
-        }
         return CorrectionOutcome::None;
     }
-    if let Some(suggestion) = suggest_composition_with_input_hints(
+    let Some(suggestion) = suggest_composition_with_input_hints(
         context,
         reading,
         baseline,
@@ -921,40 +918,21 @@ pub fn suggest_composition_outcome(
         config,
     )
     .or_else(|| suggest_composition_heuristic(context, reading, baseline, config))
-    .filter(|s| s.surface != baseline && s.surface != reading)
-    {
-        let channel_backed = suggestion.channel_confidence.is_some();
-        let auto_apply = can_auto_apply_composition_suggestion_with_strength(
-            reading,
-            baseline,
-            &suggestion,
-            strength,
-        );
-        let strong_japanese_typo = auto_apply
-            || suggestion.learned
-            || !channel_backed
-            || suggestion.channel_confidence.is_some_and(|c| {
-                c.gain_tenths >= 550
-                    && c.lm_delta_tenths.is_none_or(|d| d >= 75)
-                    && c.lm_mean_delta_hundredths.is_none_or(|d| d >= 50)
-            });
-        if !strong_japanese_typo {
-            if let Some(mixed) =
-                suggest_mixed_english_candidate(context, reading, baseline, raw, config)
-            {
-                return CorrectionOutcome::EnglishCandidate { text: mixed };
-            }
-        }
-        return CorrectionOutcome::Suggestion {
-            suggestion,
-            auto_apply,
-            channel_backed,
-        };
+    .filter(|s| s.surface != baseline && s.surface != reading) else {
+        return CorrectionOutcome::None;
+    };
+    let channel_backed = suggestion.channel_confidence.is_some();
+    let auto_apply = can_auto_apply_composition_suggestion_with_strength(
+        reading,
+        baseline,
+        &suggestion,
+        strength,
+    );
+    CorrectionOutcome::Suggestion {
+        suggestion,
+        auto_apply,
+        channel_backed,
     }
-    if let Some(mixed) = suggest_mixed_english_candidate(context, reading, baseline, raw, config) {
-        return CorrectionOutcome::EnglishCandidate { text: mixed };
-    }
-    CorrectionOutcome::None
 }
 
 #[cfg(windows)]
@@ -3223,6 +3201,9 @@ mod tests {
         assert_eq!(extract_english_spans("kyouhaiitenki"), None);
         assert_eq!(extract_english_spans("henkasnn"), None);
         assert_eq!(extract_english_spans("shimbashi"), None);
+        assert_eq!(extract_english_spans("gorenrakumace"), None);
+        assert_eq!(extract_english_spans("aratametegorenrakushmiasu"), None);
+        assert_eq!(extract_english_spans("gijirokuwookrimasu"), None);
         // Standalone English word is handled by standalone path, not span extractor
         assert_eq!(extract_english_spans("android"), None);
     }
