@@ -1011,6 +1011,12 @@ pub struct ChannelConfidence {
     pub has_alt_reading: bool,
     /// True when the winner has a clear lead over competitors scored in its window.
     pub clear_lead: bool,
+    /// Scaled `(cand_lm_sum - orig_lm_sum) * 10.0` (rounded), comparing candidate vs. original LM likelihood directly.
+    pub lm_delta_tenths: Option<i32>,
+    /// Scaled `(cand_lm_mean - orig_lm_mean) * 100.0` (rounded), length-normalized LM likelihood improvement.
+    pub lm_mean_delta_hundredths: Option<i32>,
+    /// Scaled `orig_min_tok_lp * 10.0` (rounded), minimum token log-probability in the original reading.
+    pub orig_min_tok_lp_tenths: Option<i32>,
 }
 
 /// 💡 もしかして 候補。
