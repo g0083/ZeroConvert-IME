@@ -300,8 +300,7 @@ function Enable-FastRustLinker {
 }
 
 function Resolve-SwiftBinPath([string]$SwiftRoot) {
-    $expected = Join-Path $SwiftRoot '.build-modern_64-unknown-windows-msvc
-elease'
+    $expected = Join-Path $SwiftRoot '.build-modern\x86_64-unknown-windows-msvc\release'
     if ((Test-Path -LiteralPath (Join-Path $expected 'azookey-server.lib') -PathType Leaf) -and
         (Test-Path -LiteralPath (Join-Path $expected 'azookey-server.dll') -PathType Leaf)) {
         return $expected
