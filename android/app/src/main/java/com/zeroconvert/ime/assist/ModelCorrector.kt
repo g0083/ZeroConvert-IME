@@ -16,8 +16,12 @@ class ModelCorrector(private val inference: AssistInference) {
         originRaw: String = "",
         originTouchHints: String = "",
         appliedPrefix: String = "",
+        englishFallbackEnabled: Boolean = true,
     ): AiAssistResult? {
-        if (input.hasPendingRomaji()) return null
+        val allowTrailingEnglish = englishFallbackEnabled &&
+            com.zeroconvert.ime.engine.isQwertyEngineMode(inputMode) &&
+            input.length >= 2
+        if (input.hasPendingRomaji() && !allowTrailingEnglish) return null
         return WindowsEngine.assist(
             "correction",
             context,
@@ -33,6 +37,7 @@ class ModelCorrector(private val inference: AssistInference) {
             originRaw,
             originTouchHints,
             appliedPrefix,
+            englishFallbackEnabled,
         )
     }
 }

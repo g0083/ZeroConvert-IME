@@ -142,6 +142,12 @@ struct Request {
     origin_touch_hints: String,
     #[serde(default, rename = "appliedPrefix")]
     applied_prefix: String,
+    #[serde(default = "default_true", rename = "englishFallbackEnabled")]
+    english_fallback_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn correction_suggestion_json(suggestion: &ai_assist::TypoSuggestion, automatic: bool) -> Value {
@@ -577,7 +583,8 @@ pub fn dispatch(value: &str) -> Result<Value, String> {
     ) {
         return Err("invalid inputMode".into());
     }
-    let config = assist_config();
+    let mut config = assist_config();
+    config.english_fallback_enabled = request.english_fallback_enabled;
     let Some(assist_reading) = crate::assist_policy::assist_reading(
         &request.input,
         &request.baseline_reading,

@@ -221,6 +221,7 @@ pub struct AiAssistConfig {
     pub engine: String, // Corrector: "embedded" or "lm_studio"
     pub corrector_port: u16,
     pub prediction_port: u16,
+    pub english_fallback_enabled: bool,
 }
 
 impl Default for AiAssistConfig {
@@ -230,6 +231,7 @@ impl Default for AiAssistConfig {
             engine: "embedded".to_string(),
             corrector_port: runtime::PREDICTION_SERVER_PORT,
             prediction_port: runtime::PREDICTION_SERVER_PORT,
+            english_fallback_enabled: true,
         }
     }
 }

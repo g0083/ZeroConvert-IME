@@ -356,6 +356,10 @@ fun MainScreen(
         mutableStateOf(imePrefs.getBoolean(ZeroConvertInputMethodService.KEY_DICTIONARY_TYPO_CORRECTION,
             ZeroConvertInputMethodService.DEFAULT_DICTIONARY_TYPO_CORRECTION))
     }
+    var isEnglishFallbackCorrection by remember {
+        mutableStateOf(imePrefs.getBoolean(ZeroConvertInputMethodService.KEY_ENGLISH_FALLBACK_CORRECTION,
+            ZeroConvertInputMethodService.DEFAULT_ENGLISH_FALLBACK_CORRECTION))
+    }
     var isPredictiveConversion by remember {
         mutableStateOf(imePrefs.getBoolean(ZeroConvertInputMethodService.KEY_PREDICTIVE_CONVERSION, true))
     }
@@ -1243,6 +1247,21 @@ fun MainScreen(
                         .apply()
                 }
             )
+            if (isDictionaryTypoCorrection) {
+                SettingsDivider(palette)
+                SettingsSwitchRow(
+                    title = "英単語補正",
+                    description = "日本語モードでそのまま打った英単語や日英混在の入力を英語候補として提案・予測補完します。",
+                    checked = isEnglishFallbackCorrection,
+                    palette = palette,
+                    onCheckedChange = { checked ->
+                        isEnglishFallbackCorrection = checked
+                        imePrefs.edit()
+                            .putBoolean(ZeroConvertInputMethodService.KEY_ENGLISH_FALLBACK_CORRECTION, checked)
+                            .apply()
+                    }
+                )
+            }
             SettingsDivider(palette)
             SettingsSwitchRow(
                 title = "文の先読み",

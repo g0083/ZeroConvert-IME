@@ -154,6 +154,8 @@ class ZeroConvertInputMethodService : InputMethodService(),
         const val KEY_AUTO_TYPO_CORRECTION_STRENGTH = "auto_typo_correction_strength" // off|conservative|standard|aggressive
         const val KEY_DICTIONARY_TYPO_CORRECTION = "experimental_typo_correction"
         const val DEFAULT_DICTIONARY_TYPO_CORRECTION = true
+        const val KEY_ENGLISH_FALLBACK_CORRECTION = "english_fallback_correction"
+        const val DEFAULT_ENGLISH_FALLBACK_CORRECTION = true
         const val KEY_PREDICTIVE_CONVERSION = "predictive_conversion" // boolean, Android default: true, Windows default: false
         const val KEY_POST_COMPOSITION_PREDICTION = "post_composition_prediction" // boolean, Android default: true
         const val DEFAULT_POST_COMPOSITION_PREDICTION = true
@@ -271,6 +273,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
     val isAiAssistEnabledState = mutableStateOf(true)
     val autoTypoCorrectionStrengthState = mutableStateOf(AutoTypoCorrectionStrength.STANDARD)
     val isDictionaryTypoCorrectionState = mutableStateOf(DEFAULT_DICTIONARY_TYPO_CORRECTION)
+    val isEnglishFallbackCorrectionState = mutableStateOf(DEFAULT_ENGLISH_FALLBACK_CORRECTION)
     val isPredictiveConversionState = mutableStateOf(true)
     val isPostCompositionPredictionState = mutableStateOf(DEFAULT_POST_COMPOSITION_PREDICTION)
     val isEnglishSpaceAdoptsCandidateState = mutableStateOf(false)
@@ -1970,6 +1973,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
             KEY_AUTO_TYPO_CORRECTION,
         )
         isDictionaryTypoCorrectionState.value = prefs.getBoolean(KEY_DICTIONARY_TYPO_CORRECTION, DEFAULT_DICTIONARY_TYPO_CORRECTION)
+        isEnglishFallbackCorrectionState.value = prefs.getBoolean(KEY_ENGLISH_FALLBACK_CORRECTION, DEFAULT_ENGLISH_FALLBACK_CORRECTION)
         isPredictiveConversionState.value = prefs.getBoolean(KEY_PREDICTIVE_CONVERSION, true)
         isPostCompositionPredictionState.value = prefs.getBoolean(
             KEY_POST_COMPOSITION_PREDICTION,
@@ -3299,8 +3303,10 @@ class ZeroConvertInputMethodService : InputMethodService(),
         val dictionaryCorrection = !sensitive && !reconversion && !rangeConversion && isDictionaryTypoCorrectionState.value
         val touchCorrectionSnapshot = !sensitive && isTouchTypoCorrectionEnabledState.value
         val touchBiasesSnapshot = if (touchCorrectionSnapshot) japaneseTouchBiases.toList() else emptyList()
+        val englishFallbackEnabled = isEnglishFallbackCorrectionState.value
         val trailingIncompleteRomaji = hasTrailingIncompleteRomaji(surface)
-        val allowTrailingEnglishCorrection = trailingIncompleteRomaji &&
+        val allowTrailingEnglishCorrection = englishFallbackEnabled &&
+            trailingIncompleteRomaji &&
             japaneseLayoutState.value == JapaneseInputLayout.QWERTY &&
             surface.length >= 2
         val parallelTypoCorrection = dictionaryCorrection && !suppressCorrection &&
@@ -3377,6 +3383,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                                 originRaw = earlyOriginRaw,
                                 originTouchHints = earlyOriginTouchHints,
                                 appliedPrefix = earlyAppliedPrefix,
+                                englishFallbackEnabled = englishFallbackEnabled,
                             ) { update ->
                                 ensureActive()
                                 earlyTypoUpdate.set(update)
@@ -3593,6 +3600,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                                 originRaw = originRaw,
                                 originTouchHints = originTouchHints,
                                 appliedPrefix = appliedPrefix,
+                                englishFallbackEnabled = englishFallbackEnabled,
                             ) { update ->
                                 ensureActive()
                                 if (editorContextMatches(connection, context, sensitive)) {

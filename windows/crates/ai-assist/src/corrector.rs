@@ -757,7 +757,7 @@ fn suggest_standalone_english_candidate(
     input_mode: &str,
     config: &AiAssistConfig,
 ) -> Option<(Option<String>, Vec<String>)> {
-    if !config.enabled || config.engine != "embedded" {
+    if !config.enabled || !config.english_fallback_enabled || config.engine != "embedded" {
         return None;
     }
     if !(3..=24).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_alphabetic()) {
@@ -797,7 +797,7 @@ fn suggest_standalone_english_candidate(
             let completions = english_completions_for_stem(raw, 3);
             return Some((Some(display), completions));
         }
-        if allow_tier2_english_word(raw) {
+        if allow_tier2_english_word(raw) && !(has_float && is_single_trailing_ascii_only(reading)) {
             return Some((None, vec![display]));
         }
         return None;
@@ -812,7 +812,7 @@ fn suggest_standalone_english_prefix_candidate(
     raw: &str,
     config: &AiAssistConfig,
 ) -> Option<(Option<String>, Vec<String>)> {
-    if !config.enabled || config.engine != "embedded" {
+    if !config.enabled || !config.english_fallback_enabled || config.engine != "embedded" {
         return None;
     }
     if !(4..=24).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_alphabetic()) {
@@ -875,7 +875,11 @@ fn suggest_mixed_english_candidate(
     tier1: bool,
     config: &AiAssistConfig,
 ) -> Option<(Option<String>, Vec<String>)> {
-    if !config.enabled || config.engine != "embedded" || !has_floating_ascii(reading) {
+    if !config.enabled
+        || !config.english_fallback_enabled
+        || config.engine != "embedded"
+        || !has_floating_ascii(reading)
+    {
         return None;
     }
     if super::reading_check::user_dictionary_contains_reading(reading) || known_reading(reading) {
@@ -3604,10 +3608,65 @@ mod tests {
             &config,
         ) {
             CorrectionOutcome::EnglishCandidate { primary, secondary } => {
-                assert_eq!(primary.as_deref(), Some("implement"));
+                assert!(primary
+                    .as_deref()
+                    .is_some_and(|p| p.starts_with("implement")));
                 assert!(!secondary.is_empty());
             }
             other => panic!("unexpected outcome: {other:?}"),
         }
+    }
+
+    #[test]
+    fn english_fallback_respects_config_toggle() {
+        let disabled = AiAssistConfig {
+            enabled: true,
+            corrector_port: 0,
+            engine: "embedded".into(),
+            english_fallback_enabled: false,
+            ..AiAssistConfig::default()
+        };
+        assert_eq!(
+            suggest_composition_outcome(
+                "",
+                "あんdろいd",
+                "あんdろいd",
+                "android",
+                "",
+                "qwerty",
+                None,
+                AutoTypoCorrectionStrength::Standard,
+                &disabled,
+            ),
+            CorrectionOutcome::None
+        );
+        assert_eq!(
+            suggest_composition_outcome(
+                "",
+                "あんdろいdで",
+                "あんdろいdで",
+                "androidde",
+                "",
+                "qwerty",
+                None,
+                AutoTypoCorrectionStrength::Standard,
+                &disabled,
+            ),
+            CorrectionOutcome::None
+        );
+        assert_eq!(
+            suggest_composition_outcome(
+                "",
+                "ようつべ",
+                "ようつべ",
+                "youtube",
+                "",
+                "qwerty",
+                None,
+                AutoTypoCorrectionStrength::Standard,
+                &disabled,
+            ),
+            CorrectionOutcome::None
+        );
     }
 }

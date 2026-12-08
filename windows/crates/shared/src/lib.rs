@@ -726,6 +726,9 @@ pub struct GeneralConfig {
     /// Controls normal-conversion correction and the model fallback together.
     #[serde(default = "default_keyboard_typo_correction_enabled")]
     pub experimental_typo_correction: bool,
+    /// Suggests and completes mistyped English words / mixed JP+EN spans in Japanese mode.
+    #[serde(default = "default_english_fallback_correction_enabled")]
+    pub english_fallback_correction: bool,
     /// Strength preset for automatic typo correction before commit.
     #[serde(default, deserialize_with = "deserialize_auto_typo_correction")]
     pub auto_typo_correction: assist_policy::AutoTypoCorrectionStrength,
@@ -784,6 +787,7 @@ impl Default for GeneralConfig {
             live_conversion_reading_vertical_adjustment:
                 LIVE_CONVERSION_READING_VERTICAL_ADJUSTMENT_DEFAULT,
             experimental_typo_correction: true,
+            english_fallback_correction: true,
             auto_typo_correction: assist_policy::AutoTypoCorrectionStrength::Standard,
             predictive_conversion: false,
             experimental_ai_assist: true,
@@ -2094,6 +2098,10 @@ fn default_punctuation_commit_target_enabled() -> bool {
 }
 
 fn default_keyboard_typo_correction_enabled() -> bool {
+    true
+}
+
+fn default_english_fallback_correction_enabled() -> bool {
     true
 }
 

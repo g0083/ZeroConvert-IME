@@ -79,6 +79,7 @@ object AiAssistManager {
         originRaw: String = "",
         originTouchHints: String = "",
         appliedPrefix: String = "",
+        englishFallbackEnabled: Boolean = true,
         onUpdate: suspend (AssistUpdate) -> Unit
     ) = coroutineScope {
         val plan = SharedAssistPolicy.requestPlan(allowCorrection, allowPrediction, false,
@@ -105,7 +106,8 @@ object AiAssistManager {
                 } else {
                     ModelCorrector(inference).suggest(
                         context, reading, baseline, baselineReading, rawInput, touchHints, inputMode,
-                        autoCorrectionStrength, originReading, originRaw, originTouchHints, appliedPrefix
+                        autoCorrectionStrength, originReading, originRaw, originTouchHints, appliedPrefix,
+                        englishFallbackEnabled
                     )
                 }
             } finally {
