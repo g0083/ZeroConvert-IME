@@ -259,14 +259,29 @@ function Copy-ArtifactFileVerified([string]$Source, [string]$Destination, [strin
 
 function Copy-ArtifactFilesVerifiedParallel([object[]]$Items) {
     if (-not $Items -or $Items.Count -eq 0) { return @() }
-    [string[]]$sources = @($Items | ForEach-Object { [string]$_.source })
-    [string[]]$destinations = @($Items | ForEach-Object { [string]$_.destination })
-    [string[]]$expected = @($Items | ForEach-Object { if ($_.PSObject.Properties['expectedSha256'] -and $_.expectedSha256) { [string]$_.expectedSha256 } else { '' } })
+    $uniqueIndexByDest = @{}
+    $uniqueItems = New-Object 'System.Collections.Generic.List[object]'
+    $itemToUnique = New-Object 'int[]' $Items.Count
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        $destKey = ([string]$Items[$i].destination).ToLowerInvariant()
+        if ($uniqueIndexByDest.ContainsKey($destKey)) {
+            $itemToUnique[$i] = [int]$uniqueIndexByDest[$destKey]
+        } else {
+            $uIdx = $uniqueItems.Count
+            $uniqueIndexByDest[$destKey] = $uIdx
+            $uniqueItems.Add($Items[$i]) | Out-Null
+            $itemToUnique[$i] = $uIdx
+        }
+    }
+    [string[]]$sources = @($uniqueItems | ForEach-Object { [string]$_.source })
+    [string[]]$destinations = @($uniqueItems | ForEach-Object { [string]$_.destination })
+    [string[]]$expected = @($uniqueItems | ForEach-Object { if ($_.PSObject.Properties['expectedSha256'] -and $_.expectedSha256) { [string]$_.expectedSha256 } else { '' } })
     [long[]]$bytes = $null
     $hashes = [ZeroConArtifactCrypto]::CopyAndHashParallel($sources, $destinations, $expected, [ref]$bytes)
     $results = New-Object 'object[]' $Items.Count
     for ($i = 0; $i -lt $Items.Count; $i++) {
-        $results[$i] = [pscustomobject]@{ bytes = $bytes[$i]; sha256 = $hashes[$i] }
+        $uIdx = $itemToUnique[$i]
+        $results[$i] = [pscustomobject]@{ bytes = $bytes[$uIdx]; sha256 = $hashes[$uIdx] }
     }
     return $results
 }
