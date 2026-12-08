@@ -2926,7 +2926,11 @@ class ZeroConvertInputMethodService : InputMethodService(),
         if (isConfirming) return
         canRewindOnNextBackspace = false
 
-        if (isImmediateCommitChar(ch)) {
+        val composeQwertySwipeSymbol = isQwertyLongPressSymbolsState.value &&
+            !composingText.isEmpty &&
+            touchBias?.nearbyChars?.any { (key, weight) -> key in 'a'..'z' && weight >= 0.99f } == true
+
+        if (isImmediateCommitChar(ch) && !composeQwertySwipeSymbol) {
             if (SymbolCandidateCatalog.shouldComposeSymbol(ch, composingText.convertTargetBeforeCursor)) {
                 handleKana(ch.toString(), touchBias)
                 return
@@ -2941,6 +2945,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
 
         val readingPunctuation = PanelTextCommit.punctuationForReading(ch)
         if (readingPunctuation != null &&
+            !composeQwertySwipeSymbol &&
             !PanelTextCommit.shouldComposePunctuation(ch, composingText.convertTargetBeforeCursor.hasPendingRomaji())
         ) {
             val punc = readingPunctuation.toString()
