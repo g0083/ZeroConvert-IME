@@ -161,206 +161,36 @@ const DENIED_WORDS: &[&str] = &[
     "xxx",
 ];
 
-/// Words the upstream corpus ranks too low (or predates) but that ZeroCon users
-/// type often. Project-owned list, no third-party license. They are appended
-/// after the ranked body, so they only win a prefix when they are specific
-/// enough to be the only match (`kub`, `chatg`, `ll`).
-const SUPPLEMENT_WORDS: &[&str] = &[
-    "ai",
-    "android",
-    "api",
-    "apis",
-    "app",
-    "apps",
-    "async",
-    "await",
-    "aws",
-    "azure",
-    "backend",
-    "bitcoin",
-    "blog",
-    "boolean",
-    "browser",
-    "bug",
-    "bugfix",
-    "cache",
-    "callback",
-    "chatgpt",
-    "cli",
-    "clone",
-    "cloud",
-    "code",
-    "coder",
-    "commit",
-    "commits",
-    "compile",
-    "compiler",
-    "config",
-    "container",
-    "covid",
-    "cpu",
-    "crypto",
-    "css",
-    "dashboard",
-    "data",
-    "database",
-    "dataset",
-    "debug",
-    "deploy",
-    "deployment",
-    "dev",
-    "devops",
-    "discord",
-    "docker",
-    "domain",
-    "download",
-    "emoji",
-    "emojis",
-    "endpoint",
-    "enum",
-    "env",
-    "excel",
-    "figma",
-    "file",
-    "files",
-    "finetune",
-    "firewall",
-    "frontend",
-    "gcp",
-    "gif",
-    "github",
-    "gitlab",
-    "gmail",
-    "gpu",
-    "gpus",
-    "gradient",
-    "hash",
-    "hashmap",
-    "host",
-    "hostname",
-    "html",
-    "http",
-    "https",
-    "image",
-    "images",
-    "index",
-    "inference",
-    "instagram",
-    "ios",
-    "ipad",
-    "iphone",
-    "json",
-    "jupyter",
-    "kernel",
-    "kotlin",
-    "kubernetes",
-    "lambda",
-    "latency",
-    "lint",
-    "linux",
-    "llm",
-    "llms",
-    "login",
-    "logout",
-    "laptop",
-    "laptops",
-    "macos",
-    "markdown",
-    "mastodon",
-    "meme",
-    "memes",
-    "merge",
-    "metadata",
-    "microservice",
-    "ml",
-    "mobile",
-    "modal",
-    "model",
-    "models",
-    "mutex",
-    "netflix",
-    "node",
-    "npm",
-    "npu",
-    "numpy",
-    "oauth",
-    "onboarding",
-    "openai",
-    "opensource",
-    "pandas",
-    "password",
-    "path",
-    "payload",
-    "pdf",
-    "pipeline",
-    "plugin",
-    "podcast",
-    "postgres",
-    "prompt",
-    "prompts",
-    "python",
-    "pytorch",
-    "query",
-    "react",
-    "readme",
-    "refactor",
-    "regex",
-    "repo",
-    "repository",
-    "runtime",
-    "rust",
-    "sandbox",
-    "screenshot",
-    "sdk",
-    "server",
-    "serverless",
-    "shell",
-    "slack",
-    "smartphone",
-    "spotify",
-    "sql",
-    "ssh",
-    "startup",
-    "string",
-    "struct",
-    "sushi",
-    "swift",
-    "tablet",
-    "tensor",
-    "tensorflow",
-    "terminal",
-    "thread",
-    "tiktok",
-    "token",
-    "tokenizer",
-    "tsv",
-    "tweet",
-    "tweets",
-    "typescript",
-    "ubuntu",
-    "ui",
-    "unicode",
-    "upload",
-    "url",
-    "usb",
-    "ux",
-    "variable",
-    "vector",
-    "vegan",
-    "vpn",
-    "vscode",
-    "webhook",
-    "webpack",
-    "websocket",
-    "wifi",
-    "windows",
-    "workflow",
-    "workspace",
-    "xml",
-    "yaml",
-    "youtube",
-    "zoom",
-];
+/// Bundled technical terms and proper nouns (project-owned curated list,
+/// MIT-licensed cspell-dicts, and Apache-2.0 SudachiDict Full 20260723).
+/// Each non-comment line stores the canonical display casing (e.g. `GitHub`,
+/// `TypeScript`, `API`) or lowercase when no special casing applies.
+///
+/// Entries are appended after the ranked wordfreq body so they do not displace
+/// high-frequency common words in the 8-slot prefix window, while remaining
+/// available for exact membership checks (such as PR #50 English fallback) and
+/// canonical casing lookup.
+const SUPPLEMENT_DATA: &str = include_str!("english_supplement.txt");
+
+fn supplement_lines() -> impl Iterator<Item = &'static str> {
+    SUPPLEMENT_DATA
+        .lines()
+        .map(|line| line.trim_end_matches('\r').trim())
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+}
+
+fn supplement_canonical_entries() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for raw in supplement_lines() {
+        if raw.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            let lower = raw.to_ascii_lowercase();
+            if is_typeable(&lower) {
+                out.push((lower, raw.to_owned()));
+            }
+        }
+    }
+    out
+}
 
 fn is_denied(word: &str) -> bool {
     CONTRACTION_STEMS.binary_search(&word).is_ok() || DENIED_WORDS.binary_search(&word).is_ok()
@@ -368,22 +198,35 @@ fn is_denied(word: &str) -> bool {
 
 /// A loaded dictionary. Words keep upstream rank order; `alphabetical` maps
 /// byte order back to rank indices so prefix lookups stay O(log n + matches).
+/// `canonical` maps lowercase keys to optional canonical display casing (such as
+/// `"github"` -> `"GitHub"` or `"api"` -> `"API"`).
 pub struct Catalog {
     words: Vec<String>,
     alphabetical: Vec<u32>,
+    canonical: Vec<(String, String)>,
 }
 
 impl Catalog {
     pub fn from_ranked_words(words: Vec<String>) -> Self {
+        Self::from_ranked_words_with_canonical(words, Vec::new())
+    }
+
+    pub fn from_ranked_words_with_canonical(
+        words: Vec<String>,
+        mut canonical: Vec<(String, String)>,
+    ) -> Self {
         let mut alphabetical: Vec<u32> = (0..words.len() as u32).collect();
         alphabetical.sort_unstable_by(|left, right| {
             words[*left as usize]
                 .as_str()
                 .cmp(words[*right as usize].as_str())
         });
+        canonical.sort_by(|left, right| left.0.cmp(&right.0));
+        canonical.dedup_by(|right, left| left.0 == right.0);
         Self {
             words,
             alphabetical,
+            canonical,
         }
     }
 
@@ -399,15 +242,39 @@ impl Catalog {
         &self.words
     }
 
-    /// Built-in modern/technical vocabulary used as a lightweight fallback before
-    /// the downloaded 30,000-word cache is available.
+    /// Built-in technical and proper-noun vocabulary used both as a fallback
+    /// before the downloaded 30,000-word cache is available and merged into
+    /// loaded caches so existing installations pick up new terms immediately.
     pub fn supplement() -> Self {
-        Self::from_ranked_words(
-            SUPPLEMENT_WORDS
-                .iter()
-                .map(|word| (*word).to_owned())
-                .collect(),
-        )
+        let mut words = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut canonical = Vec::new();
+        for raw in supplement_lines() {
+            let lower = raw.to_ascii_lowercase();
+            if !is_typeable(&lower) || !seen.insert(lower.clone()) {
+                continue;
+            }
+            if raw.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                canonical.push((lower.clone(), raw.to_owned()));
+            }
+            words.push(lower);
+        }
+        Self::from_ranked_words_with_canonical(words, canonical)
+    }
+
+    /// Returns the canonical display casing for a lowercase word if known
+    /// (e.g. `"github"` -> `Some("GitHub")`, `"typescript"` -> `Some("TypeScript")`).
+    pub fn canonical(&self, lower: &str) -> Option<&str> {
+        let index = self
+            .canonical
+            .binary_search_by(|(key, _)| key.as_str().cmp(lower))
+            .ok()?;
+        Some(self.canonical[index].1.as_str())
+    }
+
+    /// Returns the canonical display form when present, otherwise `lower`.
+    pub fn display_word<'a>(&'a self, lower: &'a str) -> &'a str {
+        self.canonical(lower).unwrap_or(lower)
     }
 
     /// Dictionary membership check used by the commit-time learning rule.
@@ -467,7 +334,17 @@ pub fn load(path: &Path) -> Option<Catalog> {
     if !header_seen || words.is_empty() {
         return None;
     }
-    Some(Catalog::from_ranked_words(words))
+    let mut seen: std::collections::HashSet<String> = words.iter().cloned().collect();
+    for raw in supplement_lines() {
+        let lower = raw.to_ascii_lowercase();
+        if is_typeable(&lower) && seen.insert(lower.clone()) {
+            words.push(lower);
+        }
+    }
+    Some(Catalog::from_ranked_words_with_canonical(
+        words,
+        supplement_canonical_entries(),
+    ))
 }
 
 /// Parsed upstream buckets. Each element is one frequency bin; the bin index is
@@ -519,7 +396,7 @@ fn is_typeable(word: &str) -> bool {
 /// Ranked word list from parsed buckets, filtered for typing, with the
 /// project supplement appended for words the corpus ranks too low.
 pub fn ranked_words(buckets: Vec<Vec<String>>, limit: usize) -> Vec<String> {
-    let mut ranked = Vec::with_capacity(limit.min(50_000) + SUPPLEMENT_WORDS.len());
+    let mut ranked = Vec::with_capacity(limit.min(50_000) + 20_000);
     'buckets: for bucket in buckets {
         for word in bucket {
             if ranked.len() >= limit {
@@ -531,17 +408,11 @@ pub fn ranked_words(buckets: Vec<Vec<String>>, limit: usize) -> Vec<String> {
             ranked.push(word);
         }
     }
-    let additions: Vec<&str> = {
-        let seen: std::collections::HashSet<&str> = ranked.iter().map(String::as_str).collect();
-        SUPPLEMENT_WORDS
-            .iter()
-            .copied()
-            .filter(|word| is_typeable(word) && !seen.contains(word))
-            .collect()
-    };
-    for word in additions {
-        if !ranked.iter().any(|existing| existing == word) {
-            ranked.push(word.to_owned());
+    let mut seen: std::collections::HashSet<String> = ranked.iter().cloned().collect();
+    for raw in supplement_lines() {
+        let lower = raw.to_ascii_lowercase();
+        if is_typeable(&lower) && seen.insert(lower.clone()) {
+            ranked.push(lower);
         }
     }
     ranked
@@ -834,8 +705,66 @@ mod tests {
         assert_eq!(denied, DENIED_WORDS);
         assert!(CONTRACTION_STEMS.binary_search(&"won").is_err());
         assert!(CONTRACTION_STEMS.binary_search(&"cannot").is_err());
-        let unique: std::collections::HashSet<&str> = SUPPLEMENT_WORDS.iter().copied().collect();
-        assert_eq!(unique.len(), SUPPLEMENT_WORDS.len());
-        assert!(SUPPLEMENT_WORDS.iter().all(|word| is_typeable(word)));
+        let mut unique = std::collections::HashSet::new();
+        let mut count = 0usize;
+        for raw in supplement_lines() {
+            let lower = raw.to_ascii_lowercase();
+            assert!(is_typeable(&lower), "non-typeable supplement entry: {raw}");
+            assert!(
+                unique.insert(lower),
+                "duplicate lowercase supplement entry: {raw}"
+            );
+            count += 1;
+        }
+        assert!(count >= 10_000, "expected expanded supplement, got {count}");
+    }
+
+    #[test]
+    fn supplement_preserves_canonical_casing_and_merges_into_old_cache() {
+        let supplement = Catalog::supplement();
+        for term in [
+            "kubernetes",
+            "cloudflare",
+            "postgresql",
+            "typescript",
+            "anthropic",
+            "deepseek",
+            "paypay",
+            "playstation",
+            "nvidia",
+            "qiita",
+            "zenn",
+            "mercari",
+            "graphql",
+            "tauri",
+            "tailscale",
+        ] {
+            assert!(supplement.contains(term), "missing term: {term}");
+        }
+        assert_eq!(supplement.canonical("github"), Some("GitHub"));
+        assert_eq!(supplement.canonical("typescript"), Some("TypeScript"));
+        assert_eq!(supplement.canonical("postgresql"), Some("PostgreSQL"));
+        assert_eq!(supplement.canonical("iphone"), Some("iPhone"));
+        assert_eq!(supplement.canonical("api"), Some("API"));
+        assert_eq!(supplement.canonical("nvidia"), Some("NVIDIA"));
+        assert_eq!(supplement.canonical("paypay"), Some("PayPay"));
+        assert_eq!(supplement.canonical("async"), None);
+        assert_eq!(supplement.display_word("github"), "GitHub");
+        assert_eq!(supplement.display_word("async"), "async");
+
+        // Legacy v1 caches written before the expansion still gain all bundled
+        // supplement words and canonical casings on load without re-downloading.
+        let dir =
+            std::env::temp_dir().join(format!("zerocon-english-legacy-{}", std::process::id()));
+        let path = cache_path(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(&path, format!("{CACHE_HEADER}\nthe\nhelp\ngithub\n")).expect("write");
+        let loaded = load(&path).expect("load legacy cache");
+        assert!(loaded.contains("help"));
+        assert!(loaded.contains("cloudflare"));
+        assert!(loaded.contains("anthropic"));
+        assert_eq!(loaded.canonical("github"), Some("GitHub"));
+        assert_eq!(loaded.canonical("help"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
