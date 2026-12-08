@@ -337,14 +337,18 @@ fun KeyboardRootView(
                         height = topCornerRadius
                     )
                 }
-                Column(
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .matchParentSize()
                         .then(
                             if (isFloating) Modifier
                             else Modifier.clip(RoundedCornerShape(topStart = topCornerRadius, topEnd = topCornerRadius))
                         )
                         .keyboardThemeBackground(keyboardTheme.background, backgroundImage)
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
                         .then(if (isFloating) Modifier else Modifier.navigationBarsPadding())
                 ) {
                 if (!isPanelTab) {
