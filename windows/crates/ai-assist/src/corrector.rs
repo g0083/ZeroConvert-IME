@@ -861,9 +861,13 @@ pub fn suggest_auto_refinement(
 }
 
 /// Plan C / B / A auto-apply policy for native channel repairs:
-/// - `Conservative` (Plan C): non-tail `>= 70.0`, tail `>= 95.0`, floating ASCII `>= 55.0`, `alt_reading` `>= 100.0`
-/// - `Standard` (Plan B): non-tail `>= 65.0`, tail `>= 90.0`, floating ASCII `>= 55.0`, `alt_reading` `>= 95.0`
-/// - `Aggressive` (Plan A): non-tail `>= 55.0`, tail `>= 80.0`, floating ASCII `>= 55.0`, no `alt_reading` gate
+/// - `Conservative` (Plan C): non-tail `>= 70.0`, tail `>= 95.0`, floating ASCII `>= 55.0`,
+///   `alt_reading` `>= 100.0` with `clear_lead`, `lm_delta >= 8.0` (`>= 12.0` when `orig_min_tok_lp > -6.5`),
+///   `lm_mean_delta >= 0.50`
+/// - `Standard` (Plan B): non-tail `>= 65.0`, tail `>= 90.0`, floating ASCII `>= 55.0`,
+///   `alt_reading` `>= 95.0` with `clear_lead`, `lm_delta >= 7.5`, `lm_mean_delta >= 0.50`
+/// - `Aggressive` (Plan A): non-tail `>= 55.0`, tail `>= 80.0`, floating ASCII `>= 55.0`,
+///   no `alt_reading` gate, `lm_delta >= 5.5`, `lm_mean_delta >= 0.40`
 pub fn can_auto_apply_channel_repair(
     input: &str,
     reading: &str,
@@ -916,12 +920,29 @@ pub fn can_auto_apply_channel_repair_with_strength(
         return false;
     }
     let touches_tail = orig_hira.chars().last() != cand_hira.chars().last();
-    let (non_tail_min, tail_min, alt_min) = match strength {
-        AutoTypoCorrectionStrength::Off => return false,
-        AutoTypoCorrectionStrength::Conservative => (700, 950, Some(1000)),
-        AutoTypoCorrectionStrength::Standard => (650, 900, Some(950)),
-        AutoTypoCorrectionStrength::Aggressive => (550, 800, None),
-    };
+    let (non_tail_min, tail_min, alt_min, lm_delta_min, lm_mean_delta_min, require_clear_lead) =
+        match strength {
+            AutoTypoCorrectionStrength::Off => return false,
+            AutoTypoCorrectionStrength::Conservative => (700, 950, Some(1000), 80, 50, true),
+            AutoTypoCorrectionStrength::Standard => (650, 900, Some(950), 75, 50, true),
+            AutoTypoCorrectionStrength::Aggressive => (550, 800, None, 55, 40, false),
+        };
+    if let Some(lm_delta_tenths) = confidence.lm_delta_tenths {
+        if lm_delta_tenths < lm_delta_min {
+            return false;
+        }
+        if matches!(strength, AutoTypoCorrectionStrength::Conservative)
+            && confidence.orig_min_tok_lp_tenths.is_some_and(|lp| lp > -65)
+            && lm_delta_tenths < 120
+        {
+            return false;
+        }
+    }
+    if let Some(lm_mean_delta_hundredths) = confidence.lm_mean_delta_hundredths {
+        if lm_mean_delta_hundredths < lm_mean_delta_min {
+            return false;
+        }
+    }
     let gain_tenths = confidence.gain_tenths;
     let passes_base = if touches_tail {
         gain_tenths >= tail_min
@@ -932,7 +953,8 @@ pub fn can_auto_apply_channel_repair_with_strength(
     };
     let passes_disambiguation = !confidence.has_alt_reading
         || (has_floating_ascii && !touches_tail)
-        || alt_min.is_none_or(|min| gain_tenths >= min);
+        || (alt_min.is_none_or(|min| gain_tenths >= min)
+            && (!require_clear_lead || confidence.clear_lead));
     passes_base && passes_disambiguation
 }
 
@@ -1387,8 +1409,15 @@ mod tests {
             gain_tenths,
             has_alt_reading,
             clear_lead: false,
+            lm_delta_tenths: None,
+            lm_mean_delta_hundredths: None,
+            orig_min_tok_lp_tenths: None,
         };
-        // Non-tail kana: >= 65.0 without alt_reading; >= 95.0 with alt_reading.
+        let conf_lead = |gain_tenths, has_alt_reading| super::super::ChannelConfidence {
+            clear_lead: has_alt_reading,
+            ..conf(gain_tenths, has_alt_reading)
+        };
+        // Non-tail kana: >= 65.0 without alt_reading; >= 95.0 with alt_reading and clear_lead.
         assert!(!can_auto_apply_channel_repair(
             "おせわになております",
             "おせわになっております",
@@ -1402,15 +1431,20 @@ mod tests {
         assert!(!can_auto_apply_channel_repair(
             "おせわになております",
             "おせわになっております",
-            conf(949, true)
+            conf(950, true)
+        ));
+        assert!(!can_auto_apply_channel_repair(
+            "おせわになております",
+            "おせわになっております",
+            conf_lead(949, true)
         ));
         assert!(can_auto_apply_channel_repair(
             "おせわになております",
             "おせわになっております",
-            conf(950, true)
+            conf_lead(950, true)
         ));
 
-        // Tail-substituting kana: >= 90.0 without alt_reading; >= 95.0 with alt_reading.
+        // Tail-substituting kana: >= 90.0 without alt_reading; >= 95.0 with alt_reading and clear_lead.
         assert!(!can_auto_apply_channel_repair(
             "おねがいしまし",
             "おねがいします",
@@ -1424,12 +1458,17 @@ mod tests {
         assert!(!can_auto_apply_channel_repair(
             "おねがいしまし",
             "おねがいします",
-            conf(949, true)
+            conf(950, true)
+        ));
+        assert!(!can_auto_apply_channel_repair(
+            "おねがいしまし",
+            "おねがいします",
+            conf_lead(949, true)
         ));
         assert!(can_auto_apply_channel_repair(
             "おねがいしまし",
             "おねがいします",
-            conf(950, true)
+            conf_lead(950, true)
         ));
 
         // Tail-appending completions must never auto-apply (even with high gain or floating ASCII),
@@ -1540,6 +1579,13 @@ mod tests {
             gain_tenths,
             has_alt_reading,
             clear_lead: false,
+            lm_delta_tenths: None,
+            lm_mean_delta_hundredths: None,
+            orig_min_tok_lp_tenths: None,
+        };
+        let conf_lead = |gain_tenths, has_alt_reading| super::super::ChannelConfidence {
+            clear_lead: has_alt_reading,
+            ..conf(gain_tenths, has_alt_reading)
         };
         let non_tail = ("おせわになております", "おせわになっております");
         let tail = ("おねがいしまし", "おねがいします");
@@ -1641,7 +1687,8 @@ mod tests {
             AutoTypoCorrectionStrength::Conservative,
         ));
 
-        // Contested (has_alt_reading = true): Aggressive ignores gate, Standard >= 950, Conservative >= 1000.
+        // Contested (has_alt_reading = true): Aggressive ignores gate, Standard >= 950 with clear_lead,
+        // Conservative >= 1000 with clear_lead.
         assert!(can_auto_apply_channel_repair_with_strength(
             non_tail.0,
             non_tail.1,
@@ -1654,22 +1701,133 @@ mod tests {
             conf(750, true),
             AutoTypoCorrectionStrength::Standard,
         ));
-        assert!(can_auto_apply_channel_repair_with_strength(
+        assert!(!can_auto_apply_channel_repair_with_strength(
             non_tail.0,
             non_tail.1,
             conf(950, true),
             AutoTypoCorrectionStrength::Standard,
         ));
+        assert!(can_auto_apply_channel_repair_with_strength(
+            non_tail.0,
+            non_tail.1,
+            conf_lead(950, true),
+            AutoTypoCorrectionStrength::Standard,
+        ));
         assert!(!can_auto_apply_channel_repair_with_strength(
             non_tail.0,
             non_tail.1,
-            conf(950, true),
+            conf_lead(950, true),
+            AutoTypoCorrectionStrength::Conservative,
+        ));
+        assert!(!can_auto_apply_channel_repair_with_strength(
+            non_tail.0,
+            non_tail.1,
+            conf(1000, true),
             AutoTypoCorrectionStrength::Conservative,
         ));
         assert!(can_auto_apply_channel_repair_with_strength(
             non_tail.0,
             non_tail.1,
-            conf(1000, true),
+            conf_lead(1000, true),
+            AutoTypoCorrectionStrength::Conservative,
+        ));
+    }
+
+    #[test]
+    fn channel_auto_apply_enforces_pre_vs_post_lm_likelihood_deltas() {
+        let _dict_guard = super::super::USER_DICTIONARY_TEST_LOCK.lock().unwrap();
+        let make =
+            |gain_tenths, lm_delta_tenths, lm_mean_delta_hundredths, orig_min_tok_lp_tenths| {
+                super::super::ChannelConfidence {
+                    gain_tenths,
+                    has_alt_reading: false,
+                    clear_lead: false,
+                    lm_delta_tenths: Some(lm_delta_tenths),
+                    lm_mean_delta_hundredths: Some(lm_mean_delta_hundredths),
+                    orig_min_tok_lp_tenths: Some(orig_min_tok_lp_tenths),
+                }
+            };
+        let non_tail = ("おせわになております", "おせわになっております");
+
+        // Dictionary-driven gain where LM actually got worse (e.g. ESP32 -> えそ32) must never auto-apply.
+        for strength in [
+            AutoTypoCorrectionStrength::Conservative,
+            AutoTypoCorrectionStrength::Standard,
+            AutoTypoCorrectionStrength::Aggressive,
+        ] {
+            assert!(!can_auto_apply_channel_repair_with_strength(
+                non_tail.0,
+                non_tail.1,
+                make(1628, -150, -84, -105),
+                strength,
+            ));
+        }
+
+        // Weak per-token LM improvement (lm_mean_delta = 0.39) is blocked across all strengths.
+        for strength in [
+            AutoTypoCorrectionStrength::Conservative,
+            AutoTypoCorrectionStrength::Standard,
+            AutoTypoCorrectionStrength::Aggressive,
+        ] {
+            assert!(!can_auto_apply_channel_repair_with_strength(
+                non_tail.0,
+                non_tail.1,
+                make(800, 69, 39, -79),
+                strength,
+            ));
+        }
+
+        // Aggressive allows lm_delta >= 5.5 and lm_mean_delta >= 0.40; Standard/Conservative reject it.
+        assert!(can_auto_apply_channel_repair_with_strength(
+            non_tail.0,
+            non_tail.1,
+            make(650, 55, 40, -90),
+            AutoTypoCorrectionStrength::Aggressive,
+        ));
+        assert!(!can_auto_apply_channel_repair_with_strength(
+            non_tail.0,
+            non_tail.1,
+            make(650, 55, 40, -90),
+            AutoTypoCorrectionStrength::Standard,
+        ));
+
+        // Standard requires lm_delta >= 7.5 and lm_mean_delta >= 0.50; Conservative requires lm_delta >= 8.0.
+        assert!(!can_auto_apply_channel_repair_with_strength(
+            non_tail.0,
+            non_tail.1,
+            make(750, 74, 50, -90),
+            AutoTypoCorrectionStrength::Standard,
+        ));
+        assert!(can_auto_apply_channel_repair_with_strength(
+            non_tail.0,
+            non_tail.1,
+            make(750, 75, 50, -90),
+            AutoTypoCorrectionStrength::Standard,
+        ));
+        assert!(!can_auto_apply_channel_repair_with_strength(
+            non_tail.0,
+            non_tail.1,
+            make(750, 75, 50, -90),
+            AutoTypoCorrectionStrength::Conservative,
+        ));
+        assert!(can_auto_apply_channel_repair_with_strength(
+            non_tail.0,
+            non_tail.1,
+            make(750, 80, 50, -90),
+            AutoTypoCorrectionStrength::Conservative,
+        ));
+
+        // Conservative requires stronger lm_delta (>= 12.0) when the original reading has no broken token (orig_min_tok_lp > -6.5).
+        assert!(!can_auto_apply_channel_repair_with_strength(
+            non_tail.0,
+            non_tail.1,
+            make(950, 117, 107, -63),
+            AutoTypoCorrectionStrength::Conservative,
+        ));
+        assert!(can_auto_apply_channel_repair_with_strength(
+            non_tail.0,
+            non_tail.1,
+            make(950, 120, 107, -63),
             AutoTypoCorrectionStrength::Conservative,
         ));
     }

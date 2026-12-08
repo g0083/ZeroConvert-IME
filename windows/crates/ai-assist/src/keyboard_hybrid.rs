@@ -573,6 +573,13 @@ fn validated_repair_candidate(response: &Value, input: &str) -> Option<ChannelRe
         .and_then(Value::as_str)
         .filter(|alt| *alt != reading && is_valid_reading_str(alt, observed))
         .map(str::to_owned);
+    let scaled_i32 = |key: &str, scale: f64, lo: f64, hi: f64| -> Option<i32> {
+        response
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .map(|v| (v.clamp(lo, hi) * scale).round() as i32)
+    };
     let has_alt_reading = alt_reading.is_some();
     Some(ChannelRepairCandidate {
         reading: reading.to_owned(),
@@ -581,6 +588,9 @@ fn validated_repair_candidate(response: &Value, input: &str) -> Option<ChannelRe
             gain_tenths: (gain.clamp(0.0, 100_000.0) * 10.0).round() as u32,
             has_alt_reading,
             clear_lead: has_alt_reading && response["clear_lead"].as_bool() == Some(true),
+            lm_delta_tenths: scaled_i32("lm_delta", 10.0, -10_000.0, 10_000.0),
+            lm_mean_delta_hundredths: scaled_i32("lm_mean_delta", 100.0, -1_000.0, 1_000.0),
+            orig_min_tok_lp_tenths: scaled_i32("orig_min_tok_lp", 10.0, -1_000.0, 100.0),
         },
     })
 }
@@ -836,6 +846,17 @@ mod tests {
         response["clear_lead"] = json!(true);
         let candidate = validated_repair_candidate(&response, "しmばし").unwrap();
         assert!(candidate.confidence.clear_lead);
+        assert_eq!(candidate.confidence.lm_delta_tenths, None);
+        assert_eq!(candidate.confidence.lm_mean_delta_hundredths, None);
+        assert_eq!(candidate.confidence.orig_min_tok_lp_tenths, None);
+
+        response["lm_delta"] = json!(12.34);
+        response["lm_mean_delta"] = json!(0.876);
+        response["orig_min_tok_lp"] = json!(-8.46);
+        let candidate = validated_repair_candidate(&response, "しmばし").unwrap();
+        assert_eq!(candidate.confidence.lm_delta_tenths, Some(123));
+        assert_eq!(candidate.confidence.lm_mean_delta_hundredths, Some(88));
+        assert_eq!(candidate.confidence.orig_min_tok_lp_tenths, Some(-85));
     }
 
     #[test]

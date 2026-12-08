@@ -2073,6 +2073,7 @@ mod tests {
 
     #[test]
     fn correction_sets_auto_apply_from_plan_b_channel_confidence() {
+        let _dict_guard = ai_assist::USER_DICTIONARY_TEST_LOCK.lock().unwrap();
         unsafe extern "C" fn mock_complete(
             ctx: *mut c_void,
             _prediction_port: bool,
@@ -2153,6 +2154,7 @@ mod tests {
 
     #[test]
     fn correction_respects_auto_correction_strength_parameter() {
+        let _dict_guard = ai_assist::USER_DICTIONARY_TEST_LOCK.lock().unwrap();
         unsafe extern "C" fn mock_complete(
             ctx: *mut c_void,
             _prediction_port: bool,
@@ -2223,6 +2225,36 @@ mod tests {
         );
         assert_eq!(
             call_with_strength("aggressive", reply_alt_72)["autoApply"],
+            true
+        );
+
+        // Dictionary-dominated gain with negative LM delta stays manual across all strengths.
+        let reply_neg_lm = r#"{"observed":"おせわになております","reading":"おせわになっております","gain":160.0,"lm_delta":-15.0,"lm_mean_delta":-0.84,"orig_min_tok_lp":-10.5}"#;
+        for strength in ["off", "conservative", "standard", "aggressive"] {
+            assert_eq!(
+                call_with_strength(strength, reply_neg_lm)["autoApply"],
+                false,
+                "negative lm_delta must block auto-apply for {strength}"
+            );
+        }
+
+        // Contested high gain without clear_lead stays manual in standard/conservative, but auto-applies with clear_lead.
+        let reply_alt_no_lead = r#"{"observed":"おせわになております","reading":"おせわになっております","alt_reading":"おせわにないております","gain":105.0,"lm_delta":13.0,"lm_mean_delta":1.1,"orig_min_tok_lp":-9.0}"#;
+        assert_eq!(
+            call_with_strength("standard", reply_alt_no_lead)["autoApply"],
+            false
+        );
+        assert_eq!(
+            call_with_strength("conservative", reply_alt_no_lead)["autoApply"],
+            false
+        );
+        let reply_alt_with_lead = r#"{"observed":"おせわになております","reading":"おせわになっております","alt_reading":"おせわにないております","clear_lead":true,"gain":105.0,"lm_delta":13.0,"lm_mean_delta":1.1,"orig_min_tok_lp":-9.0}"#;
+        assert_eq!(
+            call_with_strength("standard", reply_alt_with_lead)["autoApply"],
+            true
+        );
+        assert_eq!(
+            call_with_strength("conservative", reply_alt_with_lead)["autoApply"],
             true
         );
     }

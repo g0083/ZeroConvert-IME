@@ -618,6 +618,9 @@ int main(int argc, char **argv) {
           size_t member_idx;
           std::u32string prompt_prefix;
           std::vector<llama_token> cand_tokens;
+          double lm_delta;
+          double lm_mean_delta;
+          double orig_min_tok_lp;
         };
         std::vector<RankedCandidate> ranked;
         std::vector<int> win_orig_tokens(windows.size(), 0);
@@ -694,10 +697,18 @@ int main(int argc, char **argv) {
             const double total = m.cand_path.score + 8.0 * lm_score + len_comp -
                                  cand.penalty * stage1_pen_weight;
             const double delta = total - baseline;
+            const double orig_lm_sum = tier1_scores[0];
+            const int orig_scored = std::max(1, orig_tokens - pfx_len);
+            const int cand_scored = std::max(1, int(cand_tokens.size()) - pfx_len);
+            const double orig_lm_mean = orig_lm_sum / double(orig_scored);
+            const double cand_lm_mean = lm_score / double(cand_scored);
+            const double lm_delta = lm_score - orig_lm_sum;
+            const double lm_mean_delta = cand_lm_mean - orig_lm_mean;
             if (delta >= 28.0) {
               ranked.push_back({delta, delta, 0.0, false, false,
                                 m.candidate_index, w, j, prompt_prefix,
-                                std::move(cand_tokens)});
+                                std::move(cand_tokens),
+                                lm_delta, lm_mean_delta, orig_min_tok_lp});
             }
             return delta;
           };
@@ -887,6 +898,9 @@ int main(int argc, char **argv) {
                 reply << ",\"clear_lead\":true";
             }
             reply << ",\"gain\":" << std::setprecision(14) << best_delta
+                  << ",\"lm_delta\":" << top.lm_delta
+                  << ",\"lm_mean_delta\":" << top.lm_mean_delta
+                  << ",\"orig_min_tok_lp\":" << top.orig_min_tok_lp
                   << "}";
           }
         }
