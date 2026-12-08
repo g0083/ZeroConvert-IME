@@ -515,16 +515,19 @@ fun KeyboardAssistBar(
         modifier = Modifier.fillMaxWidth().weight(1f),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val label = when {
-            reading.isEmpty() -> ""
-            correctionApplied -> "補正済み: "
-            else -> "原文: "
-        }
+        val label = if (reading.isEmpty()) "" else "原文: "
         val fontSize = 13.sp
         val measurer = rememberTextMeasurer()
         val density = LocalDensity.current
-        val showAppliedDiff = reading.isNotEmpty() && correctionApplied && appliedCorrection != null
-        val expandReading = assist == null && !hasQuickActions
+        val showTypoProposal = reading.isNotEmpty() && assist?.type == AiAssistType.TYPO_CORRECTION
+        val showAppliedDiff = reading.isNotEmpty() && correctionApplied && appliedCorrection != null && !showTypoProposal
+        val effectiveAssist = when {
+            showTypoProposal -> assist
+            correctionApplied -> null
+            else -> assist
+        }
+        val showUndoButton = reading.isNotEmpty() && correctionApplied && !showTypoProposal
+        val expandReading = effectiveAssist == null && !hasQuickActions
         val commitReading = onCommitReading.takeIf { reading.isNotEmpty() }
         BoxWithConstraints(
             modifier = (if (expandReading) Modifier.weight(1f) else Modifier.fillMaxWidth(0.5f))
@@ -543,11 +546,8 @@ fun KeyboardAssistBar(
                 }
                 val displayOriginal = applied.originalReading + trailingAfterApplied
                 val displayApplied = applied.appliedSurface + trailingAfterApplied
-                val appliedClickAction: Pair<String, () -> Unit>? = when {
-                    onConfirmAppliedCorrection != null -> "補正を確定" to onConfirmAppliedCorrection
-                    commitReading != null -> "そのまま確定" to commitReading
-                    else -> null
-                }
+                val appliedClickAction: Pair<String, () -> Unit>? =
+                    onConfirmAppliedCorrection?.let { "補正を確定" to it }
                 val color = palette.warningAmber
                 val textFontSize = 14.sp
                 val iconSizeDp = 14.dp
@@ -788,7 +788,8 @@ fun KeyboardAssistBar(
             modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 2.dp),
             contentAlignment = Alignment.CenterEnd
         ) {
-            if (reading.isNotEmpty() && assist != null) {
+            if (reading.isNotEmpty() && effectiveAssist != null) {
+                val assist = effectiveAssist
                 val isTypo = assist.type == AiAssistType.TYPO_CORRECTION
                 val title = if (isTypo) "補正" else "先読み"
                 val color = if (isTypo) palette.warningAmber else palette.primaryAccentSoft
@@ -987,7 +988,7 @@ fun KeyboardAssistBar(
                 )
             }
         }
-        if (reading.isNotEmpty() && correctionApplied) {
+        if (showUndoButton) {
             Row(
                 modifier = Modifier
                     .fillMaxHeight()
@@ -1286,17 +1287,19 @@ internal fun ReadingAndAssistContentRow(
         modifier = Modifier.fillMaxSize(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val label = when {
-            reading.isEmpty() -> ""
-            correctionApplied -> "補正済み: "
-            else -> "原文: "
-        }
+        val label = if (reading.isEmpty()) "" else "原文: "
         val fontSize = 13.sp
         val measurer = rememberTextMeasurer()
         val density = LocalDensity.current
-        val showAppliedDiff = reading.isNotEmpty() && correctionApplied && appliedCorrection != null
-        val effectiveAssist = assist?.takeUnless { correctionApplied && it.type == AiAssistType.PREDICTION }
+        val showTypoProposal = reading.isNotEmpty() && assist?.type == AiAssistType.TYPO_CORRECTION
+        val showAppliedDiff = reading.isNotEmpty() && correctionApplied && appliedCorrection != null && !showTypoProposal
+        val effectiveAssist = when {
+            showTypoProposal -> assist
+            correctionApplied -> null
+            else -> assist
+        }
         val hasAssist = reading.isNotEmpty() && effectiveAssist != null
+        val showUndoButton = reading.isNotEmpty() && correctionApplied && !showTypoProposal
         val expandReading = !hasAssist
         val commitReading = onCommitReading.takeIf { reading.isNotEmpty() }
         BoxWithConstraints(
@@ -1316,11 +1319,8 @@ internal fun ReadingAndAssistContentRow(
                 }
                 val displayOriginal = applied.originalReading + trailingAfterApplied
                 val displayApplied = applied.appliedSurface + trailingAfterApplied
-                val appliedClickAction: Pair<String, () -> Unit>? = when {
-                    onConfirmAppliedCorrection != null -> "補正を確定" to onConfirmAppliedCorrection
-                    commitReading != null -> "そのまま確定" to commitReading
-                    else -> null
-                }
+                val appliedClickAction: Pair<String, () -> Unit>? =
+                    onConfirmAppliedCorrection?.let { "補正を確定" to it }
                 val color = palette.warningAmber
                 val textFontSize = 14.sp
                 val iconSizeDp = 14.dp
@@ -1458,13 +1458,12 @@ internal fun ReadingAndAssistContentRow(
                 val effectiveLabel = remember(
                     reading,
                     label,
-                    correctionApplied,
                     textAvailableWidth,
                     textStyle,
                     density.density,
                     density.fontScale
                 ) {
-                    if (label.isEmpty() || reading.isEmpty() || textAvailableWidth < 0 || correctionApplied) {
+                    if (label.isEmpty() || reading.isEmpty() || textAvailableWidth < 0) {
                         label
                     } else {
                         val fitsWithLabel = measurer.measure(
@@ -1478,7 +1477,7 @@ internal fun ReadingAndAssistContentRow(
                 }
                 val fullText = effectiveLabel + reading
                 val caretIndex = (effectiveLabel.length + clampedCursor).coerceIn(0, fullText.length)
-                val caretColor = if (correctionApplied) palette.warningAmber else palette.primaryAccentSoft
+                val caretColor = palette.primaryAccentSoft
                 val textLayoutRef = remember { arrayOfNulls<TextLayoutResult>(1) }
                 val readingScrollState = rememberScrollState()
                 val fadeLeft by remember(readingScrollState) {
@@ -1519,7 +1518,7 @@ internal fun ReadingAndAssistContentRow(
                 ) {
                     Text(
                         text = fullText,
-                        color = if (correctionApplied) palette.warningAmber else palette.textSecondary,
+                        color = palette.textSecondary,
                         fontSize = fontSize,
                         maxLines = 1,
                         softWrap = false,
@@ -1762,7 +1761,7 @@ internal fun ReadingAndAssistContentRow(
                 }
             }
         }
-        if (reading.isNotEmpty() && correctionApplied) {
+        if (showUndoButton) {
             Row(
                 modifier = Modifier
                     .fillMaxHeight()

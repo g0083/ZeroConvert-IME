@@ -157,6 +157,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         const val KEY_ENGLISH_FALLBACK_CORRECTION = "english_fallback_correction"
         const val DEFAULT_ENGLISH_FALLBACK_CORRECTION = true
         const val KEY_PREDICTIVE_CONVERSION = "predictive_conversion" // boolean, Android default: true, Windows default: false
+        private const val AUTO_CONFIRM_APPLIED_CORRECTION_MS = 5_000L
         const val KEY_POST_COMPOSITION_PREDICTION = "post_composition_prediction" // boolean, Android default: true
         const val DEFAULT_POST_COMPOSITION_PREDICTION = true
         const val KEY_ENGLISH_SPACE_ADOPTS_CANDIDATE = "english_space_adopts_candidate" // boolean, default false: insert space without adopting top candidate
@@ -298,13 +299,36 @@ class ZeroConvertInputMethodService : InputMethodService(),
     val aiAssistResultState = mutableStateOf<com.zeroconvert.ime.assist.AiAssistResult?>(null)
     val aiAssistAdoptionState = mutableStateOf(AiAssistAdoption.None)
     val appliedCorrectionDisplayState = mutableStateOf<CorrectionSession.AppliedDisplay?>(null)
+    private var autoConfirmAppliedCorrectionJob: Job? = null
 
     private fun setAiAssistAdoption(adoption: AiAssistAdoption) {
+        if (adoption != AiAssistAdoption.Automatic) {
+            autoConfirmAppliedCorrectionJob?.cancel()
+            autoConfirmAppliedCorrectionJob = null
+        }
         aiAssistAdoptionState.value = adoption
-        appliedCorrectionDisplayState.value = if (adoption == AiAssistAdoption.None) {
-            null
-        } else {
+        appliedCorrectionDisplayState.value = if (adoption == AiAssistAdoption.Automatic) {
             corrections.appliedDisplay
+        } else {
+            null
+        }
+    }
+
+    private fun scheduleAutoConfirmAppliedCorrection() {
+        autoConfirmAppliedCorrectionJob?.cancel()
+        if (aiAssistAdoptionState.value != AiAssistAdoption.Automatic) {
+            autoConfirmAppliedCorrectionJob = null
+            return
+        }
+        autoConfirmAppliedCorrectionJob = serviceScope.launch(Dispatchers.Main) {
+            delay(AUTO_CONFIRM_APPLIED_CORRECTION_MS)
+            if (aiAssistAdoptionState.value == AiAssistAdoption.Automatic &&
+                corrections.adoption == AiAssistAdoption.Automatic &&
+                !isConfirming &&
+                !isTranslationMode()
+            ) {
+                confirmAppliedTypoCorrection()
+            }
         }
     }
     var savedOriginalSurface: String = ""
@@ -1091,6 +1115,9 @@ class ZeroConvertInputMethodService : InputMethodService(),
                 candidatesList.add(Candidate(assist.text, savedOriginalReading))
                 inferenceHistory.clear()
                 setAiAssistAdoption(if (explicit) AiAssistAdoption.Explicit else AiAssistAdoption.Automatic)
+                if (!explicit) {
+                    scheduleAutoConfirmAppliedCorrection()
+                }
                 pendingConversionContinuation = null
                 triggerDebouncedConversion(
                     composingText.convertTargetBeforeCursor,
@@ -1276,6 +1303,9 @@ class ZeroConvertInputMethodService : InputMethodService(),
         if (isConfirming || isTranslationMode()) return
         if (corrections.adoption != AiAssistAdoption.Automatic) return
         if (!corrections.confirmApplied()) return
+        if (aiAssistResultState.value?.type != com.zeroconvert.ime.assist.AiAssistType.TYPO_CORRECTION) {
+            aiAssistResultState.value = null
+        }
         setAiAssistAdoption(AiAssistAdoption.None)
     }
 
