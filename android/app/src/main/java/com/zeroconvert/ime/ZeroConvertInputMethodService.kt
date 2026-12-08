@@ -1178,6 +1178,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         val generation = ++postCompositionGeneration
         postCompositionExpectedSurface = nextExpected
         postCompositionInputConnection = connection
+        isPostCompositionPredictionPendingState.value = true
         val predictionId = candidate.enginePostCompositionId
         val allowLearning = LearningPolicy.canWrite
         postCompositionJob = serviceScope.launch(Dispatchers.IO) {
@@ -1189,8 +1190,8 @@ class ZeroConvertInputMethodService : InputMethodService(),
                     postCompositionPrediction = postCompEnabled
                 )
                 withContext(Dispatchers.Main) {
-                    if (generation != postCompositionGeneration ||
-                        connection !== currentInputConnection ||
+                    if (generation != postCompositionGeneration) return@withContext
+                    if (connection !== currentInputConnection ||
                         !composingText.isEmpty ||
                         englishComposing.isNotEmpty() ||
                         isConfirming ||
@@ -1198,6 +1199,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                         isSensitiveInput() ||
                         !isPostCompositionPredictionEnabled()
                     ) {
+                        isPostCompositionPredictionPendingState.value = false
                         return@withContext
                     }
                     if (!result.accepted || result.terminal || result.predictions.isEmpty()) {
@@ -1213,6 +1215,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                     postCompositionExpectedSurface = result.leftSurface.ifEmpty { nextExpected }
                     candidatesList.clear()
                     candidatesList.addAll(result.predictions)
+                    isPostCompositionPredictionPendingState.value = false
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -2214,6 +2217,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
     private var postCompositionGeneration: Long = 0L
     private var postCompositionExpectedSurface: String = ""
     private var postCompositionInputConnection: android.view.inputmethod.InputConnection? = null
+    val isPostCompositionPredictionPendingState = mutableStateOf(false)
 
     private fun syncComposingDisplayState() {
         when {
@@ -2363,6 +2367,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         postCompositionGeneration++
         postCompositionExpectedSurface = ""
         postCompositionInputConnection = null
+        isPostCompositionPredictionPendingState.value = false
         if (clearCandidates && candidatesList.any { it.enginePostCompositionId.isNotEmpty() }) {
             candidatesList.clear()
         }
@@ -2387,6 +2392,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         val generation = ++postCompositionGeneration
         postCompositionExpectedSurface = committedText
         postCompositionInputConnection = connection
+        isPostCompositionPredictionPendingState.value = true
         val postCompEnabled = isPostCompositionPredictionEnabled()
         postCompositionJob = serviceScope.launch(Dispatchers.IO) {
             try {
@@ -2398,8 +2404,8 @@ class ZeroConvertInputMethodService : InputMethodService(),
                     postCompositionPrediction = postCompEnabled
                 )
                 withContext(Dispatchers.Main) {
-                    if (generation != postCompositionGeneration ||
-                        connection !== currentInputConnection ||
+                    if (generation != postCompositionGeneration) return@withContext
+                    if (connection !== currentInputConnection ||
                         !composingText.isEmpty ||
                         englishComposing.isNotEmpty() ||
                         isConfirming ||
@@ -2407,11 +2413,13 @@ class ZeroConvertInputMethodService : InputMethodService(),
                         isSensitiveInput() ||
                         !isPostCompositionPredictionEnabled()
                     ) {
+                        isPostCompositionPredictionPendingState.value = false
                         return@withContext
                     }
                     if (result.predictions.isEmpty()) {
                         postCompositionExpectedSurface = ""
                         postCompositionInputConnection = null
+                        isPostCompositionPredictionPendingState.value = false
                         return@withContext
                     }
                     val expectedSurface = result.leftSurface.ifEmpty { committedText }
@@ -2424,6 +2432,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
                     postCompositionExpectedSurface = expectedSurface
                     candidatesList.clear()
                     candidatesList.addAll(result.predictions)
+                    isPostCompositionPredictionPendingState.value = false
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

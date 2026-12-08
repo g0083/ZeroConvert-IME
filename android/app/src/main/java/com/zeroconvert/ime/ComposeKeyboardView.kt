@@ -913,8 +913,9 @@ private fun KeyboardDockedTopHeadroom(
     val translation = imeService.translationState.value
     val selectionTranslation = imeService.selectionTranslationState.value
     val selectionCount = imeService.selectedCharacterCountState.value
+    val postCompositionPending = imeService.isPostCompositionPredictionPendingState.value
     val showRow2 = !isPanelTab &&
-        (candidatesResolved.isNotEmpty() || selectionTranslation != null || selectionCount != null)
+        (candidatesResolved.isNotEmpty() || postCompositionPending || selectionTranslation != null || selectionCount != null)
     val showTranslationTrapezoid = !isPanelTab && translation.active
     val trapezoidMinHeight = (KeyboardBarHeight * 0.62f).coerceAtLeast(26.dp)
     val trapezoidMaxHeight = 56.dp
@@ -1045,6 +1046,7 @@ private fun KeyboardBodyTopCornerSeam(
         derivedStateOf {
             !isPanelTab &&
                 ((candidatesOverride ?: imeService.candidatesList).isNotEmpty() ||
+                    imeService.isPostCompositionPredictionPendingState.value ||
                     imeService.selectionTranslationState.value != null ||
                     imeService.selectedCharacterCountState.value != null)
         }
@@ -1111,10 +1113,11 @@ private fun KeyboardFloatingCandidateRow2(
     val candidatesResolved = candidatesOverride ?: imeService.candidatesList
     val selectionTranslation = imeService.selectionTranslationState.value
     val selectionCount = imeService.selectedCharacterCountState.value
+    val postCompositionPending = imeService.isPostCompositionPredictionPendingState.value
     LaunchedEffect(candidatesResolved.isEmpty()) {
         if (candidatesResolved.isEmpty()) onCollapseCandidates()
     }
-    if (candidatesResolved.isEmpty() && selectionTranslation == null && selectionCount == null) return
+    if (candidatesResolved.isEmpty() && !postCompositionPending && selectionTranslation == null && selectionCount == null) return
     KeyboardCandidateRow2Bar(
         imeService = imeService,
         currentSurface = currentSurfaceResolved,
