@@ -21,6 +21,7 @@ export type UpdateProgress = {
     downloaded_bytes: number;
     total_bytes: number | null;
     percent: number | null;
+    bytes_per_sec?: number | null;
 };
 
 type UpdateState = {
@@ -112,6 +113,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
             downloaded_bytes: 0,
             total_bytes: result?.installer_size ?? null,
             percent: 0,
+            bytes_per_sec: null,
         });
         setError(null);
         try {

@@ -34,6 +34,14 @@ function formatMegabytes(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatSpeed(bytesPerSec?: number | null): string {
+    if (!bytesPerSec || bytesPerSec <= 0) return "";
+    if (bytesPerSec >= 1024 * 1024) {
+        return ` ・ ${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+    }
+    return ` ・ ${Math.round(bytesPerSec / 1024)} KB/s`;
+}
+
 function formatProgressLabel(progress: UpdateProgress): string {
     if (progress.stage === "verifying") {
         return "SHA-256 を検証中…";
@@ -41,12 +49,13 @@ function formatProgressLabel(progress: UpdateProgress): string {
     if (progress.stage === "launching") {
         return "インストーラーを起動中…";
     }
+    const speed = formatSpeed(progress.bytes_per_sec);
     if (progress.total_bytes && progress.total_bytes > 0) {
         const pct = progress.percent ?? Math.min(100, Math.floor((progress.downloaded_bytes * 100) / progress.total_bytes));
-        return `ダウンロード中 ${formatMegabytes(progress.downloaded_bytes)} / ${formatMegabytes(progress.total_bytes)}（${pct}%）`;
+        return `ダウンロード中 ${formatMegabytes(progress.downloaded_bytes)} / ${formatMegabytes(progress.total_bytes)}（${pct}%）${speed}`;
     }
     if (progress.downloaded_bytes > 0) {
-        return `ダウンロード中 ${formatMegabytes(progress.downloaded_bytes)}`;
+        return `ダウンロード中 ${formatMegabytes(progress.downloaded_bytes)}${speed}`;
     }
     return "ダウンロードを準備中…";
 }

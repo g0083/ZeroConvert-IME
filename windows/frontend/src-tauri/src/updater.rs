@@ -6,8 +6,12 @@ use std::{
     env,
     ffi::OsString,
     fs,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -33,6 +37,9 @@ const UPDATE_RESULT_REGISTRY_VALUE: &str = "UpdateResultJson";
 const PENDING_UPDATE_REQUEST_REGISTRY_VALUE: &str = "PendingUpdateRequestId";
 const BUILD_VERSION: &str = env!("AZOOKEY_BUILD_VERSION");
 const PROTECTED_INSTALL_DIR_NAMES: &[&str] = &["ZeroConvert IME", "Azookey"];
+const PARALLEL_DOWNLOAD_CONNECTIONS: usize = 4;
+const PARALLEL_DOWNLOAD_MIN_BYTES: u64 = 2 * 1024 * 1024;
+const DOWNLOAD_IO_BUFFER_BYTES: usize = 256 * 1024;
 
 #[cfg(windows)]
 fn reject_reparse_point(path: &Path, label: &str) -> Result<()> {
@@ -145,6 +152,7 @@ pub struct UpdateProgressEvent {
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
     pub percent: Option<u8>,
+    pub bytes_per_sec: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
@@ -223,6 +231,7 @@ where
         downloaded_bytes: 0,
         total_bytes: assets.installer_size,
         percent: Some(0),
+        bytes_per_sec: None,
     });
 
     let sha256sums = download_text(&client, &assets.sha256sums_url).await?;
@@ -257,6 +266,7 @@ where
         downloaded_bytes: assets.installer_size.unwrap_or(0),
         total_bytes: assets.installer_size,
         percent: Some(100),
+        bytes_per_sec: None,
     });
 
     if !hashes_match(&expected_hash, &actual_hash) {
@@ -273,6 +283,7 @@ where
         downloaded_bytes: assets.installer_size.unwrap_or(0),
         total_bytes: assets.installer_size,
         percent: Some(100),
+        bytes_per_sec: None,
     });
 
     let launch_result = (|| -> Result<(PathBuf, PathBuf)> {
@@ -667,6 +678,257 @@ async fn download_text(client: &reqwest::Client, url: &str) -> Result<String> {
         .with_context(|| format!("failed to read text response: {url}"))
 }
 
+fn split_byte_ranges(total_bytes: u64, parts: usize) -> Vec<(u64, u64)> {
+    if total_bytes == 0 || parts == 0 {
+        return Vec::new();
+    }
+    let part_count = (parts as u64).min(total_bytes);
+    let base = total_bytes / part_count;
+    let remainder = total_bytes % part_count;
+    let mut ranges = Vec::with_capacity(part_count as usize);
+    let mut start = 0_u64;
+    for index in 0..part_count {
+        let len = base + u64::from(index < remainder);
+        let end = start + len - 1;
+        ranges.push((start, end));
+        start = end + 1;
+    }
+    ranges
+}
+
+fn calc_bytes_per_sec(downloaded_bytes: u64, started_at: Instant) -> Option<u64> {
+    let elapsed_ms = started_at.elapsed().as_millis();
+    if downloaded_bytes == 0 || elapsed_ms < 250 {
+        return None;
+    }
+    Some(((downloaded_bytes as u128 * 1000) / elapsed_ms) as u64)
+}
+
+fn parallel_part_path(destination: &Path, index: usize) -> PathBuf {
+    let mut file_name = destination
+        .file_name()
+        .map(OsString::from)
+        .unwrap_or_else(|| OsString::from(LEGACY_INSTALLER_ASSET_NAME));
+    file_name.push(format!(".part.{index}"));
+    destination.with_file_name(file_name)
+}
+
+fn cleanup_parallel_part_paths(destination: &Path, count: usize) {
+    for index in 0..count {
+        let _ = fs::remove_file(parallel_part_path(destination, index));
+    }
+}
+
+struct RangeProbe {
+    resolved_url: String,
+    total_bytes: u64,
+    supports_ranges: bool,
+}
+
+async fn probe_range_support(client: &reqwest::Client, url: &str) -> Option<RangeProbe> {
+    let response = client
+        .head(url)
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let supports_ranges = response
+        .headers()
+        .get(reqwest::header::ACCEPT_RANGES)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_ascii_lowercase().contains("bytes"))
+        .unwrap_or(false);
+    let total_bytes = response.content_length()?;
+    let resolved_url = response.url().to_string();
+    Some(RangeProbe {
+        resolved_url,
+        total_bytes,
+        supports_ranges,
+    })
+}
+
+enum RangeChunkError {
+    Unsupported,
+    Failed(anyhow::Error),
+}
+
+async fn try_download_parallel_with_sha256<F>(
+    client: &reqwest::Client,
+    probe: &RangeProbe,
+    destination: &Path,
+    on_progress: &mut F,
+) -> std::result::Result<String, RangeChunkError>
+where
+    F: FnMut(UpdateProgressEvent),
+{
+    let ranges = split_byte_ranges(probe.total_bytes, PARALLEL_DOWNLOAD_CONNECTIONS);
+    if ranges.len() <= 1 {
+        return Err(RangeChunkError::Unsupported);
+    }
+
+    cleanup_parallel_part_paths(destination, ranges.len());
+    let downloaded_counter = Arc::new(AtomicU64::new(0));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let started_at = Instant::now();
+    let total_bytes = probe.total_bytes;
+
+    let mut handles = Vec::with_capacity(ranges.len());
+    for (index, (start, end)) in ranges.iter().copied().enumerate() {
+        let worker_client = client.clone();
+        let worker_url = probe.resolved_url.clone();
+        let part_path = parallel_part_path(destination, index);
+        let counter = Arc::clone(&downloaded_counter);
+        let cancel_flag = Arc::clone(&cancelled);
+        let expected_len = end - start + 1;
+
+        handles.push(tokio::spawn(async move {
+            let mut response = worker_client
+                .get(&worker_url)
+                .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+                .send()
+                .await
+                .with_context(|| format!("failed to download range {start}-{end}"))
+                .map_err(RangeChunkError::Failed)?;
+            if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                cancel_flag.store(true, Ordering::Relaxed);
+                return Err(RangeChunkError::Unsupported);
+            }
+            let file = fs::File::create(&part_path)
+                .with_context(|| format!("failed to create part file: {}", part_path.display()))
+                .map_err(RangeChunkError::Failed)?;
+            let mut writer = BufWriter::with_capacity(DOWNLOAD_IO_BUFFER_BYTES, file);
+            let mut written: u64 = 0;
+
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .with_context(|| format!("failed to read range {start}-{end}"))
+                .map_err(RangeChunkError::Failed)?
+            {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return Err(RangeChunkError::Failed(anyhow!("download cancelled")));
+                }
+                writer
+                    .write_all(&chunk)
+                    .with_context(|| format!("failed to write part file: {}", part_path.display()))
+                    .map_err(RangeChunkError::Failed)?;
+                let len = chunk.len() as u64;
+                written = written.saturating_add(len);
+                counter.fetch_add(len, Ordering::Relaxed);
+            }
+            writer
+                .flush()
+                .with_context(|| format!("failed to flush part file: {}", part_path.display()))
+                .map_err(RangeChunkError::Failed)?;
+            if written != expected_len {
+                cancel_flag.store(true, Ordering::Relaxed);
+                return Err(RangeChunkError::Failed(anyhow!(
+                    "range {start}-{end} size mismatch: expected {expected_len}, got {written}"
+                )));
+            }
+            Ok::<PathBuf, RangeChunkError>(part_path)
+        }));
+    }
+
+    let mut last_percent: Option<u8> = None;
+    while !handles.iter().all(|handle| handle.is_finished()) {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let downloaded = downloaded_counter.load(Ordering::Relaxed).min(total_bytes);
+        let percent = Some(((downloaded.saturating_mul(100)) / total_bytes).min(100) as u8);
+        on_progress(UpdateProgressEvent {
+            stage: "downloading".to_string(),
+            downloaded_bytes: downloaded,
+            total_bytes: Some(total_bytes),
+            percent,
+            bytes_per_sec: calc_bytes_per_sec(downloaded, started_at),
+        });
+        last_percent = percent;
+    }
+
+    let mut part_paths = Vec::with_capacity(handles.len());
+    for handle in handles {
+        match handle.await {
+            Ok(Ok(path)) => part_paths.push(path),
+            Ok(Err(RangeChunkError::Unsupported)) => {
+                cancelled.store(true, Ordering::Relaxed);
+                cleanup_parallel_part_paths(destination, ranges.len());
+                return Err(RangeChunkError::Unsupported);
+            }
+            Ok(Err(RangeChunkError::Failed(error))) => {
+                cancelled.store(true, Ordering::Relaxed);
+                cleanup_parallel_part_paths(destination, ranges.len());
+                return Err(RangeChunkError::Failed(error));
+            }
+            Err(join_error) => {
+                cancelled.store(true, Ordering::Relaxed);
+                cleanup_parallel_part_paths(destination, ranges.len());
+                return Err(RangeChunkError::Failed(anyhow!(
+                    "parallel download worker panicked: {join_error}"
+                )));
+            }
+        }
+    }
+
+    if last_percent != Some(100) {
+        on_progress(UpdateProgressEvent {
+            stage: "downloading".to_string(),
+            downloaded_bytes: total_bytes,
+            total_bytes: Some(total_bytes),
+            percent: Some(100),
+            bytes_per_sec: calc_bytes_per_sec(total_bytes, started_at),
+        });
+    }
+
+    let partial = partial_download_path(destination);
+    let out_file = fs::File::create(&partial)
+        .with_context(|| format!("failed to create installer: {}", partial.display()))
+        .map_err(RangeChunkError::Failed)?;
+    let mut writer = BufWriter::with_capacity(DOWNLOAD_IO_BUFFER_BYTES, out_file);
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; DOWNLOAD_IO_BUFFER_BYTES];
+
+    for part_path in &part_paths {
+        let part_file = fs::File::open(part_path)
+            .with_context(|| format!("failed to open part file: {}", part_path.display()))
+            .map_err(RangeChunkError::Failed)?;
+        let mut reader = BufReader::with_capacity(DOWNLOAD_IO_BUFFER_BYTES, part_file);
+        loop {
+            let read = reader
+                .read(&mut buffer)
+                .with_context(|| format!("failed to read part file: {}", part_path.display()))
+                .map_err(RangeChunkError::Failed)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+            writer
+                .write_all(&buffer[..read])
+                .with_context(|| format!("failed to write installer: {}", partial.display()))
+                .map_err(RangeChunkError::Failed)?;
+        }
+    }
+    writer
+        .flush()
+        .with_context(|| format!("failed to flush installer: {}", partial.display()))
+        .map_err(RangeChunkError::Failed)?;
+    drop(writer);
+    cleanup_parallel_part_paths(destination, ranges.len());
+
+    let hash = format_sha256(&hasher.finalize());
+    fs::rename(&partial, destination)
+        .with_context(|| {
+            format!(
+                "failed to move installer into place: {}",
+                destination.display()
+            )
+        })
+        .map_err(RangeChunkError::Failed)?;
+    Ok(hash)
+}
+
 async fn download_file_with_sha256<F>(
     client: &reqwest::Client,
     url: &str,
@@ -678,6 +940,23 @@ where
     F: FnMut(UpdateProgressEvent),
 {
     cleanup_download_paths(destination);
+
+    if let Some(probe) = probe_range_support(client, url).await {
+        if probe.supports_ranges && probe.total_bytes >= PARALLEL_DOWNLOAD_MIN_BYTES {
+            match try_download_parallel_with_sha256(client, &probe, destination, on_progress).await
+            {
+                Ok(hash) => return Ok(hash),
+                Err(RangeChunkError::Unsupported) => {
+                    cleanup_download_paths(destination);
+                }
+                Err(RangeChunkError::Failed(error)) => {
+                    cleanup_download_paths(destination);
+                    return Err(error);
+                }
+            }
+        }
+    }
+
     let mut response = client
         .get(url)
         .send()
@@ -687,10 +966,12 @@ where
         .with_context(|| format!("download failed: {url}"))?;
     let total_bytes = response.content_length().or(expected_size);
     let partial = partial_download_path(destination);
-    let mut file = fs::File::create(&partial)
+    let file = fs::File::create(&partial)
         .with_context(|| format!("failed to create installer: {}", partial.display()))?;
+    let mut writer = BufWriter::with_capacity(DOWNLOAD_IO_BUFFER_BYTES, file);
     let mut hasher = Sha256::new();
     let mut downloaded_bytes: u64 = 0;
+    let started_at = Instant::now();
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let mut last_percent: Option<u8> = None;
 
@@ -700,7 +981,8 @@ where
         .with_context(|| format!("failed to read binary response: {url}"))?
     {
         hasher.update(&chunk);
-        file.write_all(&chunk)
+        writer
+            .write_all(&chunk)
             .with_context(|| format!("failed to write installer: {}", partial.display()))?;
         downloaded_bytes = downloaded_bytes.saturating_add(chunk.len() as u64);
         let percent = total_bytes
@@ -712,20 +994,23 @@ where
                 downloaded_bytes,
                 total_bytes,
                 percent,
+                bytes_per_sec: calc_bytes_per_sec(downloaded_bytes, started_at),
             });
             last_emit = Instant::now();
             last_percent = percent;
         }
     }
-    file.flush()
+    writer
+        .flush()
         .with_context(|| format!("failed to flush installer: {}", partial.display()))?;
-    drop(file);
+    drop(writer);
 
     on_progress(UpdateProgressEvent {
         stage: "downloading".to_string(),
         downloaded_bytes,
         total_bytes: total_bytes.or(Some(downloaded_bytes)),
         percent: Some(100),
+        bytes_per_sec: calc_bytes_per_sec(downloaded_bytes, started_at),
     });
 
     let digest = hasher.finalize();
@@ -742,6 +1027,7 @@ where
 fn cleanup_download_paths(destination: &Path) {
     let _ = fs::remove_file(destination);
     let _ = fs::remove_file(partial_download_path(destination));
+    cleanup_parallel_part_paths(destination, PARALLEL_DOWNLOAD_CONNECTIONS);
 }
 
 fn is_safe_installer_filename(name: &str) -> bool {
@@ -1009,14 +1295,44 @@ fn launch_installer_helper(
     };
 
     let executable = env::current_exe().context("failed to resolve updater executable")?;
-    let install_dir = protected_install_directory(&executable)?;
-    let helper_path = install_dir.join(UPDATE_HELPER_EXE_NAME);
-    if !helper_path.is_file() {
-        return Err(anyhow!(
-            "protected updater helper is missing: {}",
-            helper_path.display()
-        ));
-    }
+    let protected_helper = protected_install_directory(&executable)
+        .ok()
+        .map(|install_dir| (install_dir.join(UPDATE_HELPER_EXE_NAME), install_dir))
+        .filter(|(helper_path, _)| helper_path.is_file());
+
+    let Some((helper_path, install_dir)) = protected_helper else {
+        // Trial or portable builds outside Program Files do not have a protected
+        // helper. Launch the SHA-256-verified installer directly so Windows UAC
+        // and the standard installer wizard handle installation safely.
+        let verb: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+        let file: Vec<u16> = installer_path
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let working_dir: Vec<u16> = installer_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let mut execute_info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS,
+            lpVerb: PCWSTR(verb.as_ptr()),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpDirectory: PCWSTR(working_dir.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        unsafe { ShellExecuteExW(&mut execute_info) }
+            .context("検証済みインストーラーの起動に失敗しました")?;
+        if execute_info.hProcess != HANDLE::default() {
+            let _ = unsafe { CloseHandle(execute_info.hProcess) };
+        }
+        return Ok(());
+    };
     reject_reparse_point(&helper_path, "protected updater helper")?;
 
     let quoted = |value: &OsStr| -> Result<String> {
@@ -2296,5 +2612,16 @@ mod tests {
         assert_eq!(result.status, "failed");
         assert_eq!(result.exit_code, Some(42));
         assert!(!result.needs_restart);
+    }
+
+    #[test]
+    fn split_byte_ranges_covers_entire_file_without_gaps() {
+        assert_eq!(
+            split_byte_ranges(10, 4),
+            vec![(0, 2), (3, 5), (6, 7), (8, 9)]
+        );
+        assert_eq!(split_byte_ranges(2, 4), vec![(0, 0), (1, 1)]);
+        assert!(split_byte_ranges(0, 4).is_empty());
+        assert!(split_byte_ranges(100, 0).is_empty());
     }
 }

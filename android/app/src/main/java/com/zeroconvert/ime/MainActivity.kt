@@ -2640,12 +2640,19 @@ fun MainScreen(
                         else -> {
                             val dlMb = (p?.downloadedBytes ?: 0L) / (1024.0 * 1024.0)
                             val totalBytes = p?.totalBytes
+                            val speedSuffix = p?.bytesPerSec?.takeIf { it > 0L }?.let { bps ->
+                                if (bps >= 1024L * 1024L) {
+                                    " ・ %.1f MB/s".format(bps / (1024.0 * 1024.0))
+                                } else {
+                                    " ・ %d KB/s".format(bps / 1024L)
+                                }
+                            }.orEmpty()
                             if (totalBytes != null && totalBytes > 0L) {
                                 val totalMb = totalBytes / (1024.0 * 1024.0)
                                 val pct = p.percent ?: 0
-                                "ダウンロード中 %.1f MB / %.1f MB (%d%%)".format(dlMb, totalMb, pct)
+                                "ダウンロード中 %.1f MB / %.1f MB (%d%%)%s".format(dlMb, totalMb, pct, speedSuffix)
                             } else {
-                                "ダウンロード中 %.1f MB".format(dlMb)
+                                "ダウンロード中 %.1f MB%s".format(dlMb, speedSuffix)
                             }
                         }
                     }
@@ -2668,7 +2675,7 @@ fun MainScreen(
                     val pct = updateProgress?.percent
                     if (pct != null) {
                         LinearProgressIndicator(
-                            progress = (pct.coerceIn(0, 100) / 100f),
+                            progress = { pct.coerceIn(0, 100) / 100f },
                             modifier = Modifier.fillMaxWidth(),
                             color = palette.primaryAccent,
                             trackColor = palette.surfaceElevated
@@ -2703,7 +2710,7 @@ fun MainScreen(
                         )
                     } else if (res?.updateAvailable == true && res.apkAsset != null) {
                         SettingsPrimaryButton(
-                            text = if (updateDownloading) "ダウンロード中…" else "ダウンロードして更新",
+                            text = if (updateDownloading) "更新中…" else "今すぐ更新",
                             palette = palette,
                             enabled = !updateChecking && !updateDownloading,
                             onClick = { triggerUpdateDownloadAndInstall() }

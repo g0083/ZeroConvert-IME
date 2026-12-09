@@ -100,11 +100,28 @@ data class UpdateDownloadProgress(
     val stage: UpdateDownloadStage,
     val downloadedBytes: Long,
     val totalBytes: Long?,
-    val percent: Int?
+    val percent: Int?,
+    val bytesPerSec: Long? = null
 )
 
 object AppUpdateParser {
     const val SHA256SUMS_ASSET_NAME = "SHA256SUMS.txt"
+
+    fun splitByteRanges(totalBytes: Long, parts: Int): List<LongRange> {
+        if (totalBytes <= 0L || parts <= 0) return emptyList()
+        val count = minOf(parts.toLong(), totalBytes)
+        val base = totalBytes / count
+        val remainder = totalBytes % count
+        val result = ArrayList<LongRange>(count.toInt())
+        var start = 0L
+        for (i in 0 until count) {
+            val len = base + if (i < remainder) 1L else 0L
+            val end = start + len - 1L
+            result.add(start..end)
+            start = end + 1L
+        }
+        return result
+    }
 
     fun parseReleaseJson(jsonText: String): GithubReleaseInfo {
         return parseReleaseObject(JSONObject(jsonText))

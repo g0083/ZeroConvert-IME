@@ -86,4 +86,17 @@ class AppUpdateModelsTest {
         )
         assertNull(AppUpdateParser.parseSha256Sum(text, "missing.apk"))
     }
+
+    @Test
+    fun splitByteRangesCoversFileWithoutGaps() {
+        assertEquals(
+            listOf(0L..2L, 3L..5L, 6L..7L, 8L..9L),
+            AppUpdateParser.splitByteRanges(10L, 4)
+        )
+        assertEquals(
+            listOf(0L..0L, 1L..1L),
+            AppUpdateParser.splitByteRanges(2L, 4)
+        )
+        assertTrue(AppUpdateParser.splitByteRanges(0L, 4).isEmpty())
+    }
 }
