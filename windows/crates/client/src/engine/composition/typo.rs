@@ -172,6 +172,7 @@ struct Pending {
     model: (String, String),
     features: (
         bool,
+        bool,
         shared::assist_policy::AutoTypoCorrectionStrength,
         bool,
     ),
@@ -461,6 +462,16 @@ fn translation_surface(candidates: &Candidates) -> Option<&str> {
         .map(String::as_str)
 }
 
+fn english_fallback_surface(candidates: &Candidates) -> Option<(&str, i32)> {
+    (candidates.candidate_ids.first() == Some(&shared::ai_candidate::ENGLISH_FALLBACK))
+        .then(|| {
+            let text = candidates.texts.first().filter(|t| !t.is_empty())?.as_str();
+            let count = candidates.corresponding_count.first().copied().unwrap_or(0);
+            Some((text, count))
+        })
+        .flatten()
+}
+
 /// Absence of a translation surface is a timeout unless the background task
 /// reported that the server never became ready within the preparation wait.
 fn translation_error_from_outcome(
@@ -723,6 +734,7 @@ impl TextServiceFactory {
                 ),
                 features: (
                     config.general.experimental_typo_correction,
+                    config.general.english_fallback_correction,
                     config.general.auto_typo_correction,
                     config.general.experimental_ai_assist,
                 ),
@@ -743,6 +755,7 @@ impl TextServiceFactory {
             || pending.features
                 != (
                     config.general.experimental_typo_correction,
+                    config.general.english_fallback_correction,
                     config.general.auto_typo_correction,
                     config.general.experimental_ai_assist,
                 )
@@ -804,6 +817,17 @@ impl TextServiceFactory {
                 let mut state = service.borrow_mut_composition()?;
                 state.preview = text.to_owned();
                 state.suffix.clear();
+            }
+        } else if !config.general.jev_conversion {
+            if let Some((text, corresponding_count)) = english_fallback_surface(&candidates) {
+                self.set_text(text, "")?;
+                let service = self.borrow()?;
+                let mut state = service.borrow_mut_composition()?;
+                state.preview = text.to_owned();
+                state.suffix.clear();
+                state.corresponding_count = corresponding_count;
+                state.live_conversion_snapshots.clear();
+                state.live_conversion_history.clear();
             }
         }
         let cursor_position = self.borrow()?.borrow_composition()?.cursor_position;
@@ -2459,5 +2483,76 @@ mod tests {
             true,
             Duration::from_millis(1)
         ));
+    }
+
+    #[test]
+    fn english_fallback_surface_matches_tier1_rank1_only() {
+        let mut candidates = Candidates {
+            hiragana: "こでx".to_string(),
+            texts: vec![
+                "こでx".to_string(),
+                "子でx".to_string(),
+                "コデx".to_string(),
+            ],
+            sub_texts: vec![String::new(); 3],
+            corresponding_count: vec![5, 5, 5],
+            candidate_ids: vec![1, 2, 3],
+            prediction_readings: std::collections::HashMap::new(),
+            ..Candidates::default()
+        };
+        assert_eq!(english_fallback_surface(&candidates), None);
+
+        let correction = shared::assist_policy::CorrectionState::default();
+        append_suggestions(
+            &mut candidates,
+            vec![
+                shared::proto::Suggestion {
+                    text: "codex".to_string(),
+                    subtext: String::new(),
+                    corresponding_count: 5,
+                    candidate_id: shared::ai_candidate::ENGLISH_FALLBACK,
+                    prediction_reading: String::new(),
+                },
+                shared::proto::Suggestion {
+                    text: "codexes".to_string(),
+                    subtext: String::new(),
+                    corresponding_count: 5,
+                    candidate_id: shared::ai_candidate::ENGLISH_FALLBACK_SECONDARY,
+                    prediction_reading: String::new(),
+                },
+            ],
+            &correction,
+        );
+        assert_eq!(candidates.texts[0], "codex");
+        assert_eq!(candidates.texts[1], "codexes");
+        assert_eq!(english_fallback_surface(&candidates), Some(("codex", 5)));
+    }
+
+    #[test]
+    fn english_fallback_surface_ignores_tier2_secondary_only() {
+        let mut candidates = Candidates {
+            hiragana: "ようつべ".to_string(),
+            texts: vec!["ようつべ".to_string(), "洋つべ".to_string()],
+            sub_texts: vec![String::new(); 2],
+            corresponding_count: vec![7, 7],
+            candidate_ids: vec![1, 2],
+            prediction_readings: std::collections::HashMap::new(),
+            ..Candidates::default()
+        };
+        let correction = shared::assist_policy::CorrectionState::default();
+        append_suggestions(
+            &mut candidates,
+            vec![shared::proto::Suggestion {
+                text: "youtube".to_string(),
+                subtext: String::new(),
+                corresponding_count: 7,
+                candidate_id: shared::ai_candidate::ENGLISH_FALLBACK_SECONDARY,
+                prediction_reading: String::new(),
+            }],
+            &correction,
+        );
+        assert_eq!(candidates.texts[0], "ようつべ");
+        assert_eq!(candidates.texts[2], "youtube");
+        assert_eq!(english_fallback_surface(&candidates), None);
     }
 }
