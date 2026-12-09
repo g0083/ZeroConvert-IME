@@ -120,6 +120,12 @@ import com.zeroconvert.ime.theme.toZeroConPalette
 import com.zeroconvert.ime.translation.TranslationEngine
 import com.zeroconvert.ime.translation.TranslationModelManager
 import com.zeroconvert.ime.translation.TranslationText
+import com.zeroconvert.ime.update.AppUpdateManager
+import com.zeroconvert.ime.update.AppUpdateNotifier
+import com.zeroconvert.ime.update.UpdateCheckResult
+import com.zeroconvert.ime.update.UpdateDownloadProgress
+import com.zeroconvert.ime.update.UpdateDownloadStage
+import android.Manifest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -132,9 +138,11 @@ import kotlin.math.roundToInt
 class MainActivity : ComponentActivity() {
 
     private val modelStatus = mutableStateOf("ZeroCon Model をロード中…")
+    private val requestedTabId = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedTabId.value = intent?.getStringExtra(AppUpdateNotifier.EXTRA_OPEN_TAB)
 
         CoroutineScope(Dispatchers.IO).launch {
             KanaKanjiConverter.ensureInitialized(applicationContext)
@@ -149,6 +157,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             MainScreen(
                 modelStatus = modelStatus.value,
+                requestedTabId = requestedTabId.value,
+                onRequestedTabConsumed = { requestedTabId.value = null },
                 onModelStatusChange = { modelStatus.value = it },
                 onEnableKeyboard = {
                     val intent = Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)
@@ -161,12 +171,22 @@ class MainActivity : ComponentActivity() {
             )
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(AppUpdateNotifier.EXTRA_OPEN_TAB)?.let { tab ->
+            requestedTabId.value = tab
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MainScreen(
     modelStatus: String,
+    requestedTabId: String? = null,
+    onRequestedTabConsumed: () -> Unit = {},
     onModelStatusChange: (String) -> Unit = {},
     onEnableKeyboard: () -> Unit,
     onSelectKeyboard: () -> Unit
@@ -191,6 +211,106 @@ fun MainScreen(
     var selectedTabIndex by rememberSaveable { mutableStateOf(0) }
     val palette = rememberZeroConPalette(appThemeMode)
     val mainScope = rememberCoroutineScope()
+
+    var updateCheckResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
+    var updateChecking by remember { mutableStateOf(false) }
+    var updateDownloading by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableStateOf<UpdateDownloadProgress?>(null) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+    var pendingInstallApk by remember { mutableStateOf<java.io.File?>(null) }
+    var needsInstallPermission by remember { mutableStateOf(false) }
+    var notificationPermissionGranted by remember {
+        mutableStateOf(AppUpdateNotifier.hasNotificationPermission(context))
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notificationPermissionGranted = granted
+        val available = updateCheckResult
+        if (granted && available != null && available.updateAvailable) {
+            AppUpdateNotifier.notifyIfNewVersion(context, available.latestVersion, available.releaseName)
+        }
+    }
+
+    fun triggerUpdateCheck(allowNotification: Boolean = true) {
+        if (updateChecking || updateDownloading) return
+        updateChecking = true
+        updateError = null
+        mainScope.launch {
+            val checked = AppUpdateManager.checkForUpdates(BuildConfig.VERSION_NAME)
+            checked.onSuccess { res ->
+                updateCheckResult = res
+                if (allowNotification && res.updateAvailable) {
+                    AppUpdateNotifier.notifyIfNewVersion(context, res.latestVersion, res.releaseName)
+                }
+            }.onFailure { err ->
+                updateError = err.message ?: "更新の確認に失敗しました"
+            }
+            updateChecking = false
+        }
+    }
+
+    fun triggerUpdateDownloadAndInstall() {
+        val available = updateCheckResult ?: return
+        if (updateDownloading) return
+        updateDownloading = true
+        updateError = null
+        needsInstallPermission = false
+        updateProgress = UpdateDownloadProgress(
+            stage = UpdateDownloadStage.DOWNLOADING,
+            downloadedBytes = 0L,
+            totalBytes = available.apkAsset?.size,
+            percent = 0
+        )
+        mainScope.launch {
+            val result = AppUpdateManager.downloadAndVerifyApk(context, available) { progress ->
+                updateProgress = progress
+            }
+            result.onSuccess { apkFile ->
+                updateDownloading = false
+                if (!AppUpdateManager.canRequestPackageInstalls(context)) {
+                    pendingInstallApk = apkFile
+                    needsInstallPermission = true
+                    updateProgress = null
+                } else {
+                    pendingInstallApk = null
+                    needsInstallPermission = false
+                    updateProgress = null
+                    AppUpdateManager.launchApkInstaller(context, apkFile).onFailure { err ->
+                        updateError = err.message ?: "インストーラーを起動できませんでした"
+                    }
+                }
+            }.onFailure { err ->
+                updateDownloading = false
+                updateProgress = null
+                updateError = err.message ?: "アップデートのダウンロードに失敗しました"
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        triggerUpdateCheck(allowNotification = true)
+    }
+
+    val updateLifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(updateLifecycleOwner, pendingInstallApk) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                notificationPermissionGranted = AppUpdateNotifier.hasNotificationPermission(context)
+                val apk = pendingInstallApk
+                if (apk != null && apk.isFile && AppUpdateManager.canRequestPackageInstalls(context)) {
+                    pendingInstallApk = null
+                    needsInstallPermission = false
+                    AppUpdateManager.launchApkInstaller(context, apk).onFailure { err ->
+                        updateError = err.message ?: "インストーラーを起動できませんでした"
+                    }
+                }
+            }
+        }
+        updateLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { updateLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(customThemeRevision) {
         customThemes = withContext(Dispatchers.IO) {
@@ -2506,6 +2626,130 @@ fun MainScreen(
             }
         }
 
+        SettingsSection("アップデート", palette) {
+            val res = updateCheckResult
+            val statusText = when {
+                updateError != null -> updateError!!
+                needsInstallPermission -> "APK の検証が完了しました。「不明なアプリのインストール」を許可するとインストールを開始します。"
+                updateChecking -> "新しいバージョンを確認しています…"
+                updateDownloading -> {
+                    val p = updateProgress
+                    when (p?.stage) {
+                        UpdateDownloadStage.VERIFYING -> "SHA-256 を検証しています…"
+                        UpdateDownloadStage.LAUNCHING -> "インストーラーを起動しています…"
+                        else -> {
+                            val dlMb = (p?.downloadedBytes ?: 0L) / (1024.0 * 1024.0)
+                            val totalBytes = p?.totalBytes
+                            if (totalBytes != null && totalBytes > 0L) {
+                                val totalMb = totalBytes / (1024.0 * 1024.0)
+                                val pct = p.percent ?: 0
+                                "ダウンロード中 %.1f MB / %.1f MB (%d%%)".format(dlMb, totalMb, pct)
+                            } else {
+                                "ダウンロード中 %.1f MB".format(dlMb)
+                            }
+                        }
+                    }
+                }
+                res == null -> "起動時に GitHub Releases から新しいバージョンを確認します。"
+                res.updateAvailable -> "新しいバージョン v${res.latestVersion} を利用できます。"
+                else -> "最新版（v${res.currentVersion}）を利用中です。"
+            }
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = statusText,
+                    color = if (updateError != null) androidx.compose.ui.graphics.Color(0xFFDC2626) else palette.textSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp
+                )
+                if (updateDownloading) {
+                    val pct = updateProgress?.percent
+                    if (pct != null) {
+                        LinearProgressIndicator(
+                            progress = (pct.coerceIn(0, 100) / 100f),
+                            modifier = Modifier.fillMaxWidth(),
+                            color = palette.primaryAccent,
+                            trackColor = palette.surfaceElevated
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = palette.primaryAccent,
+                            trackColor = palette.surfaceElevated
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SettingsSecondaryButton(
+                        text = if (updateChecking) "確認中…" else "更新を確認",
+                        palette = palette,
+                        enabled = !updateChecking && !updateDownloading,
+                        onClick = { triggerUpdateCheck(allowNotification = false) }
+                    )
+                    if (needsInstallPermission) {
+                        SettingsPrimaryButton(
+                            text = "インストール許可を開く",
+                            palette = palette,
+                            onClick = {
+                                context.startActivity(
+                                    AppUpdateManager.createUnknownSourcesSettingsIntent(context)
+                                )
+                            }
+                        )
+                    } else if (res?.updateAvailable == true && res.apkAsset != null) {
+                        SettingsPrimaryButton(
+                            text = if (updateDownloading) "ダウンロード中…" else "ダウンロードして更新",
+                            palette = palette,
+                            enabled = !updateChecking && !updateDownloading,
+                            onClick = { triggerUpdateDownloadAndInstall() }
+                        )
+                    }
+                }
+                if (res?.releaseUrl?.isNotBlank() == true) {
+                    TextButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse(res.releaseUrl))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                    ) {
+                        Text("GitHub リリースページを開く", fontSize = 12.sp)
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationPermissionGranted) {
+                    SettingsDivider(palette)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "新しい版を OS 通知で受け取るには通知の許可が必要です。",
+                            color = palette.textMuted,
+                            fontSize = 11.sp,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                        TextButton(
+                            onClick = {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        ) {
+                            Text("通知を許可", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
         // The list is shared with the Windows settings app: licenses/third-party.json.
         val licenseContext = LocalContext.current
         val licenseEntries = remember { LicenseNotices.entries(licenseContext) }
@@ -2678,9 +2922,19 @@ fun MainScreen(
                             selectedTabIndex = page
                         }
                 }
+                LaunchedEffect(requestedTabId) {
+                    val tabId = requestedTabId ?: return@LaunchedEffect
+                    val idx = SettingsTabs.indexOfFirst { it.id == tabId }
+                    if (idx >= 0) {
+                        selectedTabIndex = idx
+                        pagerState.scrollToPage(idx)
+                    }
+                    onRequestedTabConsumed()
+                }
                 SettingsSyncedTabBar(
                     pagerState = pagerState,
-                    palette = palette
+                    palette = palette,
+                    badgedTabIds = if (updateCheckResult?.updateAvailable == true) setOf("about") else emptySet()
                 )
                 HorizontalPager(
                     state = pagerState,
@@ -2843,7 +3097,8 @@ fun MainScreen(
 @Composable
 private fun SettingsSyncedTabBar(
     pagerState: PagerState,
-    palette: ZeroConPalette
+    palette: ZeroConPalette,
+    badgedTabIds: Set<String> = emptySet()
 ) {
     val scope = rememberCoroutineScope()
     var pendingTabTarget by remember { mutableStateOf<Int?>(null) }
@@ -2856,6 +3111,7 @@ private fun SettingsSyncedTabBar(
         tabs = SettingsTabs,
         currentIndex = activeTabIndex,
         palette = palette,
+        badgedTabIds = badgedTabIds,
         onSelected = { index ->
             val target = index.coerceIn(SettingsTabs.indices)
             if (target != activeTabIndex) {

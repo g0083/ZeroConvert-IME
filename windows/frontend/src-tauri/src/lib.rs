@@ -600,10 +600,37 @@ async fn check_for_updates() -> Result<updater::UpdateCheckResponse, String> {
 }
 
 #[tauri::command]
-async fn start_update() -> Result<updater::UpdateStartResponse, String> {
-    updater::download_and_launch_update()
-        .await
-        .map_err(|error| error.to_string())
+async fn start_update(app: tauri::AppHandle) -> Result<updater::UpdateStartResponse, String> {
+    use tauri::Emitter as _;
+    updater::download_and_launch_update(|progress| {
+        let _ = app.emit("update-progress", progress);
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn notify_update_available(
+    window: tauri::Window,
+    latest_version: String,
+    release_name: Option<String>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    let hwnd_raw = window
+        .hwnd()
+        .map(|hwnd| hwnd.0 as isize)
+        .unwrap_or(0);
+    #[cfg(not(windows))]
+    let hwnd_raw: isize = {
+        let _ = &window;
+        0
+    };
+    updater::show_windows_update_notification(
+        hwnd_raw,
+        &latest_version,
+        release_name.as_deref(),
+    )
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -1116,6 +1143,7 @@ pub fn run() {
             get_default_romaji_rows,
             check_for_updates,
             start_update,
+            notify_update_available,
             take_update_install_result,
             restart_server,
             reset_learning_history,

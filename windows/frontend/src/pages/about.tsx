@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { ShieldCheck, Zap } from "lucide-react";
+import { ExternalLink, ShieldCheck, Zap } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import licenses from "../../../../licenses/third-party.json";
 import useTermsText from "../../../deployment/USE-TERMS.txt?raw";
 import apacheText from "../../../deployment/LICENSE-Apache-2.0.txt?raw";
@@ -12,7 +13,7 @@ import sudachiLegalText from "../../../../data/dictionary/AdditionalDictionaryNo
 import wikidataText from "../../../../data/dictionary/AdditionalDictionaryNotices/Wikidata.txt?raw";
 import { Button } from "@/components/ui/button";
 import { SettingsRow, SettingsSection } from "@/components/settings-section";
-import { useUpdates } from "@/components/update-provider";
+import { useUpdates, type UpdateProgress } from "@/components/update-provider";
 import { ZeroConvertLogo } from "@/components/zeroconvert-logo";
 
 const fullTexts: Record<string, { label: string; text: string }> = {
@@ -29,11 +30,34 @@ const fullTexts: Record<string, { label: string; text: string }> = {
     llvm: { label: "LLVM（Apache-2.0）", text: apacheText },
 };
 
+function formatMegabytes(bytes: number): string {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatProgressLabel(progress: UpdateProgress): string {
+    if (progress.stage === "verifying") {
+        return "SHA-256 を検証中…";
+    }
+    if (progress.stage === "launching") {
+        return "インストーラーを起動中…";
+    }
+    if (progress.total_bytes && progress.total_bytes > 0) {
+        const pct = progress.percent ?? Math.min(100, Math.floor((progress.downloaded_bytes * 100) / progress.total_bytes));
+        return `ダウンロード中 ${formatMegabytes(progress.downloaded_bytes)} / ${formatMegabytes(progress.total_bytes)}（${pct}%）`;
+    }
+    if (progress.downloaded_bytes > 0) {
+        return `ダウンロード中 ${formatMegabytes(progress.downloaded_bytes)}`;
+    }
+    return "ダウンロードを準備中…";
+}
+
 export const About = () => {
-    const { version, result, status, error, check, start } = useUpdates();
+    const { version, result, progress, status, error, check, start } = useUpdates();
     const [selectedFullText, setSelectedFullText] = useState<string>("apache");
     const busy = status === "checking" || status === "starting";
     const currentVersion = version ?? result?.current_version ?? null;
+    const progressPercent = progress?.percent ?? 0;
+
     return (
         <div className="settings-content space-y-6 max-w-4xl pb-8">
             <div className="flex items-center gap-4 p-5 rounded-2xl border border-border/80 bg-card/60 shadow-xs">
@@ -54,23 +78,48 @@ export const About = () => {
             <SettingsSection title="アップデート">
                 <SettingsRow
                     label="バージョンと更新"
-                    description="起動時に新しいバージョンを確認します。アップデートの完了後、アプリを再起動すると適用されます。"
+                    description="起動時に新しいバージョンを確認し、更新がある場合は通知します。インストーラーの SHA-256 検証後に更新を開始します。"
                 >
-                    <div className="settings-actions justify-end">
+                    <div className="settings-actions justify-end flex-wrap">
                         <Button variant="outline" onClick={() => void check()} disabled={busy || status === "launched"}>
                             {status === "checking" ? "確認中…" : "更新を確認"}
                         </Button>
+                        {result?.release_url && (
+                            <Button
+                                variant="outline"
+                                onClick={() => void openUrl(result.release_url)}
+                            >
+                                <ExternalLink className="size-3.5 mr-1.5" />
+                                リリースページ
+                            </Button>
+                        )}
                         {result?.update_available && (
                             <Button onClick={() => void start()} disabled={busy || status === "launched"}>
-                                {status === "starting" ? "アップデートを開始中…" : status === "launched" ? "開始済み" : "アップデート"}
+                                {status === "starting" ? "ダウンロード中…" : status === "launched" ? "開始済み" : "ダウンロードして更新"}
                             </Button>
                         )}
                     </div>
                 </SettingsRow>
+                {status === "starting" && progress && (
+                    <div className="px-4 pb-3 space-y-1.5" role="status" aria-live="polite">
+                        <div className="flex items-center justify-between text-xs text-muted-foreground">
+                            <span>{formatProgressLabel(progress)}</span>
+                            {progress.percent !== null && (
+                                <span className="font-mono">{progressPercent}%</span>
+                            )}
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                            <div
+                                className="h-full bg-primary transition-all duration-150"
+                                style={{ width: `${Math.max(4, Math.min(100, progressPercent))}%` }}
+                            />
+                        </div>
+                    </div>
+                )}
                 {(error || status === "launched" || result) && (
                     <p className={`px-4 pb-3 text-xs ${error ? "text-destructive" : "settings-description"}`} role={error ? "alert" : "status"}>
                         {error ? error
-                            : status === "launched" ? "アップデートを開始しました。完了までお待ちください。"
+                            : status === "launched" ? "インストーラーを起動しました。案内に従って完了してください。"
                             : result?.update_available ? `新しいバージョン v${result.latest_version} を利用できます。`
                             : "最新版を利用中です。"}
                     </p>

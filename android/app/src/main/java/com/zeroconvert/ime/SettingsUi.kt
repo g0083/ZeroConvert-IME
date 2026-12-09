@@ -578,7 +578,8 @@ fun SettingsTabBar(
     currentIndex: Int,
     palette: ZeroConPalette,
     onSelected: (index: Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    badgedTabIds: Set<String> = emptySet()
 ) {
     // 上部の横スライドタブ。すでに見えているタブでは手動スクロール位置を維持し、
     // スワイプ等で画面外のタブへ移ったときだけ最小限スクロールして表示する。
@@ -650,6 +651,16 @@ fun SettingsTabBar(
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1
                     )
+                    if (tab.id in badgedTabIds) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(
+                                    color = if (selected) palette.onAccent else Color(0xFFDC2626),
+                                    shape = androidx.compose.foundation.shape.CircleShape
+                                )
+                        )
+                    }
                 }
             }
         }

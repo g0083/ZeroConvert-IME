@@ -8,17 +8,20 @@ use std::{
     fs,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(not(windows))]
 use std::process::Command;
 
 const DEFAULT_RELEASE_API_URL: &str =
-    "https://api.github.com/repos/batao9/azooKey-Windows/releases/latest";
+    "https://api.github.com/repos/g0083/ZeroConvert-IME/releases/latest";
+const DEFAULT_RELEASES_LIST_API_URL: &str =
+    "https://api.github.com/repos/g0083/ZeroConvert-IME/releases?per_page=20";
 const RELEASE_API_URL_ENV: &str = "AZOOKEY_UPDATE_RELEASE_API_URL";
 const CURRENT_VERSION_ENV: &str = "AZOOKEY_UPDATE_CURRENT_VERSION";
-const INSTALLER_ASSET_NAME: &str = "azookey-setup.exe";
+const LEGACY_INSTALLER_ASSET_NAME: &str = "azookey-setup.exe";
+const ZEROCONVERT_INSTALLER_ASSET_NAME: &str = "zeroconvert-setup.exe";
 const UPDATE_DOWNLOAD_STAGING_PREFIX: &str = "azookey-update-";
 const SHA256SUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
 const UPDATE_HELPER_EXE_NAME: &str = "azookey-updater-helper.exe";
@@ -29,6 +32,7 @@ const UPDATE_RESULT_REGISTRY_KEY: &str = r"Software\Azookey";
 const UPDATE_RESULT_REGISTRY_VALUE: &str = "UpdateResultJson";
 const PENDING_UPDATE_REQUEST_REGISTRY_VALUE: &str = "PendingUpdateRequestId";
 const BUILD_VERSION: &str = env!("AZOOKEY_BUILD_VERSION");
+const PROTECTED_INSTALL_DIR_NAMES: &[&str] = &["ZeroConvert IME", "Azookey"];
 
 #[cfg(windows)]
 fn reject_reparse_point(path: &Path, label: &str) -> Result<()> {
@@ -56,38 +60,44 @@ fn protected_install_directory(executable: &Path) -> Result<PathBuf> {
             .context("failed to resolve Program Files")?;
     let program_files_string = unsafe { raw_program_files.to_string() };
     unsafe { CoTaskMemFree(Some(raw_program_files.0.cast())) };
-    let expected =
-        PathBuf::from(program_files_string.context("Program Files is not valid UTF-16")?)
-            .join("Azookey");
-    reject_reparse_point(&expected, "expected Azookey install directory")?;
+    let program_files = PathBuf::from(
+        program_files_string.context("Program Files is not valid UTF-16")?,
+    );
 
     let install_dir = executable
         .parent()
         .ok_or_else(|| anyhow!("updater executable has no parent"))?;
     reject_reparse_point(install_dir, "updater install directory")?;
-
-    let expected = fs::canonicalize(&expected).with_context(|| {
-        format!(
-            "failed to canonicalize expected Azookey install directory: {}",
-            expected.display()
-        )
-    })?;
     let actual = fs::canonicalize(install_dir).with_context(|| {
         format!(
             "failed to canonicalize updater install directory: {}",
             install_dir.display()
         )
     })?;
-    if !actual
-        .to_string_lossy()
-        .eq_ignore_ascii_case(&expected.to_string_lossy())
-    {
-        return Err(anyhow!(
-            "updater executable is outside the protected install directory: {}",
-            actual.display()
-        ));
+
+    for dir_name in PROTECTED_INSTALL_DIR_NAMES {
+        let candidate = program_files.join(dir_name);
+        if !candidate.exists() {
+            continue;
+        }
+        reject_reparse_point(&candidate, "expected install directory")?;
+        let expected = fs::canonicalize(&candidate).with_context(|| {
+            format!(
+                "failed to canonicalize expected install directory: {}",
+                candidate.display()
+            )
+        })?;
+        if actual
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&expected.to_string_lossy())
+        {
+            return Ok(actual);
+        }
     }
-    Ok(actual)
+
+    Err(anyhow!(
+        "自動アップデートはインストール版（Program Files\\ZeroConvert IME）でのみ実行できます。リリースページからインストーラーをダウンロードして更新してください。"
+    ))
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -95,6 +105,8 @@ struct ReleaseAsset {
     name: String,
     #[serde(default)]
     browser_download_url: String,
+    #[serde(default)]
+    size: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -104,6 +116,13 @@ struct GithubRelease {
     name: String,
     #[serde(default)]
     html_url: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
     assets: Vec<ReleaseAsset>,
 }
 
@@ -114,7 +133,18 @@ pub struct UpdateCheckResponse {
     pub latest_tag: String,
     pub release_name: String,
     pub release_url: String,
+    pub release_notes: String,
+    pub installer_asset_name: Option<String>,
+    pub installer_size: Option<u64>,
     pub update_available: bool,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct UpdateProgressEvent {
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: Option<u8>,
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
@@ -149,9 +179,11 @@ struct UpdateResultTarget {
     request_id: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ReleaseAssets {
+    installer_name: String,
     installer_url: String,
+    installer_size: Option<u64>,
     sha256sums_url: String,
 }
 
@@ -160,25 +192,41 @@ pub async fn check_for_updates() -> Result<UpdateCheckResponse> {
     update_check_response(&release)
 }
 
-pub async fn download_and_launch_update() -> Result<UpdateStartResponse> {
-    download_and_launch_update_impl(false).await
+pub async fn download_and_launch_update<F>(on_progress: F) -> Result<UpdateStartResponse>
+where
+    F: FnMut(UpdateProgressEvent),
+{
+    download_and_launch_update_impl(false, on_progress).await
 }
 
 pub async fn download_and_launch_update_for_integration_test() -> Result<UpdateStartResponse> {
-    download_and_launch_update_impl(true).await
+    download_and_launch_update_impl(true, |_| {}).await
 }
 
-async fn download_and_launch_update_impl(silent_installer: bool) -> Result<UpdateStartResponse> {
+async fn download_and_launch_update_impl<F>(
+    silent_installer: bool,
+    mut on_progress: F,
+) -> Result<UpdateStartResponse>
+where
+    F: FnMut(UpdateProgressEvent),
+{
     let release = fetch_latest_release().await?;
     let check = update_check_response(&release)?;
     if !check.update_available {
         return Err(anyhow!("利用可能な更新はありません"));
     }
 
-    let assets = select_release_assets(&release.assets)?;
+    let assets = select_release_assets(&release)?;
     let client = http_client()?;
+    on_progress(UpdateProgressEvent {
+        stage: "downloading".to_string(),
+        downloaded_bytes: 0,
+        total_bytes: assets.installer_size,
+        percent: Some(0),
+    });
+
     let sha256sums = download_text(&client, &assets.sha256sums_url).await?;
-    let expected_hash = parse_sha256sum(&sha256sums, INSTALLER_ASSET_NAME)?;
+    let expected_hash = parse_sha256sum(&sha256sums, &assets.installer_name)?;
 
     let staging_dir = updater_staging_dir()?;
     fs::create_dir_all(&staging_dir).with_context(|| {
@@ -187,23 +235,45 @@ async fn download_and_launch_update_impl(silent_installer: bool) -> Result<Updat
             staging_dir.display()
         )
     })?;
-    let installer_path = staging_dir.join(INSTALLER_ASSET_NAME);
-    let actual_hash =
-        match download_file_with_sha256(&client, &assets.installer_url, &installer_path).await {
-            Ok(hash) => hash,
-            Err(error) => {
-                cleanup_owned_update_staging(&installer_path);
-                return Err(error);
-            }
-        };
+    let installer_path = staging_dir.join(&assets.installer_name);
+    let actual_hash = match download_file_with_sha256(
+        &client,
+        &assets.installer_url,
+        &installer_path,
+        assets.installer_size,
+        &mut on_progress,
+    )
+    .await
+    {
+        Ok(hash) => hash,
+        Err(error) => {
+            cleanup_owned_update_staging(&installer_path);
+            return Err(error);
+        }
+    };
+
+    on_progress(UpdateProgressEvent {
+        stage: "verifying".to_string(),
+        downloaded_bytes: assets.installer_size.unwrap_or(0),
+        total_bytes: assets.installer_size,
+        percent: Some(100),
+    });
+
     if !hashes_match(&expected_hash, &actual_hash) {
         cleanup_owned_update_staging(&installer_path);
         return Err(anyhow!(
-            "installer hash mismatch: expected {}, actual {}",
+            "インストーラーの SHA-256 検証に失敗しました: expected {}, actual {}",
             expected_hash,
             actual_hash
         ));
     }
+
+    on_progress(UpdateProgressEvent {
+        stage: "launching".to_string(),
+        downloaded_bytes: assets.installer_size.unwrap_or(0),
+        total_bytes: assets.installer_size,
+        percent: Some(100),
+    });
 
     let launch_result = (|| -> Result<(PathBuf, PathBuf)> {
         let result_path = update_result_path()?;
@@ -238,6 +308,92 @@ async fn download_and_launch_update_impl(silent_installer: bool) -> Result<Updat
         install_log_path: install_log_path.display().to_string(),
         launched: true,
     })
+}
+
+#[cfg(windows)]
+pub fn show_windows_update_notification(
+    hwnd_raw: isize,
+    latest_version: &str,
+    release_name: Option<&str>,
+) -> Result<()> {
+    use std::ffi::OsStr;
+    use std::mem::size_of;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::Shell::{
+            Shell_NotifyIconW, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+            NOTIFYICONDATAW,
+        },
+    };
+
+    if hwnd_raw == 0 {
+        return Ok(());
+    }
+
+    fn write_wide_slice(dest: &mut [u16], text: &str) {
+        dest.fill(0);
+        let encoded: Vec<u16> = OsStr::new(text).encode_wide().collect();
+        let copy_len = encoded.len().min(dest.len().saturating_sub(1));
+        dest[..copy_len].copy_from_slice(&encoded[..copy_len]);
+    }
+
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    let icon_id: u32 = 0x5A43_0001;
+    let title = "ZeroCon IME の更新があります";
+    let body = match release_name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) if !name.contains(latest_version) => format!(
+            "新しいバージョン v{latest_version}（{name}）を利用できます。設定画面の「ZeroConについて」から更新できます。"
+        ),
+        _ => format!(
+            "新しいバージョン v{latest_version} を利用できます。設定画面の「ZeroConについて」から更新できます。"
+        ),
+    };
+
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: icon_id,
+        uFlags: NIF_TIP | NIF_INFO,
+        dwInfoFlags: NIIF_INFO,
+        ..Default::default()
+    };
+    write_wide_slice(&mut data.szTip, "ZeroCon IME");
+    write_wide_slice(&mut data.szInfoTitle, title);
+    write_wide_slice(&mut data.szInfo, &body);
+
+    unsafe {
+        let added = Shell_NotifyIconW(NIM_ADD, &data).as_bool();
+        if !added {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
+    }
+
+    // Remove the temporary tray icon once the OS toast has been handed off to
+    // the Windows notification center.
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(12));
+        let remove_data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: HWND(hwnd_raw as *mut core::ffi::c_void),
+            uID: icon_id,
+            ..Default::default()
+        };
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &remove_data);
+        }
+    });
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn show_windows_update_notification(
+    _hwnd_raw: isize,
+    _latest_version: &str,
+    _release_name: Option<&str>,
+) -> Result<()> {
+    Ok(())
 }
 
 pub fn take_update_install_result() -> Result<Option<UpdateInstallResult>> {
@@ -302,8 +458,36 @@ fn normalize_update_install_result(result: &mut UpdateInstallResult) {
     }
 }
 
+fn pick_best_windows_release(releases: &[GithubRelease]) -> Option<GithubRelease> {
+    let mut best: Option<(Version, GithubRelease)> = None;
+    for release in releases {
+        if release.draft || release.prerelease {
+            continue;
+        }
+        let Ok(normalized) = normalize_version(&release.tag_name) else {
+            continue;
+        };
+        let Ok(version) = parse_version(&normalized) else {
+            continue;
+        };
+        if select_release_assets(release).is_err() {
+            continue;
+        }
+        match &best {
+            Some((best_version, _)) if &version <= best_version => {}
+            _ => best = Some((version, release.clone())),
+        }
+    }
+    best.map(|(_, release)| release)
+}
+
 async fn fetch_latest_release() -> Result<GithubRelease> {
-    let url = release_api_url();
+    let custom_url = env::var(RELEASE_API_URL_ENV)
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let url = custom_url
+        .clone()
+        .unwrap_or_else(|| DEFAULT_RELEASE_API_URL.to_string());
     let client = http_client()?;
     let response = client
         .get(&url)
@@ -313,19 +497,42 @@ async fn fetch_latest_release() -> Result<GithubRelease> {
         .error_for_status()
         .with_context(|| format!("latest release request failed: {url}"))?;
 
-    response
+    let latest = response
         .json::<GithubRelease>()
         .await
-        .context("failed to parse latest release response")
+        .context("failed to parse latest release response")?;
+
+    if custom_url.is_some()
+        || (normalize_version(&latest.tag_name).is_ok() && select_release_assets(&latest).is_ok())
+    {
+        return Ok(latest);
+    }
+
+    let list_response = client
+        .get(DEFAULT_RELEASES_LIST_API_URL)
+        .send()
+        .await
+        .with_context(|| format!("failed to request releases list: {DEFAULT_RELEASES_LIST_API_URL}"))?
+        .error_for_status()
+        .with_context(|| format!("releases list request failed: {DEFAULT_RELEASES_LIST_API_URL}"))?;
+    let releases = list_response
+        .json::<Vec<GithubRelease>>()
+        .await
+        .context("failed to parse releases list response")?;
+
+    pick_best_windows_release(&releases).ok_or_else(|| {
+        anyhow!("Windows インストーラーを含む公開リリースが見つかりませんでした")
+    })
 }
 
 fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
-        .user_agent("azookey-windows-updater")
+        .user_agent("zeroconvert-ime-updater")
         .build()
         .context("failed to build HTTP client")
 }
 
+#[cfg(test)]
 fn release_api_url() -> String {
     env::var(RELEASE_API_URL_ENV)
         .ok()
@@ -349,6 +556,7 @@ fn update_check_response(release: &GithubRelease) -> Result<UpdateCheckResponse>
     let latest_version = normalize_version(&release.tag_name)?;
     let current = parse_version(&current_version)?;
     let latest = parse_version(&latest_version)?;
+    let assets = select_release_assets(release).ok();
 
     Ok(UpdateCheckResponse {
         current_version,
@@ -356,6 +564,9 @@ fn update_check_response(release: &GithubRelease) -> Result<UpdateCheckResponse>
         latest_tag: release.tag_name.clone(),
         release_name: release.name.clone(),
         release_url: release.html_url.clone(),
+        release_notes: release.body.clone(),
+        installer_asset_name: assets.as_ref().map(|a| a.installer_name.clone()),
+        installer_size: assets.as_ref().and_then(|a| a.installer_size),
         update_available: latest > current,
     })
 }
@@ -372,11 +583,62 @@ fn parse_version(value: &str) -> Result<Version> {
         .with_context(|| format!("invalid version: {value}"))
 }
 
-fn select_release_assets(assets: &[ReleaseAsset]) -> Result<ReleaseAssets> {
-    let installer = find_asset_download_url(assets, INSTALLER_ASSET_NAME)?;
-    let sha256sums = find_asset_download_url(assets, SHA256SUMS_ASSET_NAME)?;
+fn find_installer_asset<'a>(release: &'a GithubRelease) -> Result<&'a ReleaseAsset> {
+    let normalized_tag = release.tag_name.trim();
+    let normalized_ver = normalize_version(normalized_tag).ok();
+
+    let mut exact_candidates = Vec::new();
+    if !normalized_tag.is_empty() {
+        exact_candidates.push(format!("ZeroConvert-IME-setup-{normalized_tag}.exe"));
+    }
+    if let Some(ver) = &normalized_ver {
+        exact_candidates.push(format!("ZeroConvert-IME-setup-v{ver}.exe"));
+    }
+    exact_candidates.push(ZEROCONVERT_INSTALLER_ASSET_NAME.to_string());
+    exact_candidates.push(LEGACY_INSTALLER_ASSET_NAME.to_string());
+
+    for expected in &exact_candidates {
+        if let Some(asset) = release
+            .assets
+            .iter()
+            .find(|asset| asset.name.eq_ignore_ascii_case(expected))
+        {
+            if asset.browser_download_url.trim().is_empty() {
+                return Err(anyhow!(
+                    "release asset has no download URL: {}",
+                    asset.name
+                ));
+            }
+            return Ok(asset);
+        }
+    }
+
+    if let Some(asset) = release.assets.iter().find(|asset| {
+        let lower = asset.name.to_ascii_lowercase();
+        lower.starts_with("zeroconvert-ime-setup-") && lower.ends_with(".exe")
+    }) {
+        if asset.browser_download_url.trim().is_empty() {
+            return Err(anyhow!(
+                "release asset has no download URL: {}",
+                asset.name
+            ));
+        }
+        return Ok(asset);
+    }
+
+    Err(anyhow!(
+        "release asset not found: ZeroConvert-IME-setup-{}.exe",
+        normalized_tag
+    ))
+}
+
+fn select_release_assets(release: &GithubRelease) -> Result<ReleaseAssets> {
+    let installer = find_installer_asset(release)?;
+    let sha256sums = find_asset_download_url(&release.assets, SHA256SUMS_ASSET_NAME)?;
     Ok(ReleaseAssets {
-        installer_url: installer.to_string(),
+        installer_name: installer.name.clone(),
+        installer_url: installer.browser_download_url.clone(),
+        installer_size: installer.size,
         sha256sums_url: sha256sums.to_string(),
     })
 }
@@ -405,11 +667,16 @@ async fn download_text(client: &reqwest::Client, url: &str) -> Result<String> {
         .with_context(|| format!("failed to read text response: {url}"))
 }
 
-async fn download_file_with_sha256(
+async fn download_file_with_sha256<F>(
     client: &reqwest::Client,
     url: &str,
     destination: &Path,
-) -> Result<String> {
+    expected_size: Option<u64>,
+    on_progress: &mut F,
+) -> Result<String>
+where
+    F: FnMut(UpdateProgressEvent),
+{
     cleanup_download_paths(destination);
     let mut response = client
         .get(url)
@@ -418,10 +685,15 @@ async fn download_file_with_sha256(
         .with_context(|| format!("failed to download {url}"))?
         .error_for_status()
         .with_context(|| format!("download failed: {url}"))?;
+    let total_bytes = response.content_length().or(expected_size);
     let partial = partial_download_path(destination);
     let mut file = fs::File::create(&partial)
         .with_context(|| format!("failed to create installer: {}", partial.display()))?;
     let mut hasher = Sha256::new();
+    let mut downloaded_bytes: u64 = 0;
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_percent: Option<u8> = None;
+
     while let Some(chunk) = response
         .chunk()
         .await
@@ -430,10 +702,31 @@ async fn download_file_with_sha256(
         hasher.update(&chunk);
         file.write_all(&chunk)
             .with_context(|| format!("failed to write installer: {}", partial.display()))?;
+        downloaded_bytes = downloaded_bytes.saturating_add(chunk.len() as u64);
+        let percent = total_bytes
+            .filter(|&total| total > 0)
+            .map(|total| ((downloaded_bytes.saturating_mul(100)) / total).min(100) as u8);
+        if last_emit.elapsed() >= Duration::from_millis(120) || percent != last_percent {
+            on_progress(UpdateProgressEvent {
+                stage: "downloading".to_string(),
+                downloaded_bytes,
+                total_bytes,
+                percent,
+            });
+            last_emit = Instant::now();
+            last_percent = percent;
+        }
     }
     file.flush()
         .with_context(|| format!("failed to flush installer: {}", partial.display()))?;
     drop(file);
+
+    on_progress(UpdateProgressEvent {
+        stage: "downloading".to_string(),
+        downloaded_bytes,
+        total_bytes: total_bytes.or(Some(downloaded_bytes)),
+        percent: Some(100),
+    });
 
     let digest = hasher.finalize();
     let hash = format_sha256(&digest);
@@ -451,8 +744,19 @@ fn cleanup_download_paths(destination: &Path) {
     let _ = fs::remove_file(partial_download_path(destination));
 }
 
+fn is_safe_installer_filename(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && name.to_ascii_lowercase().ends_with(".exe")
+}
+
 fn is_owned_update_staging_installer(installer_path: &Path) -> bool {
-    if installer_path.file_name() != Some(std::ffi::OsStr::new(INSTALLER_ASSET_NAME)) {
+    let Some(file_name) = installer_path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !is_safe_installer_filename(file_name) {
         return false;
     }
     let Some(staging_dir) = installer_path.parent() else {
@@ -504,7 +808,7 @@ fn parse_sha256sum(contents: &str, filename: &str) -> Result<String> {
         let Some(name) = parts.next() else {
             continue;
         };
-        if name.trim_start_matches('*') == filename {
+        if name.trim_start_matches('*').eq_ignore_ascii_case(filename) {
             if hash.len() == 64 && hash.chars().all(|ch| ch.is_ascii_hexdigit()) {
                 return Ok(hash.to_ascii_lowercase());
             }
@@ -1130,7 +1434,7 @@ fn execute_verified_installer(
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     let protected_installer_path = protected_staging_dir.join(format!(
-        ".azookey-setup-verified-{}-{nonce}.exe",
+        ".zeroconvert-setup-verified-{}-{nonce}.exe",
         process::id()
     ));
     let protected_install_log_path = protected_staging_dir.join(format!(
@@ -1265,7 +1569,7 @@ fn execute_verified_installer(
     _install_log_path: &Path,
     _silent: bool,
 ) -> Result<InstallerExecution> {
-    Err(anyhow!("the Azookey updater helper is Windows-only"))
+    Err(anyhow!("the ZeroConvert IME updater helper is Windows-only"))
 }
 
 fn helper_result(args: &InstallerHelperArgs) -> UpdateInstallResult {
@@ -1399,44 +1703,62 @@ mod tests {
     }
 
     fn release(tag_name: &str) -> GithubRelease {
+        let installer_name = format!("ZeroConvert-IME-setup-{tag_name}.exe");
         GithubRelease {
             tag_name: tag_name.to_string(),
             name: format!("Release {tag_name}"),
             html_url: "https://example.test/release".to_string(),
+            body: "Release notes".to_string(),
+            draft: false,
+            prerelease: false,
             assets: vec![
                 ReleaseAsset {
-                    name: INSTALLER_ASSET_NAME.to_string(),
-                    browser_download_url: "https://example.test/azookey-setup.exe".to_string(),
+                    name: installer_name.clone(),
+                    browser_download_url: format!("https://example.test/{installer_name}"),
+                    size: Some(65_000_000),
                 },
                 ReleaseAsset {
                     name: SHA256SUMS_ASSET_NAME.to_string(),
                     browser_download_url: "https://example.test/SHA256SUMS.txt".to_string(),
+                    size: Some(316),
                 },
             ],
         }
     }
 
     #[test]
+    fn default_release_api_points_to_zeroconvert_ime() {
+        assert_eq!(
+            DEFAULT_RELEASE_API_URL,
+            "https://api.github.com/repos/g0083/ZeroConvert-IME/releases/latest"
+        );
+    }
+
+    #[test]
     fn compares_versions_with_v_prefix() {
         let _env = EnvGuard::new();
         unsafe {
-            env::set_var(CURRENT_VERSION_ENV, "0.1.0-batao.2");
+            env::set_var(CURRENT_VERSION_ENV, "0.10.0");
         }
 
-        let response = update_check_response(&release("v0.1.0-batao.3")).unwrap();
+        let response = update_check_response(&release("v0.11.0")).unwrap();
 
         assert!(response.update_available);
-        assert_eq!(response.latest_version, "0.1.0-batao.3");
+        assert_eq!(response.latest_version, "0.11.0");
+        assert_eq!(
+            response.installer_asset_name.as_deref(),
+            Some("ZeroConvert-IME-setup-v0.11.0.exe")
+        );
     }
 
     #[test]
     fn reports_no_update_for_same_version() {
         let _env = EnvGuard::new();
         unsafe {
-            env::set_var(CURRENT_VERSION_ENV, "0.1.0-batao.3");
+            env::set_var(CURRENT_VERSION_ENV, "0.10.0");
         }
 
-        let response = update_check_response(&release("v0.1.0-batao.3")).unwrap();
+        let response = update_check_response(&release("v0.10.0")).unwrap();
 
         assert!(!response.update_available);
     }
@@ -1457,10 +1779,10 @@ mod tests {
     fn validation_build_does_not_downgrade_to_its_base_release() {
         let _env = EnvGuard::new();
         unsafe {
-            env::set_var(CURRENT_VERSION_ENV, "0.1.0-batao.11.dev.1842.gd1525a6b");
+            env::set_var(CURRENT_VERSION_ENV, "0.10.1-dev.1842.gd1525a6b");
         }
 
-        let response = update_check_response(&release("v0.1.0-batao.11")).unwrap();
+        let response = update_check_response(&release("v0.10.0")).unwrap();
 
         assert!(!response.update_available);
     }
@@ -1469,80 +1791,123 @@ mod tests {
     fn validation_build_updates_to_the_next_release() {
         let _env = EnvGuard::new();
         unsafe {
-            env::set_var(CURRENT_VERSION_ENV, "0.1.0-batao.11.dev.1842.gd1525a6b");
+            env::set_var(CURRENT_VERSION_ENV, "0.10.1-dev.1842.gd1525a6b");
         }
 
-        let response = update_check_response(&release("v0.1.0-batao.12")).unwrap();
+        let response = update_check_response(&release("v0.10.1")).unwrap();
 
         assert!(response.update_available);
     }
 
     #[test]
-    fn validation_build_from_a_stable_base_updates_to_the_next_patch_release() {
-        let _env = EnvGuard::new();
-        unsafe {
-            env::set_var(CURRENT_VERSION_ENV, "1.0.1-dev.1842.gd1525a6b");
-        }
+    fn selects_zeroconvert_versioned_release_assets() {
+        let assets = select_release_assets(&release("v0.10.0")).unwrap();
 
-        let response = update_check_response(&release("v1.0.1")).unwrap();
-
-        assert!(response.update_available);
-    }
-
-    #[test]
-    fn selects_required_release_assets() {
-        let assets = select_release_assets(&release("v0.1.0").assets).unwrap();
-
+        assert_eq!(assets.installer_name, "ZeroConvert-IME-setup-v0.10.0.exe");
         assert_eq!(
             assets.installer_url,
-            "https://example.test/azookey-setup.exe"
+            "https://example.test/ZeroConvert-IME-setup-v0.10.0.exe"
         );
         assert_eq!(assets.sha256sums_url, "https://example.test/SHA256SUMS.txt");
     }
 
     #[test]
-    fn rejects_missing_release_asset() {
-        let err = select_release_assets(&[]).unwrap_err();
+    fn picks_best_windows_release_skipping_site_and_model_tags() {
+        let site_release = GithubRelease {
+            tag_name: "site-202612081709-2d1a1f5".to_string(),
+            name: "Web demo".to_string(),
+            html_url: "https://example.test/site".to_string(),
+            body: String::new(),
+            draft: false,
+            prerelease: false,
+            assets: vec![],
+        };
+        let model_release = GithubRelease {
+            tag_name: "models-v4.5".to_string(),
+            name: "Models".to_string(),
+            html_url: "https://example.test/models".to_string(),
+            body: String::new(),
+            draft: false,
+            prerelease: false,
+            assets: vec![],
+        };
+        let app_v10 = release("v0.10.0");
+        let app_v11 = release("v0.11.0");
+        let draft_v12 = GithubRelease {
+            draft: true,
+            ..release("v0.12.0")
+        };
 
-        assert!(err.to_string().contains(INSTALLER_ASSET_NAME));
+        let best = pick_best_windows_release(&[
+            site_release,
+            model_release,
+            app_v10,
+            app_v11,
+            draft_v12,
+        ])
+        .unwrap();
+
+        assert_eq!(best.tag_name, "v0.11.0");
+    }
+
+    #[test]
+    fn rejects_missing_release_asset() {
+        let empty = GithubRelease {
+            assets: vec![],
+            ..release("v0.10.0")
+        };
+        let err = select_release_assets(&empty).unwrap_err();
+
+        assert!(err.to_string().contains("ZeroConvert-IME-setup-v0.10.0.exe"));
     }
 
     #[test]
     fn rejects_missing_hash_asset() {
-        let assets = vec![ReleaseAsset {
-            name: INSTALLER_ASSET_NAME.to_string(),
-            browser_download_url: "https://example.test/azookey-setup.exe".to_string(),
-        }];
+        let no_hash = GithubRelease {
+            assets: vec![ReleaseAsset {
+                name: "ZeroConvert-IME-setup-v0.10.0.exe".to_string(),
+                browser_download_url: "https://example.test/ZeroConvert-IME-setup-v0.10.0.exe"
+                    .to_string(),
+                size: None,
+            }],
+            ..release("v0.10.0")
+        };
 
-        let err = select_release_assets(&assets).unwrap_err();
+        let err = select_release_assets(&no_hash).unwrap_err();
 
         assert!(err.to_string().contains(SHA256SUMS_ASSET_NAME));
     }
 
     #[test]
-    fn rejects_similar_installer_asset_name() {
-        let assets = vec![
-            ReleaseAsset {
-                name: "azookey-setup-old.exe".to_string(),
-                browser_download_url: "https://example.test/azookey-setup-old.exe".to_string(),
-            },
-            ReleaseAsset {
-                name: SHA256SUMS_ASSET_NAME.to_string(),
-                browser_download_url: "https://example.test/SHA256SUMS.txt".to_string(),
-            },
-        ];
+    fn rejects_unrelated_installer_asset_name() {
+        let bad = GithubRelease {
+            assets: vec![
+                ReleaseAsset {
+                    name: "other-setup-old.exe".to_string(),
+                    browser_download_url: "https://example.test/other-setup-old.exe".to_string(),
+                    size: None,
+                },
+                ReleaseAsset {
+                    name: SHA256SUMS_ASSET_NAME.to_string(),
+                    browser_download_url: "https://example.test/SHA256SUMS.txt".to_string(),
+                    size: None,
+                },
+            ],
+            ..release("v0.10.0")
+        };
 
-        let err = select_release_assets(&assets).unwrap_err();
+        let err = select_release_assets(&bad).unwrap_err();
 
-        assert!(err.to_string().contains(INSTALLER_ASSET_NAME));
+        assert!(err.to_string().contains("ZeroConvert-IME-setup-v0.10.0.exe"));
     }
 
     #[test]
     fn parses_sha256sum_for_installer() {
-        let hash = "F36FCAE86160DBEA7FD605CCD7355E3DAFE51F04BE10C2FA95E25AA01F60C475";
-        let contents = format!("{hash}  {INSTALLER_ASSET_NAME}\n");
+        let hash = "fb648168d62a05c55ae0e9184947411e150a16f5ffeb6608ba932bd61303f409";
+        let asset_name = "ZeroConvert-IME-setup-v0.10.0.exe";
+        let contents = format!("{hash}  {asset_name}\n");
 
-        let parsed = parse_sha256sum(&contents, INSTALLER_ASSET_NAME).unwrap();
+        let parsed = parse_sha256sum(&contents, asset_name).unwrap();
 
         assert_eq!(parsed, hash.to_ascii_lowercase());
     }
@@ -1557,20 +1922,20 @@ mod tests {
 
     #[test]
     fn partial_download_path_stays_out_of_final_installer_name() {
-        let path = PathBuf::from(r"C:\Temp\azookey-setup.exe");
+        let path = PathBuf::from(r"C:\Temp\ZeroConvert-IME-setup-v0.10.0.exe");
 
         let partial = partial_download_path(&path);
 
         assert_eq!(
             partial.file_name().and_then(|name| name.to_str()),
-            Some("azookey-setup.exe.part")
+            Some("ZeroConvert-IME-setup-v0.10.0.exe.part")
         );
     }
 
     #[test]
     fn cleanup_removes_final_and_partial_downloads() {
         let temp = tempfile::tempdir().unwrap();
-        let installer = temp.path().join(INSTALLER_ASSET_NAME);
+        let installer = temp.path().join("ZeroConvert-IME-setup-v0.10.0.exe");
         let partial = partial_download_path(&installer);
         fs::write(&installer, b"final").unwrap();
         fs::write(&partial, b"partial").unwrap();
@@ -1592,7 +1957,7 @@ mod tests {
             std::process::id()
         ));
         fs::create_dir(&staging).unwrap();
-        let installer = staging.join(INSTALLER_ASSET_NAME);
+        let installer = staging.join("ZeroConvert-IME-setup-v0.10.0.exe");
         fs::write(&installer, b"installer").unwrap();
         fs::write(partial_download_path(&installer), b"partial").unwrap();
         fs::write(staging.join("azookey-update-install.log"), b"log").unwrap();
@@ -1602,17 +1967,19 @@ mod tests {
 
         assert!(!staging.exists());
         assert!(!is_owned_update_staging_installer(
-            &env::temp_dir().join("unrelated").join(INSTALLER_ASSET_NAME)
+            &env::temp_dir()
+                .join("unrelated")
+                .join("ZeroConvert-IME-setup-v0.10.0.exe")
         ));
         assert!(!is_owned_update_staging_installer(
             &env::temp_dir()
                 .join(format!("{UPDATE_DOWNLOAD_STAGING_PREFIX}123"))
-                .join("unrelated.exe")
+                .join("unrelated.txt")
         ));
         assert!(!is_owned_update_staging_installer(
             &env::temp_dir()
                 .join(format!("{UPDATE_DOWNLOAD_STAGING_PREFIX}not-a-nonce"))
-                .join(INSTALLER_ASSET_NAME)
+                .join("ZeroConvert-IME-setup-v0.10.0.exe")
         ));
     }
 
@@ -1622,7 +1989,7 @@ mod tests {
         let args = parse_installer_helper_args(
             [
                 "--installer-path",
-                r"C:\User Data\azookey-setup.exe",
+                r"C:\User Data\ZeroConvert-IME-setup-v0.10.0.exe",
                 "--expected-sha256",
                 &expected_hash,
                 "--result-path",
@@ -1641,7 +2008,7 @@ mod tests {
 
         assert_eq!(
             args.installer_path,
-            PathBuf::from(r"C:\User Data\azookey-setup.exe")
+            PathBuf::from(r"C:\User Data\ZeroConvert-IME-setup-v0.10.0.exe")
         );
         assert_eq!(args.expected_sha256, expected_hash);
         assert_eq!(args.result_target.user_sid, "S-1-5-21-100-200-300-400");
@@ -1842,7 +2209,7 @@ mod tests {
   "status": "failed",
   "exit_code": 3010,
   "needs_restart": false,
-  "message": "譖ｴ譁ｰ縺ｫ螟ｱ謨励＠縺ｾ縺励◆縲らｵゆｺ�繧ｳ繝ｼ繝�: 3010",
+  "message": "failed",
   "completed_at": "2026-05-27T00:00:00Z",
   "installer_path": "installer.exe",
   "install_log_path": "install.log"
@@ -1875,7 +2242,7 @@ mod tests {
   "status": "failed",
   "exit_code": 42,
   "needs_restart": false,
-  "message": "譖ｴ譁ｰ縺ｫ螟ｱ謨励＠縺ｾ縺励◆縲らｵゆｺ�繧ｳ繝ｼ繝�: 42",
+  "message": "failed",
   "completed_at": "2026-05-27T00:00:00Z",
   "installer_path": "installer.exe",
   "install_log_path": "install.log"
@@ -1901,7 +2268,7 @@ mod tests {
   "message": "updated",
   "completed_at": "2026-05-27T00:00:00Z",
   "installer_path": "installer.exe",
-  "install_log_path": "install.log"
+  "install_log_path": null
 }"#,
         )
         .unwrap();
