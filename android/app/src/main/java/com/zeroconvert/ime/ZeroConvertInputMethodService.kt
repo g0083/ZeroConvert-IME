@@ -2218,6 +2218,19 @@ class ZeroConvertInputMethodService : InputMethodService(),
     private var postCompositionExpectedSurface: String = ""
     private var postCompositionInputConnection: android.view.inputmethod.InputConnection? = null
     val isPostCompositionPredictionPendingState = mutableStateOf(false)
+    val isCandidateTransitionPendingState = mutableStateOf(false)
+    private var candidateTransitionGeneration: Long = 0L
+
+    val isRow2CandidatePending: Boolean
+        get() = isPostCompositionPredictionPendingState.value || isCandidateTransitionPendingState.value
+
+    private fun isCandidateRow2CurrentlyOpen(): Boolean =
+        candidatesList.isNotEmpty() || isRow2CandidatePending
+
+    private fun clearCandidateTransitionPending() {
+        candidateTransitionGeneration++
+        isCandidateTransitionPendingState.value = false
+    }
 
     private fun syncComposingDisplayState() {
         when {
@@ -2447,6 +2460,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
 
     private fun cancelPendingInference(edited: Boolean = true) {
         clearPostCompositionDisplay()
+        clearCandidateTransitionPending()
         requestGate.invalidate()
         displayedConversionTicket = null
         ZenzNative.abort()
@@ -3057,6 +3071,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         }
 
         // Abort ongoing inference
+        val hadOpenRow2 = isCandidateRow2CurrentlyOpen()
         cancelPendingInference()
 
         // Insert into azooKey ComposingText state machine. ASCII punctuation is
@@ -3102,7 +3117,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
 
         // Trigger conversion query
         if (surface.isNotEmpty()) {
-            triggerDebouncedConversion(surface)
+            triggerDebouncedConversion(surface, preserveRow2WhilePending = hadOpenRow2)
         } else {
             clearCandidateList()
         }
@@ -3135,6 +3150,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         }
 
         // Abort ongoing inference
+        val hadOpenRow2 = isCandidateRow2CurrentlyOpen()
         cancelPendingInference()
 
         // Insert direct kana into composingText
@@ -3167,7 +3183,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         }
 
         if (surface.isNotEmpty()) {
-            triggerDebouncedConversion(surface)
+            triggerDebouncedConversion(surface, preserveRow2WhilePending = hadOpenRow2)
         } else {
             clearCandidateList()
         }
@@ -3191,6 +3207,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         if (modified == lastChar) return
 
         canRewindOnNextBackspace = false
+        val hadOpenRow2 = isCandidateRow2CurrentlyOpen()
         cancelPendingInference()
         recordJapaneseComposingUndo()
 
@@ -3221,7 +3238,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         }
 
         if (newSurface.isNotEmpty()) {
-            triggerDebouncedConversion(newSurface)
+            triggerDebouncedConversion(newSurface, preserveRow2WhilePending = hadOpenRow2)
         } else {
             clearCandidateList()
         }
@@ -3235,6 +3252,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         if (cursor <= 0) return
 
         canRewindOnNextBackspace = false
+        val hadOpenRow2 = isCandidateRow2CurrentlyOpen()
         cancelPendingInference()
 
         val prevLastChar = composingText.convertTargetBeforeCursor.lastOrNull()
@@ -3265,7 +3283,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         }
 
         if (newSurface.isNotEmpty()) {
-            triggerDebouncedConversion(newSurface)
+            triggerDebouncedConversion(newSurface, preserveRow2WhilePending = hadOpenRow2)
         } else {
             clearCandidateList()
         }
@@ -3359,11 +3377,20 @@ class ZeroConvertInputMethodService : InputMethodService(),
         surface: String,
         debounceMs: Long = DEFAULT_CONVERSION_DEBOUNCE_MS,
         suppressCorrection: Boolean = false,
+        preserveRow2WhilePending: Boolean = false,
     ) {
         syncCorrectionRevertState()
         if (isSensitiveInput() || composingText.isEmpty) pendingConversionContinuation = null
+        val keepRow2Open = preserveRow2WhilePending || isCandidateRow2CurrentlyOpen()
         cancelPendingInference(edited = false)
         val connection = currentInputConnection ?: return
+        val transitionGen = if (keepRow2Open) {
+            val gen = ++candidateTransitionGeneration
+            isCandidateTransitionPendingState.value = true
+            gen
+        } else {
+            -1L
+        }
         val inTranslation = isTranslationMode()
         val sensitive = isSensitiveInput()
         if (inTranslation) {
@@ -3531,9 +3558,21 @@ class ZeroConvertInputMethodService : InputMethodService(),
                     if (rangeConversion) ConversionRangeSession.candidatesForRange(snapshot, it) else it
                 }
                 ensureActive()
-                if (!inTranslation && !editorContextMatches(connection, context, sensitive)) return@launch
+                if (!inTranslation && !editorContextMatches(connection, context, sensitive)) {
+                    if (transitionGen != -1L) {
+                        withContext(Dispatchers.Main) {
+                            if (transitionGen == candidateTransitionGeneration) {
+                                isCandidateTransitionPendingState.value = false
+                            }
+                        }
+                    }
+                    return@launch
+                }
                 withContext(Dispatchers.Main) {
                     if (connection !== currentInputConnection || !requestGate.isCurrent(ticket, requestKey())) {
+                        if (transitionGen == candidateTransitionGeneration) {
+                            isCandidateTransitionPendingState.value = false
+                        }
                         return@withContext
                     }
                     // Reading completions require an explicit candidate tap.
@@ -3571,6 +3610,9 @@ class ZeroConvertInputMethodService : InputMethodService(),
                         )
                         if (autoCommit != null && aiCand.startsWith(autoCommit.surfacePrefix)) {
                             performAutoCommit(autoCommit, aiCand)
+                            if (transitionGen == candidateTransitionGeneration) {
+                                isCandidateTransitionPendingState.value = false
+                            }
                             return@withContext
                         }
                     }
@@ -3586,6 +3628,9 @@ class ZeroConvertInputMethodService : InputMethodService(),
                         )
                     candidatesList.clear()
                     candidatesList.addAll(results)
+                    if (transitionGen == candidateTransitionGeneration) {
+                        isCandidateTransitionPendingState.value = false
+                    }
                     displayedConversionTicket = ticket
                     var promotedEnglishPreview: String? = null
                     if (!suppressDowngrade) {
@@ -3765,6 +3810,13 @@ class ZeroConvertInputMethodService : InputMethodService(),
                 throw cancelled
             } catch (error: Exception) {
                 Log.e(TAG, "Conversion failed", error)
+                if (transitionGen != -1L) {
+                    withContext(Dispatchers.Main) {
+                        if (transitionGen == candidateTransitionGeneration) {
+                            isCandidateTransitionPendingState.value = false
+                        }
+                    }
+                }
             }
         }
     }
@@ -4876,6 +4928,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         } else if (!composingText.isEmpty) {
             confirmCurrent()
         }
+        val hadOpenRow2 = isCandidateRow2CurrentlyOpen()
         if (englishComposing.isEmpty()) {
             clearPostCompositionDisplay()
             val ic = currentInputConnection
@@ -4908,7 +4961,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
         englishCursorPosition = ComposingEditorState.snapBoundary(englishComposing, insertAt + 1)
         syncComposingDisplayState()
         setEnglishComposingText(currentInputConnection)
-        triggerEnglishSuggestions(englishComposing)
+        triggerEnglishSuggestions(englishComposing, preserveRow2WhilePending = hadOpenRow2)
     }
 
     fun handleEnglishText(text: String, touchBias: TouchKeyBias? = null) {
@@ -5051,16 +5104,26 @@ class ZeroConvertInputMethodService : InputMethodService(),
         englishCursorPosition = 0
         japaneseTouchBiases.clear()
         englishTouchBiases.clear()
+        clearCandidateTransitionPending()
         syncComposingDisplayState()
         candidatesList.clear()
         predictedCandidate.value = ""
     }
 
-    private fun triggerEnglishSuggestions(prefix: String) {
+    private fun triggerEnglishSuggestions(prefix: String, preserveRow2WhilePending: Boolean = false) {
         if (isSensitiveInput()) {
+            clearCandidateTransitionPending()
             candidatesList.clear()
             predictedCandidate.value = ""
             return
+        }
+        val keepRow2Open = preserveRow2WhilePending || isCandidateRow2CurrentlyOpen()
+        val transitionGen = if (keepRow2Open) {
+            val gen = ++candidateTransitionGeneration
+            isCandidateTransitionPendingState.value = true
+            gen
+        } else {
+            -1L
         }
         val ticket = requestGate.capture(requestKey())
         val touchBiasesSnapshot = if (isTouchTypoCorrectionEnabledState.value) {
@@ -5071,7 +5134,16 @@ class ZeroConvertInputMethodService : InputMethodService(),
         serviceScope.launch(Dispatchers.Default) {
             try {
                 delay(30)
-                if (englishComposing != prefix) return@launch
+                if (englishComposing != prefix) {
+                    if (transitionGen != -1L) {
+                        withContext(Dispatchers.Main) {
+                            if (transitionGen == candidateTransitionGeneration) {
+                                isCandidateTransitionPendingState.value = false
+                            }
+                        }
+                    }
+                    return@launch
+                }
                 val cands = if (touchBiasesSnapshot.isNotEmpty()) {
                     EnglishWordDictionary.suggestWithTouchBias(applicationContext, prefix, touchBiasesSnapshot, 8)
                 } else {
@@ -5083,11 +5155,21 @@ class ZeroConvertInputMethodService : InputMethodService(),
                         candidatesList.addAll(cands)
                         predictedCandidate.value = cands.firstOrNull()?.text ?: ""
                     }
+                    if (transitionGen == candidateTransitionGeneration) {
+                        isCandidateTransitionPendingState.value = false
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
                 Log.w(TAG, "English suggestion lookup failed", e)
+                if (transitionGen != -1L) {
+                    withContext(Dispatchers.Main) {
+                        if (transitionGen == candidateTransitionGeneration) {
+                            isCandidateTransitionPendingState.value = false
+                        }
+                    }
+                }
             }
         }
     }
@@ -5283,6 +5365,7 @@ class ZeroConvertInputMethodService : InputMethodService(),
     private fun clearCandidateList() {
         syncCorrectionRevertState()
         clearPostCompositionDisplay(clearCandidates = false)
+        clearCandidateTransitionPending()
         candidatesList.clear()
         predictedCandidate.value = ""
         lastInferredSurface = ""
