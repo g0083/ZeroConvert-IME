@@ -745,7 +745,14 @@ mod tests {
                 );
                 // Continuing to type after auto-apply allows refinement correction while keeping prediction suppressed.
                 assert_eq!(
-                    request_plan_for_state(correction, prediction, false, true, "これからもよろ", ""),
+                    request_plan_for_state(
+                        correction,
+                        prediction,
+                        false,
+                        true,
+                        "これからもよろ",
+                        ""
+                    ),
                     AssistRequestPlan {
                         correction,
                         prediction: false,
