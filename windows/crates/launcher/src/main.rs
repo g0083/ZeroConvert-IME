@@ -229,6 +229,7 @@ fn start_server_process(install_dir: &Path, cpu_backend_supported: bool) -> anyh
     }
 
     let mut command = process_command_with_backend(install_dir, "azookey-server.exe", &config)?;
+    shared::runtime_assets::configure_vulkan_env(&mut command, config.zenzai.effective_gpu_layers());
     command.env(
         "AZOOKEY_ZENZAI_CPU_SUPPORTED",
         if cpu_backend_supported { "1" } else { "0" },
@@ -1131,6 +1132,8 @@ mod tests {
         assert!(pred_args.iter().any(|a| a == "--no-perf"));
         assert!(pred_args.windows(2).any(|w| w == ["--parallel", "1"]));
         assert!(pred_args.windows(2).any(|w| w == ["--cache-reuse", "1"]));
+        assert!(pred_args.windows(2).any(|w| w == ["--device", "none"]));
+        assert!(pred_args.iter().any(|a| a == "--no-kv-offload"));
 
         let trans_args = super::llama_server_args(
             AssistRole::Translation,
@@ -1146,6 +1149,8 @@ mod tests {
         assert!(trans_args.iter().any(|a| a == "--no-perf"));
         assert!(!trans_args.iter().any(|a| a == "--flash-attn"));
         assert!(!trans_args.iter().any(|a| a == "--cache-reuse"));
+        assert!(!trans_args.iter().any(|a| a == "--device"));
+        assert!(!trans_args.iter().any(|a| a == "--no-kv-offload"));
     }
 
     #[test]
@@ -1327,6 +1332,13 @@ fn llama_server_args(
         "-ngl".to_string(),
         gpu_layers.to_string(),
     ];
+    if gpu_layers == 0 {
+        args.extend([
+            "--device".to_string(),
+            "none".to_string(),
+            "--no-kv-offload".to_string(),
+        ]);
+    }
     if translation {
         args.extend([
             "--alias".to_string(),
@@ -1439,6 +1451,7 @@ fn watch_assist_server(install_dir: &Path, role: AssistRole) {
                     let mut command = Command::new(spec.backend.join("llama-server.exe"));
                     command.current_dir(&spec.backend);
                     command.env("PATH", prepend_to_path(&spec.backend));
+                    shared::runtime_assets::configure_vulkan_env(&mut command, spec.gpu_layers);
                     let logical_cores = std::thread::available_parallelism()
                         .map(usize::from)
                         .unwrap_or(4);

@@ -94,6 +94,7 @@ impl Worker {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .creation_flags(0x08000000);
+        shared::runtime_assets::configure_vulkan_env(&mut command, layers);
         if let Some((decode_threads, batch_threads)) = cpu_threads {
             command
                 .env(
