@@ -294,6 +294,23 @@ pub fn zerocon_backend(install: &Path, name: &str) -> PathBuf {
     backend(install, name)
 }
 
+/// Khronos Vulkan Loader environment variable that disables all Vulkan ICD
+/// drivers so CPU-only inference processes never initialize the GPU or reserve
+/// VRAM when `ggml-vulkan.dll` resides in the unified `llama/` directory.
+pub const VULKAN_DISABLE_ENV_KEY: &str = "VK_LOADER_DRIVERS_DISABLE";
+pub const VULKAN_DISABLE_ENV_VALUE: &str = "*";
+
+/// Configures Vulkan ICD visibility on a child inference process.
+/// When `gpu_layers == 0`, disables Vulkan driver loading so the process uses
+/// 0 MB VRAM; when `gpu_layers > 0`, clears any inherited override.
+pub fn configure_vulkan_env(command: &mut std::process::Command, gpu_layers: u32) {
+    if gpu_layers == 0 {
+        command.env(VULKAN_DISABLE_ENV_KEY, VULKAN_DISABLE_ENV_VALUE);
+    } else {
+        command.env_remove(VULKAN_DISABLE_ENV_KEY);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,6 +472,22 @@ mod tests {
         assert_eq!(zerocon_backend(&root, "cpu"), root.join("llama_zerocon"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn configure_vulkan_env_disables_drivers_for_cpu_and_clears_for_gpu() {
+        let mut cpu_cmd = std::process::Command::new("dummy");
+        configure_vulkan_env(&mut cpu_cmd, 0);
+        assert!(cpu_cmd.get_envs().any(|(k, v)| {
+            k == VULKAN_DISABLE_ENV_KEY && v == Some(VULKAN_DISABLE_ENV_VALUE.as_ref())
+        }));
+
+        let mut gpu_cmd = std::process::Command::new("dummy");
+        configure_vulkan_env(&mut gpu_cmd, 0);
+        configure_vulkan_env(&mut gpu_cmd, 99);
+        assert!(gpu_cmd
+            .get_envs()
+            .any(|(k, v)| k == VULKAN_DISABLE_ENV_KEY && v.is_none()));
     }
 
     #[test]

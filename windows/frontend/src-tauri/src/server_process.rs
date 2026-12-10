@@ -259,13 +259,17 @@ fn start_server(server_path: &Path, config: &AppConfig) -> Result<()> {
     let backend_path = shared::runtime_assets::backend(install_dir, &config.zenzai.backend);
     let path = prepend_to_path(&backend_path);
 
-    Command::new(server_path)
+    let mut command = Command::new(server_path);
+    command
         .current_dir(install_dir)
         .env("AZOOKEY_ZENZAI_CPU_SUPPORTED", zenzai_cpu_supported_env())
+        .env("AZOOKEY_LLAMA_BACKEND_DIR", &backend_path)
         .env("PATH", path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    shared::runtime_assets::configure_vulkan_env(&mut command, config.zenzai.effective_gpu_layers());
+    command
         .spawn()
         .with_context(|| format!("Failed to start {}", server_path.display()))?;
 

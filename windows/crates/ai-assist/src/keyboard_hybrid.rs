@@ -364,6 +364,7 @@ impl Worker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        shared::runtime_assets::configure_vulkan_env(&mut command, spec.gpu_layers);
         if let Some(threads) = spec.decode_threads {
             command.env("AZOOKEY_KEYBOARD_PRIOR_THREADS", threads.to_string());
         }

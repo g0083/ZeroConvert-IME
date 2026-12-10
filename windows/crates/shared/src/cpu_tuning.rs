@@ -100,7 +100,8 @@ pub fn probe_cpu_tuning_via_worker(
         CREATE_NO_WINDOW
     };
 
-    let mut child = Command::new(worker_exe)
+    let mut worker_cmd = Command::new(worker_exe);
+    worker_cmd
         .arg("--conversion-benchmark")
         .current_dir(server_dir)
         .env("PATH", path_env)
@@ -108,9 +109,9 @@ pub fn probe_cpu_tuning_via_worker(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(flags)
-        .spawn()
-        .map_err(|e| e.to_string())?;
+        .creation_flags(flags);
+    crate::runtime_assets::configure_vulkan_env(&mut worker_cmd, 0);
+    let mut child = worker_cmd.spawn().map_err(|e| e.to_string())?;
 
     let process = child
         .as_handle()
@@ -312,7 +313,8 @@ fn run_stage2_parallel_probe(
         }
 
         // Launch keyboard-prior.exe with this pair's typo thread counts.
-        let mut prior_child = match Command::new(prior_exe)
+        let mut prior_cmd = Command::new(prior_exe);
+        prior_cmd
             .arg("--assist")
             .arg(model)
             .arg(reverse_dict)
@@ -331,9 +333,9 @@ fn run_stage2_parallel_probe(
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .creation_flags(creation_flags)
-            .spawn()
-        {
+            .creation_flags(creation_flags);
+        crate::runtime_assets::configure_vulkan_env(&mut prior_cmd, 0);
+        let mut prior_child = match prior_cmd.spawn() {
             Ok(c) => c,
             Err(_) => continue,
         };
