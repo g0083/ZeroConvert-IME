@@ -401,8 +401,8 @@ object AppUpdateManager {
                     chunkFile.delete()
                 }
                 output.flush()
+                rawOut.fd.sync()
             }
-            rawOut.fd.sync()
         }
 
         digest.digest().joinToString("") { "%02x".format(it) }
@@ -460,8 +460,8 @@ object AppUpdateManager {
                             }
                         }
                         output.flush()
+                        rawOut.fd.sync()
                     }
-                    rawOut.fd.sync()
                 }
             }
 
