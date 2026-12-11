@@ -195,14 +195,15 @@ $needsConfigure = $true
 if ((Test-Path -LiteralPath $ninjaFile) -and (Test-Path -LiteralPath $cmakeCache)) {
     $cacheText = Get-Content -LiteralPath $cmakeCache -Raw
     if ($cacheText -match ("(?m)^ANDROID_ABI:(?:UNINITIALIZED|STRING)=" + [regex]::Escape($Abi) + "\r?$") -and
-        $cacheText -match '(?m)^CMAKE_BUILD_TYPE:STRING=Release\r?$') {
+        $cacheText -match '(?m)^CMAKE_BUILD_TYPE:STRING=Release\r?$' -and
+        $cacheText -match '(?m)^ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES:(?:UNINITIALIZED|BOOL)=ON\r?$') {
         $needsConfigure = $false
     }
 }
 if ($needsConfigure) {
     & $cmake -S (Join-Path $repoRoot 'engine/native') -B $nativeBuild -G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja" `
         "-DCMAKE_TOOLCHAIN_FILE=$AndroidNdk/build/cmake/android.toolchain.cmake" "-DANDROID_ABI=$Abi" `
-        '-DANDROID_PLATFORM=android-26' '-DANDROID_STL=c++_shared' '-DCMAKE_BUILD_TYPE=Release'
+        '-DANDROID_PLATFORM=android-26' '-DANDROID_STL=c++_shared' '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON' '-DCMAKE_BUILD_TYPE=Release'
     if ($LASTEXITCODE -ne 0) { throw 'Native Android configuration failed.' }
 }
 $rustTarget = "$architecture-linux-android"
@@ -331,7 +332,8 @@ try {
     }
     Write-Output $(if ($forceCleanTarget) { "Forced clean Swift build for ${Abi}: runtime build changed." } else { "Swift build for ${Abi} reuses existing objects: runtime build unchanged." })
     & swift build --build-system native --package-path $stage --destination $destination -c release --product zerocon_swift `
-        -Xlinker '--soname=libzerocon_swift.so' -Xlinker '--wrap=llama_decode' -Xlinker $controlObject -Xlinker '-lc++_shared'
+        -Xlinker '--soname=libzerocon_swift.so' -Xlinker '--wrap=llama_decode' -Xlinker $controlObject -Xlinker '-lc++_shared' `
+        -Xlinker '-z' -Xlinker 'max-page-size=16384'
     if ($LASTEXITCODE -ne 0) { throw "Swift Android build failed for $Abi." }
     if ($overlayArchive) {
         Set-Content -LiteralPath (Join-Path $archiveSdk '.extracted') -Value $archiveSha -Encoding ascii

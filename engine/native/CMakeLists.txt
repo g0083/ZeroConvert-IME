@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(zerocon_embedded LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
+# Android 15+ / 16+ / 17+ 16 KB page-size compatibility: align all PT_LOAD
+# segments to 16 KB (0x4000) across llama, ggml backends, and zenz_jni.
+add_link_options(-Wl,-z,max-page-size=16384)
 set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
 set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
 # Keep the baseline CPU backend and let upstream's runtime feature checks select

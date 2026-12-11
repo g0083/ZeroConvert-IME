@@ -137,9 +137,9 @@ android {
     }
 
     packaging {
-        // Android extracts these once at installation; inference maps the same
-        // native code. This reduces download size, not installed library size.
-        jniLibs.useLegacyPackaging = true
+        // Store native libraries uncompressed and 16 KB page-aligned in the APK
+        // for Android 15+ / 16+ / 17+ 16 KB page-size compatibility (AGP 8.5.1+).
+        jniLibs.useLegacyPackaging = false
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
