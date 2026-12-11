@@ -257,6 +257,7 @@ def check_converter():
         ).decode('utf-8')
         registered_node = package.read(prefix + converter_patch.REGISTERED_NODE_PATH).decode('utf-8')
         lattice_node = package.read(prefix + converter_patch.LATTICE_NODE_PATH).decode('utf-8')
+        prefix_completion_processing = package.read(prefix + converter_patch.PREFIX_COMPLETION_PROCESSING_PATH).decode('utf-8')
         dictionary_builder = package.read(prefix + converter_patch.DYNAMIC_DICTIONARY_BUILDER_PATH).decode('utf-8')
         dictionary_state = package.read(prefix + converter_patch.DYNAMIC_DICTIONARY_STATE_PATH).decode('utf-8')
     converter_patch.patch_modulemap(modulemap)
@@ -274,6 +275,7 @@ def check_converter():
     converter_patch.patch_full_input_processing_with_prefix_constraint(full_input_with_constraint)
     converter_patch.patch_registered_node(registered_node)
     converter_patch.patch_lattice_node(lattice_node)
+    converter_patch.patch_prefix_completion_processing(prefix_completion_processing)
     converter_patch.patch_dynamic_dictionary_builder(dictionary_builder)
     converter_patch.patch_dynamic_dictionary_state(dictionary_state)
     print(json.dumps({'converter': CONVERTER, 'anchors': 'ok'}))
@@ -355,6 +357,7 @@ def prepare_converter(converter_root):
         ),
         (converter_patch.REGISTERED_NODE_PATH, converter_patch.patch_registered_node),
         (converter_patch.LATTICE_NODE_PATH, converter_patch.patch_lattice_node),
+        (converter_patch.PREFIX_COMPLETION_PROCESSING_PATH, converter_patch.patch_prefix_completion_processing),
     ):
         source = converter / relative
         source.write_text(patch(source.read_text(encoding='utf-8')), encoding='utf-8')

@@ -38,6 +38,9 @@ FULL_INPUT_PROCESSING_WITH_PREFIX_CONSTRAINT_PATH = (
 )
 REGISTERED_NODE_PATH = 'Sources/KanaKanjiConverterModule/ConversionAlgorithms/RegisteredNode.swift'
 LATTICE_NODE_PATH = 'Sources/KanaKanjiConverterModule/ConversionAlgorithms/LatticeNode.swift'
+PREFIX_COMPLETION_PROCESSING_PATH = (
+    'Sources/KanaKanjiConverterModule/ConversionAlgorithms/Core/PrefixCompletionProcessing.swift'
+)
 
 EXACT_KEYBOARD_LOOKUP_ANCHOR = '    public func requestCandidates(_ inputData: ComposingText, options: ConvertRequestOptions) -> ConversionResult {'
 EXACT_KEYBOARD_LOOKUP = '''    /// Returns syntax connection score between `formerRcid` and `latterLcid`.
@@ -1465,10 +1468,61 @@ LATTICE_INDICES_REPLACEMENT = '''            if let sIndex = self.inputIndexToSu
                 }
                 sIndexPointer = max(sIndexPointer, sIndex + 1)'''
 
+LATTICE_IS_EMPTY_ANCHOR = '''    var isEmpty: Bool {
+        self.inputIndexedNodes.isEmpty && self.surfaceIndexedNodes.isEmpty
+    }'''
+
+LATTICE_IS_EMPTY_REPLACEMENT = '''    var isEmpty: Bool {
+        self.inputIndexedNodes.isEmpty && self.surfaceIndexedNodes.isEmpty
+    }
+
+    func matchesDimensions(of inputData: ComposingText) -> Bool {
+        self.inputIndexedNodes.count == inputData.input.count
+            && self.surfaceIndexedNodes.count == inputData.convertTarget.count
+    }
+
+    func contains(index: LatticeDualIndexMap.DualIndex) -> Bool {
+        if let iIndex = index.inputIndex, !(0 ..< self.inputIndexedNodes.count).contains(iIndex) {
+            return false
+        }
+        if let sIndex = index.surfaceIndex, !(0 ..< self.surfaceIndexedNodes.count).contains(sIndex) {
+            return false
+        }
+        return true
+    }'''
+
 LATTICE_REPLACEMENTS = (
     (LATTICE_SURFACE_LOOKUP_ANCHOR, LATTICE_SURFACE_LOOKUP_REPLACEMENT),
     (LATTICE_INDICES_ANCHOR, LATTICE_INDICES_REPLACEMENT),
+    (LATTICE_IS_EMPTY_ANCHOR, LATTICE_IS_EMPTY_REPLACEMENT),
 )
+
+PREFIX_COMPLETION_PROCESSING_REPLACEMENTS = (
+    (
+        '''                // 変換した文字数
+                let nextIndex = indexMap.dualIndex(for: node.range.endIndex)
+                if nextIndex.inputIndex == inputCount || nextIndex.surfaceIndex == surfaceCount {
+                    self.updateResultNode(with: node, resultNode: result)
+                } else {
+                    self.updateNextNodes(with: node, nextNodes: lattice[index: nextIndex], nBest: N_best)
+                }''',
+        '''                // 変換した文字数
+                let nextIndex = indexMap.dualIndex(for: node.range.endIndex)
+                if nextIndex.inputIndex == inputCount || nextIndex.surfaceIndex == surfaceCount {
+                    self.updateResultNode(with: node, resultNode: result)
+                } else if lattice.contains(index: nextIndex) {
+                    self.updateNextNodes(with: node, nextNodes: lattice[index: nextIndex], nBest: N_best)
+                }''',
+    ),
+)
+
+
+def patch_prefix_completion_processing(text):
+    """Guard lattice subscripting in kana2lattice_afterComplete against out-of-range dual indices."""
+    for anchor, replacement in PREFIX_COMPLETION_PROCESSING_REPLACEMENTS:
+        _require(text, anchor)
+        text = text.replace(anchor, replacement, 1)
+    return text
 
 
 def patch_modulemap(text):
@@ -2374,6 +2428,11 @@ public final class KanaKanjiConverter {''',
         }''',
     ),
     (
+        '''        guard let previousInputData = self.currentSessionState.previousInputData else {''',
+        '''        guard let previousInputData = self.currentSessionState.previousInputData,
+              self.currentSessionState.lattice.matchesDimensions(of: previousInputData) else {''',
+    ),
+    (
         '''            self.updateCurrentSessionState {
                 $0.previousInputData = inputData
             }
@@ -2383,6 +2442,7 @@ public final class KanaKanjiConverter {''',
         debug("\\(#function): before \\(previousInputData) after \\(inputData)")''',
         '''            self.updateCurrentSessionState {
                 $0.previousInputData = inputData
+                $0.completedData = nil
                 $0.latticeBuiltAfterComplete = false
                 $0.lastUnconstrainedResult = needTypoCorrection ? nil : result.result
             }
@@ -2390,6 +2450,18 @@ public final class KanaKanjiConverter {''',
         }
 
         debug("\\(#function): before \\(previousInputData) after \\(inputData)")''',
+    ),
+    (
+        '''        // 文節確定の後の場合
+        if let completedData = self.currentSessionState.completedData, previousInputData.inputHasSuffix(inputOf: inputData) {''',
+        '''        // 文節確定の後の場合
+        if let completedData = self.currentSessionState.completedData,
+           previousInputData.inputHasSuffix(inputOf: inputData),
+           previousInputData.convertTarget.hasSuffix(inputData.convertTarget),
+           previousInputData.input.count > inputData.input.count,
+           previousInputData.convertTarget.count > inputData.convertTarget.count,
+           previousInputData.inputIndexToSurfaceIndexMap()[previousInputData.input.count - inputData.input.count]
+               == previousInputData.convertTarget.count - inputData.convertTarget.count {''',
     ),
     (
         '''        // 完全一致の場合
@@ -2451,6 +2523,7 @@ public final class KanaKanjiConverter {''',
         )
         self.updateCurrentSessionState {
             $0.previousInputData = inputData
+            $0.completedData = nil
             $0.latticeBuiltAfterComplete = false
             $0.lastUnconstrainedResult = needTypoCorrection ? nil : result.result
         }
@@ -2566,7 +2639,9 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
         switch outcome {
         case .decodeAborted:
             self.updateCurrentSessionState {
-                $0.previousInputData = inputData
+                $0.previousInputData = nil
+                $0.lattice = Lattice()
+                $0.completedData = nil
                 $0.zenzaiCache = nil
                 $0.latticeBuiltAfterComplete = false
                 $0.lastUnconstrainedResult = nil
@@ -2851,7 +2926,9 @@ REUSABLE_LATTICE_PUBLIC_API = '''    public func exportReusableFullInputLattice(
             }
 
             self.updateCurrentSessionState {
-                $0.previousInputData = inputData
+                $0.previousInputData = nil
+                $0.lattice = Lattice()
+                $0.completedData = nil
                 $0.zenzaiCache = nil
                 $0.latticeBuiltAfterComplete = false
                 $0.lastUnconstrainedResult = nil

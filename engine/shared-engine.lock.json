@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "converterRevision": "c228776b0b869f81ee2a1031ff9dbd679f4b3cd9",
-  "converterPatch": "912e188e5b466a8a65dd3c98c09d6d5e96cfa9c04a014b9389a450ea34ab8c2a",
+  "converterPatch": "07ea8305636f015f6ef427f61e11ab99f1d6ad2c999d6e1ac85137565f0053de",
   "swiftPins": "2e278398b21d97d4bcb93c9947ac9b2f10b9e57467e865f5e5ff9557fb1817e0",
   "rustLock": "30ece81062626e7a3a3251ca86b28bd68e2c4414f164f6dd28b0129b7329914c",
   "swiftSources": "f71803c25341df79d8ed1e028bba88bc0305e3e9040941de0ff3e67f70d69f56",
-  "converterSources": "ca27841a23b0dbc08263100dfba2ba7a01a9848f1fef188d61cb93b991c117e9",
+  "converterSources": "529fdb5dc1e171322a37454490b87fcde697ab085eb9fa89428cc275d47bbb7c",
   "dictionary": "75a9a22f3d2556d06e692e2e9bd53e87b3dbaba0fa6f9dd0df7c0b02624e8bfc",
   "engineSources": "fbdd0ef60254f88fe5989b5d39352a02f1f2459f5a07306b51d3de0991696c88",
   "nativeSources": "58298b44ebe51d06cb2f042c260140029e6110b560e508883dcdd4d1f88cf199"

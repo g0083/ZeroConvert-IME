@@ -158,6 +158,10 @@ class ExactKeyboardLookupTests(unittest.TestCase):
         self.assertIn('public struct DirectAlignedSpan: Sendable, Equatable', patched)
         self.assertIn('public struct DirectLowMarginBranch: Sendable, Equatable', patched)
         self.assertIn('public struct DirectZenzaiFinalizedOutput: Sendable', patched)
+        self.assertIn('self.currentSessionState.lattice.matchesDimensions(of: previousInputData)', patched)
+        self.assertIn('previousInputData.convertTarget.hasSuffix(inputData.convertTarget)', patched)
+        self.assertIn('$0.previousInputData = nil', patched)
+        self.assertIn('$0.lattice = Lattice()', patched)
 
     def test_rejects_a_changed_converter_api_anchor(self):
         with self.assertRaises(ValueError):
@@ -345,6 +349,9 @@ LATTICE = '''        case .surface(let sIndex):
                 indices.append(.inputIndex(i))
             }
         }
+    var isEmpty: Bool {
+        self.inputIndexedNodes.isEmpty && self.surfaceIndexedNodes.isEmpty
+    }
 '''
 
 
@@ -358,6 +365,8 @@ class LatticePatchTests(unittest.TestCase):
             'for j in min(surfaceCount, sIndexPointer) ..< min(surfaceCount, sIndex)',
             patched,
         )
+        self.assertIn('func matchesDimensions(of inputData: ComposingText) -> Bool', patched)
+        self.assertIn('func contains(index: LatticeDualIndexMap.DualIndex) -> Bool', patched)
 
     def test_lattice_anchors_report_the_offending_text(self):
         for anchor, _ in converter_patch.LATTICE_REPLACEMENTS:
@@ -370,6 +379,15 @@ class LatticePatchTests(unittest.TestCase):
         patched = converter_patch.patch_lattice(LATTICE)
         with self.assertRaises(ValueError):
             converter_patch.patch_lattice(patched)
+
+
+class PrefixCompletionProcessingPatchTests(unittest.TestCase):
+    def test_guards_lattice_subscript_in_after_complete(self):
+        source = '\n'.join(anchor for anchor, _ in converter_patch.PREFIX_COMPLETION_PROCESSING_REPLACEMENTS)
+        patched = converter_patch.patch_prefix_completion_processing(source)
+        self.assertIn('else if lattice.contains(index: nextIndex)', patched)
+        with self.assertRaises(ValueError):
+            converter_patch.patch_prefix_completion_processing(patched)
 
 
 ZENZ_PROMPT_BUILDER = r'''enum ZenzPromptBuilder {
