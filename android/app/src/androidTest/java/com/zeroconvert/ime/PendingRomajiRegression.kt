@@ -114,6 +114,35 @@ class PendingRomajiRegression(private val instrumentation: Instrumentation) {
                 check(candidates.isNotEmpty()) { "Normal conversion disappeared for completed $raw" }
             }
         }
+        test("qwerty_after_commit_romaji_suffix_and_direct_zenzai_never_crashes") {
+            val converter = KanaKanjiConverter()
+            val pairs = listOf(
+                "ashita" to "a",
+                "kaki" to "aki",
+                "kyou" to "u",
+                "ashita" to "shita",
+                "arigatou" to "u",
+                "tesuto" to "o",
+                "konnichiha" to "a",
+            )
+            for ((firstRaw, nextRaw) in pairs) {
+                val firstInput = ComposingText().apply { firstRaw.forEach { insertAtCursorPosition(it.toString(), InputStyle.ROMAN2KANA) } }
+                val firstCandidates = kotlinx.coroutines.runBlocking {
+                    converter.requestCandidates(firstInput, "", enableAI = true, personalize = false)
+                }
+                check(firstCandidates.isNotEmpty()) { "No candidates for $firstRaw" }
+                val committed = firstCandidates.first()
+                if (committed.engineCandidateId.isNotEmpty()) {
+                    com.zeroconvert.ime.engine.WindowsEngine.commit(committed.engineCandidateId, explicitSelection = true, canRecord = { true })
+                    SystemClock.sleep(120)
+                }
+                val nextInput = ComposingText().apply { nextRaw.forEach { insertAtCursorPosition(it.toString(), InputStyle.ROMAN2KANA) } }
+                val nextCandidates = kotlinx.coroutines.runBlocking {
+                    converter.requestCandidates(nextInput, "", enableAI = false, personalize = false)
+                }
+                check(nextCandidates.isNotEmpty()) { "No candidates for $nextRaw after committing $firstRaw" }
+            }
+        }
         test("native_pending_completion_keeps_full_span_and_stays_out_of_inline_preview") {
             val converter = KanaKanjiConverter()
             for ((raw, expected) in listOf("shing" to "シンギュラリティ", "yorosh" to "よろしく")) {
