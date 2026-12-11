@@ -1,7 +1,8 @@
-"""Inspect actual APK outputs: ABI closure, compressed runtime and unchanged models."""
+"""Inspect actual APK outputs: ABI closure, 16 KB aligned runtime and unchanged models."""
 import json
 import re
 import runpy
+import struct
 import sys
 import zipfile
 from pathlib import Path
@@ -57,14 +58,28 @@ def main():
                 raise ValueError(f'{apk.name}: missing native engine')
             for abi in abis:
                 libraries = {name.split('/')[-1] for name in names if name.startswith(f'lib/{abi}/') and name.endswith('.so')}
-                for name in libraries:
-                    entry = archive.getinfo(f'lib/{abi}/{name}')
-                    if entry.compress_type != zipfile.ZIP_DEFLATED:
-                        raise ValueError(f'{apk.name}: uncompressed library {name}')
-                    machine = {'arm64-v8a': 183, 'x86_64': 62}[abi]
-                    for needed in ELF['elf_dependencies'](archive.read(entry), name, machine):
-                        if needed not in libraries | ELF['SYSTEM']:
-                            raise ValueError(f'{apk.name}: missing {needed} needed by {name}')
+                with apk.open('rb') as raw_apk:
+                    for name in libraries:
+                        entry = archive.getinfo(f'lib/{abi}/{name}')
+                        if entry.compress_type != zipfile.ZIP_STORED:
+                            raise ValueError(f'{apk.name}: compressed library {name}; must be uncompressed for 16 KB page-size alignment')
+                        raw_apk.seek(entry.header_offset)
+                        _, _, _, _, _, _, _, _, _, fn_len, ex_len = struct.unpack('<IHHHHHIIIHH', raw_apk.read(30))
+                        data_off = entry.header_offset + 30 + fn_len + ex_len
+                        if data_off % 16384 != 0:
+                            raise ValueError(f'{apk.name}: {name} ZIP data offset {data_off:#x} is not 16 KB aligned')
+                        payload = archive.read(entry)
+                        e_phoff = struct.unpack_from('<Q', payload, 32)[0]
+                        e_phentsize, e_phnum = struct.unpack_from('<HH', payload, 54)
+                        for idx in range(e_phnum):
+                            ph_off = e_phoff + idx * e_phentsize
+                            p_type, _, p_offset, p_vaddr, _, _, _, p_align = struct.unpack_from('<IIQQQQQQ', payload, ph_off)
+                            if p_type == 1 and (p_align < 0x4000 or (p_offset % 16384) != (p_vaddr % 16384)):
+                                raise ValueError(f'{apk.name}: {name} PT_LOAD segment not 16 KB aligned (p_align={p_align:#x})')
+                        machine = {'arm64-v8a': 183, 'x86_64': 62}[abi]
+                        for needed in ELF['elf_dependencies'](payload, name, machine):
+                            if needed not in libraries | ELF['SYSTEM']:
+                                raise ValueError(f'{apk.name}: missing {needed} needed by {name}')
                 # CPU implementations are selected by upstream's feature score.
                 backend_manifest = ROOT / 'engine/build/jniLibs' / abi / 'cpu-backends.json'
                 for backend in json.loads(backend_manifest.read_text(encoding='utf-8-sig')):
