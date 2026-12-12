@@ -62,7 +62,8 @@ object WindowsEngine {
         val modelPath: String
     )
     private var lastConfigureKey: ConfigureKey? = null
-    private var backendsLoaded = false // confined to dispatcher; llama_backend_free does not unload backends
+    private val backendLoadLock = Any()
+    @Volatile private var backendsLoaded = false // llama_backend_free does not unload backends
     @Volatile private var ready = false
 
     private external fun nativeSwift(request: String): String
@@ -80,7 +81,7 @@ object WindowsEngine {
     private external fun nativeConfigureAssistThreads(decodeThreads: Int, batchThreads: Int)
     private external fun nativeConversionEpoch(): Long
     private external fun nativeAbortConversion()
-    private external fun nativeLoadBackends(directory: String)
+    private external fun nativeLoadBackends(directory: String, candidates: Array<String>)
     private external fun nativePreloadAssistDictionary(path: String)
 
     fun abort() { nativeAbortConversion() }
@@ -147,13 +148,22 @@ object WindowsEngine {
         }
     }
 
+    fun ensureBackendsLoaded(context: Context) {
+        if (backendsLoaded) return
+        synchronized(backendLoadLock) {
+            if (backendsLoaded) return
+            val app = context.applicationContext
+            val nativeDir = app.applicationInfo.nativeLibraryDir.orEmpty()
+            val candidates = GgmlBackendResolver.resolveCpuBackendCandidates(app)
+            nativeLoadBackends(nativeDir, candidates)
+            backendsLoaded = true
+        }
+    }
+
     /** Called on the existing native initialization worker, never a key callback. */
     fun initialize(context: Context, selectedModel: File): Boolean = runBlocking(dispatcher) {
         application = context.applicationContext
-        if (!backendsLoaded) {
-            nativeLoadBackends(application.applicationInfo.nativeLibraryDir)
-            backendsLoaded = true
-        }
+        ensureBackendsLoaded(application)
         val engineRoot = File(application.filesDir, "windows-engine").apply { mkdirs() }
         dataRoot = engineRoot
         val fingerprint = application.assets.open("shared-engine/sources.json").bufferedReader().use { it.readText() }

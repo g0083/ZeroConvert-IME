@@ -319,7 +319,7 @@ Java_com_zeroconvert_ime_benchmark_BenchmarkSession_nativeOpen(
         JNIEnv *env, jobject, jstring path, jstring library_dir, jstring reverse_dictionary,
         jint decode_threads, jint batch_threads) {
     const auto directory = utf8(env, library_dir);
-    ggml_backend_load_all_from_path(directory.c_str());
+    assist_load_ggml_backends(directory);
     llama_backend_init();
     auto session = std::make_unique<BenchmarkInference>();
     if (decode_threads > 0) session->model.decode_threads = std::clamp(int(decode_threads), 1, 32);

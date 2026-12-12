@@ -24,6 +24,7 @@ internal class BenchmarkSession(
 
     init {
         System.loadLibrary("zenz_jni")
+        WindowsEngine.ensureBackendsLoaded(context)
         WindowsEngine.suspendRuntimeTuningForBenchmark()
         var candidatesHandle = 0L
         var inferenceHandle = 0L

@@ -1,8 +1,11 @@
+#include <android/log.h>
+#include <dlfcn.h>
 #include <jni.h>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <vector>
 #include "assist_jni.h"
 #include "inference_control.h"
 #include "keyboard_assist.h"
@@ -125,12 +128,147 @@ Java_com_zeroconvert_ime_engine_WindowsEngine_nativeSetDictionaryRoot(JNIEnv *en
     safe_set_env("ZEROCON_DICTIONARY_DIR", text);
 }
 
+static std::mutex g_backend_load_mutex;
+
+static bool has_cpu_backend() {
+    return ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) != nullptr;
+}
+
+static std::string current_shared_lib_dir() {
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<const void *>(&assist_load_ggml_backends), &info) == 0 || !info.dli_fname) {
+        return {};
+    }
+    std::string path(info.dli_fname);
+    const auto slash = path.find_last_of('/');
+    if (slash == std::string::npos) return {};
+    return path.substr(0, slash + 1);
+}
+
+static void *try_dlopen_backend(const std::string &name, const std::string &dl_dir, std::string &resolved_path) {
+    if (void *handle = dlopen(name.c_str(), RTLD_NOW | RTLD_LOCAL)) {
+        resolved_path = name;
+        return handle;
+    }
+    if (!dl_dir.empty() && name.find('/') == std::string::npos) {
+        const std::string full = dl_dir + name;
+        if (void *handle = dlopen(full.c_str(), RTLD_NOW | RTLD_LOCAL)) {
+            resolved_path = full;
+            return handle;
+        }
+    }
+    return nullptr;
+}
+
+void assist_load_ggml_backends(const std::string &directory, const std::vector<std::string> &candidates) {
+    std::lock_guard<std::mutex> lock(g_backend_load_mutex);
+    if (has_cpu_backend()) return;
+
+    // 1. Standard ggml directory scan (works when native libraries are extracted to nativeLibraryDir).
+    if (!directory.empty()) {
+        ggml_backend_load_all_from_path(directory.c_str());
+        if (has_cpu_backend()) {
+            __android_log_print(ANDROID_LOG_INFO, "ZeroConBackends",
+                                "Loaded ggml CPU backend from nativeLibraryDir: %s", directory.c_str());
+            return;
+        }
+    }
+
+    // 2. Fallback for extractNativeLibs="false" (useLegacyPackaging = false, 16 KB page-size compliant):
+    // nativeLibraryDir is empty because .so files stay uncompressed inside base.apk!/lib/<abi>/.
+    // Probe candidate libggml-cpu-*.so via dlopen + ggml_backend_score to pick the optimal variant,
+    // then load it through ggml_backend_load().
+    std::vector<std::string> names = candidates;
+    if (names.empty()) {
+#if defined(__aarch64__)
+        names = {
+            "libggml-cpu-android_armv8.0_1.so",
+            "libggml-cpu-android_armv8.2_1.so",
+            "libggml-cpu-android_armv8.2_2.so",
+            "libggml-cpu-android_armv8.6_1.so",
+            "libggml-cpu-android_armv9.0_1.so",
+            "libggml-cpu-android_armv9.2_1.so",
+            "libggml-cpu-android_armv9.2_2.so",
+            "libggml-cpu.so",
+        };
+#else
+        names = {"libggml-cpu.so"};
+#endif
+    }
+
+    const std::string dl_dir = current_shared_lib_dir();
+    using ScoreFn = int (*)();
+    int best_score = 0;
+    std::string best_path;
+    bool has_base_candidate = false;
+
+    for (const auto &name : names) {
+        if (name == "libggml-cpu.so") {
+            has_base_candidate = true;
+            continue;
+        }
+        if (name.rfind("libggml-cpu-", 0) != 0) continue;
+
+        std::string resolved;
+        void *handle = try_dlopen_backend(name, dl_dir, resolved);
+        if (!handle) {
+            __android_log_print(ANDROID_LOG_DEBUG, "ZeroConBackends",
+                                "dlopen probe failed for %s: %s", name.c_str(), dlerror());
+            continue;
+        }
+        auto score_fn = reinterpret_cast<ScoreFn>(dlsym(handle, "ggml_backend_score"));
+        if (score_fn) {
+            const int score = score_fn();
+            __android_log_print(ANDROID_LOG_INFO, "ZeroConBackends",
+                                "Probed %s -> score=%d", resolved.c_str(), score);
+            if (score > best_score) {
+                best_score = score;
+                best_path = resolved;
+            }
+        }
+        dlclose(handle);
+    }
+
+    if (best_score > 0 && !best_path.empty()) {
+        ggml_backend_load(best_path.c_str());
+    }
+    if (!has_cpu_backend() && (has_base_candidate || best_score == 0)) {
+        ggml_backend_load("libggml-cpu.so");
+        if (!has_cpu_backend() && !dl_dir.empty()) {
+            const std::string full = dl_dir + "libggml-cpu.so";
+            ggml_backend_load(full.c_str());
+        }
+    }
+
+    if (has_cpu_backend()) {
+        __android_log_print(ANDROID_LOG_INFO, "ZeroConBackends",
+                            "Loaded ggml CPU backend via dlopen fallback: %s (score=%d)",
+                            best_path.empty() ? "libggml-cpu.so" : best_path.c_str(), best_score);
+    } else {
+        __android_log_print(ANDROID_LOG_ERROR, "ZeroConBackends",
+                            "Failed to load any ggml CPU backend (dir=%s, dl_dir=%s, candidates=%zu)",
+                            directory.c_str(), dl_dir.c_str(), names.size());
+    }
+}
+
 extern "C" JNIEXPORT void JNICALL
-Java_com_zeroconvert_ime_engine_WindowsEngine_nativeLoadBackends(JNIEnv *env, jobject, jstring input) {
+Java_com_zeroconvert_ime_engine_WindowsEngine_nativeLoadBackends(
+        JNIEnv *env, jobject, jstring input, jobjectArray candidates_array) {
     const auto directory = assist_from_java(env, input);
-    // The compressed native libraries are extracted by Android's installer.
-    // Use that explicit directory; an IME's executable path is app_process.
-    ggml_backend_load_all_from_path(directory.c_str());
+    std::vector<std::string> candidates;
+    if (candidates_array != nullptr) {
+        const jsize count = env->GetArrayLength(candidates_array);
+        candidates.reserve(static_cast<size_t>(count));
+        for (jsize i = 0; i < count; ++i) {
+            auto item = static_cast<jstring>(env->GetObjectArrayElement(candidates_array, i));
+            if (item != nullptr) {
+                auto name = assist_from_java(env, item);
+                env->DeleteLocalRef(item);
+                if (!name.empty()) candidates.push_back(std::move(name));
+            }
+        }
+    }
+    assist_load_ggml_backends(directory, candidates);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -175,7 +313,7 @@ Java_com_zeroconvert_ime_benchmark_BenchmarkSession_nativeOpenCandidates(
         JNIEnv *env, jobject, jstring model, jstring dictionary, jstring library_dir,
         jboolean typo_benchmark, jboolean typo_enabled) {
     const auto directory = assist_from_java(env, library_dir);
-    ggml_backend_load_all_from_path(directory.c_str());
+    assist_load_ggml_backends(directory);
     const auto model_path = assist_from_java(env, model);
     const auto dictionary_path = assist_from_java(env, dictionary);
     if (typo_benchmark) {
