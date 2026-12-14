@@ -338,6 +338,9 @@ impl TextServiceFactory {
 impl ITfCompartmentEventSink_Impl for TextServiceFactory_Impl {
     #[macros::anyhow]
     fn OnChange(&self, guid: *const GUID) -> Result<()> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(());
+        }
         if unsafe { guid.as_ref() } == Some(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) {
             if let Ok(mut service) = self.borrow_mut() {
                 service.invalidate_mode_switch_requests();

@@ -50,6 +50,10 @@ struct AsyncEditSession {
 
 impl AsyncEditSession {
     fn complete(&self) {
+        if crate::globals::is_process_shutting_down() {
+            self.completed.set(true);
+            return;
+        }
         if !self.completed.replace(true) {
             (self.completion)();
         }
@@ -287,6 +291,10 @@ impl<'a, T> ITfEditSession_Impl for EditSession_Impl<'a, T> {
 impl ITfEditSession_Impl for AsyncEditSession_Impl {
     #[anyhow]
     fn DoEditSession(&self, cookie: u32) -> Result<()> {
+        if crate::globals::is_process_shutting_down() {
+            self.completed.set(true);
+            return Ok(());
+        }
         let result = (self.callback)(cookie);
         self.complete();
         result

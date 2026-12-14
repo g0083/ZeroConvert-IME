@@ -492,6 +492,9 @@ impl ITfCompositionSink_Impl for TextServiceFactory_Impl {
         _ecwrite: u32,
         pcomposition: Option<&ITfComposition>,
     ) -> Result<()> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(());
+        }
         // if user clicked outside the composition, the composition will be terminated
         tracing::debug!("OnCompositionTerminated");
 

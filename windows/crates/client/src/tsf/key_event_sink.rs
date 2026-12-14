@@ -38,13 +38,15 @@ fn translation_shortcut(wparam: WPARAM) -> bool {
 // sink (aka event listener) for key events
 impl ITfKeyEventSink_Impl for TextServiceFactory_Impl {
     #[macros::anyhow]
-    #[tracing::instrument(skip_all)]
     fn OnTestKeyDown(
         &self,
         pic: Option<&ITfContext>,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Result<BOOL> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(false.into());
+        }
         if self.switch_target_for_key(wparam, lparam)?.is_some() {
             self.clear_reconversion_test_result();
             return Ok(true.into());
@@ -107,8 +109,10 @@ impl ITfKeyEventSink_Impl for TextServiceFactory_Impl {
     }
 
     #[macros::anyhow]
-    #[tracing::instrument(skip_all)]
     fn OnKeyDown(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(false.into());
+        }
         self.cleanup_observed_disabled_context()?;
         if let Some(open) = self.switch_target_for_key(wparam, lparam)? {
             self.clear_reconversion_test_result();
@@ -183,6 +187,9 @@ impl ITfKeyEventSink_Impl for TextServiceFactory_Impl {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Result<BOOL> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(false.into());
+        }
         // Release the tracked modifier before fallible composition work so an
         // error cannot leave later ordinary keys looking Shift-modified.
         self.update_shift_key_state(wparam, false);
@@ -200,6 +207,9 @@ impl ITfKeyEventSink_Impl for TextServiceFactory_Impl {
 
     #[macros::anyhow]
     fn OnKeyUp(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(false.into());
+        }
         self.update_shift_key_state(wparam, false);
         if !self.open_close.is_open() {
             return Ok(false.into());
@@ -210,6 +220,9 @@ impl ITfKeyEventSink_Impl for TextServiceFactory_Impl {
 
     #[macros::anyhow]
     fn OnPreservedKey(&self, pic: Option<&ITfContext>, rguid: *const GUID) -> Result<BOOL> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(false.into());
+        }
         let Some(rguid) = (unsafe { rguid.as_ref() }) else {
             return Ok(false.into());
         };
@@ -239,6 +252,9 @@ impl ITfKeyEventSink_Impl for TextServiceFactory_Impl {
 
     #[macros::anyhow]
     fn OnSetFocus(&self, fforeground: BOOL) -> Result<()> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(());
+        }
         if !fforeground.as_bool() {
             self.clear_tracked_modifier_key_state();
             self.clear_reconversion_test_result();

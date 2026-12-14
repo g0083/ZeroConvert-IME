@@ -119,6 +119,9 @@ pub(crate) fn ensure_engine_message_window(instance: ITfTextInputProcessor) -> R
 
 /// Destroys the thread's engine message window, if any.
 pub(crate) fn dispose_engine_message_window() {
+    if crate::globals::is_process_shutting_down() {
+        return;
+    }
     ENGINE_TARGET.with(|cell| {
         if let Some(target) = cell.borrow_mut().take() {
             unsafe {
@@ -226,6 +229,10 @@ unsafe extern "system" fn engine_message_window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if crate::globals::is_process_shutting_down() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
     if msg == ENGINE_CANDIDATE_SELECT_MESSAGE {
         let index = i32::try_from(wparam.0).unwrap_or(-1);
         if index >= 0 {

@@ -252,6 +252,9 @@ impl ITfThreadMgrEventSink_Impl for TextServiceFactory_Impl {
         focus: Option<&ITfDocumentMgr>,
         prevfocus: Option<&ITfDocumentMgr>,
     ) -> Result<()> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(());
+        }
         // A modifier key-up can be delivered to the newly focused thread or
         // document instead of this text service.
         self.clear_tracked_modifier_key_state();
@@ -287,12 +290,18 @@ impl ITfThreadMgrEventSink_Impl for TextServiceFactory_Impl {
 
     #[macros::anyhow]
     fn OnPushContext(&self, _pic: Option<&ITfContext>) -> Result<()> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(());
+        }
         let _ = self.refresh_selection_context();
         Ok(())
     }
 
     #[macros::anyhow]
     fn OnPopContext(&self, _pic: Option<&ITfContext>) -> Result<()> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(());
+        }
         let _ = self.refresh_selection_context();
         Ok(())
     }
@@ -301,6 +310,9 @@ impl ITfThreadMgrEventSink_Impl for TextServiceFactory_Impl {
 impl ITfThreadFocusSink_Impl for TextServiceFactory_Impl {
     #[macros::anyhow]
     fn OnSetThreadFocus(&self) -> Result<()> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(());
+        }
         self.clear_tracked_modifier_key_state();
         let focus = {
             let text_service = self.borrow()?;
@@ -316,6 +328,9 @@ impl ITfThreadFocusSink_Impl for TextServiceFactory_Impl {
 
     #[macros::anyhow]
     fn OnKillThreadFocus(&self) -> Result<()> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(());
+        }
         self.clear_tracked_modifier_key_state();
         self.stop_translation_mode();
         self.end_composition_for_tsf_event();

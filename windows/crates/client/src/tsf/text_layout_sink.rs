@@ -20,6 +20,9 @@ impl ITfTextLayoutSink_Impl for TextServiceFactory_Impl {
         _lcode: TfLayoutCode,
         _pview: Option<&ITfContextView>,
     ) -> Result<()> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(());
+        }
         if self
             .borrow()
             .is_ok_and(|service| service.selection_count.is_visible())

@@ -22,8 +22,10 @@ use anyhow::{Context, Result};
 
 impl ITfTextInputProcessor_Impl for TextServiceFactory_Impl {
     #[macros::anyhow]
-    #[tracing::instrument]
     fn Activate(&self, ptim: Option<&ITfThreadMgr>, tid: u32) -> Result<()> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(());
+        }
         // Logger setup may allocate and touch the file system, so it must run
         // after DllMain has returned. Initialization failure is intentionally
         // contained and must not prevent the text service from activating.
@@ -50,8 +52,10 @@ impl ITfTextInputProcessor_Impl for TextServiceFactory_Impl {
     }
 
     #[macros::anyhow]
-    #[tracing::instrument]
     fn Deactivate(&self) -> Result<()> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(());
+        }
         tracing::debug!("Deactivated");
         let Some(manager) = self.borrow()?.thread_mgr.clone() else {
             return Ok(());
@@ -227,11 +231,57 @@ fn preserve_eisu_keys(keystroke_mgr: &ITfKeystrokeMgr, tid: u32) -> Option<TF_PR
 impl ITfTextInputProcessorEx_Impl for TextServiceFactory_Impl {
     #[macros::anyhow]
     fn ActivateEx(&self, ptim: Option<&ITfThreadMgr>, tid: u32, _dwflags: u32) -> Result<()> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(());
+        }
         // called when the text service is activated
         // if this function is implemented, the Activate() function won't be called
         // so we need to call the Activate function manually
         tracing::debug!("Activated(Ex) with tid: {tid}");
         self.Activate(ptim, tid)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::core::Interface as _;
+    use windows::Win32::Foundation::FALSE;
+    use windows::Win32::UI::TextServices::{
+        ITfKeyEventSink, ITfTextInputProcessor, ITfThreadFocusSink, ITfThreadMgrEventSink,
+    };
+
+    use crate::globals::with_simulated_process_shutdown;
+    use crate::tsf::factory::TextServiceFactory;
+
+    #[test]
+    fn tsf_lifecycle_and_focus_callbacks_are_noops_during_process_shutdown() {
+        let tip: ITfTextInputProcessor =
+            TextServiceFactory::create().expect("test TextServiceFactory should initialize");
+        let focus_sink: ITfThreadFocusSink = tip
+            .cast()
+            .expect("TextServiceFactory should implement ITfThreadFocusSink");
+        let key_sink: ITfKeyEventSink = tip
+            .cast()
+            .expect("TextServiceFactory should implement ITfKeyEventSink");
+        let thread_mgr_sink: ITfThreadMgrEventSink = tip
+            .cast()
+            .expect("TextServiceFactory should implement ITfThreadMgrEventSink");
+
+        with_simulated_process_shutdown(|| unsafe {
+            tip.Activate(None, 0)
+                .expect("Activate must return S_OK immediately during process shutdown");
+            tip.Deactivate()
+                .expect("Deactivate must return S_OK immediately during process shutdown");
+            focus_sink
+                .OnKillThreadFocus()
+                .expect("OnKillThreadFocus must return S_OK immediately during process shutdown");
+            key_sink
+                .OnSetFocus(FALSE)
+                .expect("ITfKeyEventSink::OnSetFocus must return S_OK during process shutdown");
+            thread_mgr_sink.OnSetFocus(None, None).expect(
+                "ITfThreadMgrEventSink::OnSetFocus must return S_OK during process shutdown",
+            );
+        });
     }
 }

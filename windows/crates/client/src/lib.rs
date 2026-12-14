@@ -74,11 +74,14 @@ pub unsafe extern "system" fn DllGetClassObject(
     riid: *const GUID,
     ppv: *mut *mut c_void,
 ) -> HRESULT {
-    tracing::debug!("DllGetClassObject");
     if ppv.is_null() {
         return E_POINTER;
     }
     *ppv = std::ptr::null_mut();
+    if globals::is_process_shutting_down() {
+        return CLASS_E_CLASSNOTAVAILABLE;
+    }
+    tracing::debug!("DllGetClassObject");
     if rclsid.is_null() || riid.is_null() {
         return E_POINTER;
     }

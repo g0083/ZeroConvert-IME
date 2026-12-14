@@ -267,6 +267,9 @@ impl ITfTextEditSink_Impl for TextServiceFactory_Impl {
         _cookie: u32,
         record: Option<&ITfEditRecord>,
     ) -> Result<()> {
+        if crate::globals::is_process_shutting_down() {
+            return Ok(());
+        }
         let Some(context) = context else {
             return Ok(());
         };

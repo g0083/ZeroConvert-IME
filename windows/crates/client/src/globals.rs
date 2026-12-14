@@ -65,6 +65,48 @@ pub const TEXTSERVICE_LANGBARITEMSINK_COOKIE: u32 = 0;
 static DLL_MODULE_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static DLL_INSTANCE: OnceLock<Mutex<DllModule>> = OnceLock::new();
 
+#[link(name = "ntdll")]
+extern "system" {
+    fn RtlDllShutdownInProgress() -> u8;
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCE_PROCESS_SHUTDOWN_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Returns `true` once Windows `LdrShutdownProcess` has started terminating the
+/// host process.
+///
+/// During process exit, Windows terminates all other threads without unwinding
+/// Rust mutexes (`IMEState`, `DLL_INSTANCE`, tokio runtime, logger) and holds
+/// the OS loader lock. TSF callbacks invoked from `MSCTF!CtfImeDestroyThreadMgr`
+/// must return immediately without acquiring locks, calling IPC/COM, or
+/// destroying windows.
+#[inline]
+pub fn is_process_shutting_down() -> bool {
+    #[cfg(test)]
+    if FORCE_PROCESS_SHUTDOWN_FOR_TEST.with(|flag| flag.get()) {
+        return true;
+    }
+
+    unsafe { RtlDllShutdownInProgress() != 0 }
+}
+
+#[cfg(test)]
+pub(crate) fn with_simulated_process_shutdown<R>(f: impl FnOnce() -> R) -> R {
+    struct ResetGuard(bool);
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            FORCE_PROCESS_SHUTDOWN_FOR_TEST.with(|flag| flag.set(self.0));
+        }
+    }
+
+    let previous = FORCE_PROCESS_SHUTDOWN_FOR_TEST.with(|flag| flag.replace(true));
+    let _guard = ResetGuard(previous);
+    f()
+}
+
 fn read_module_path(mut read: impl FnMut(&mut [u16]) -> Result<usize>) -> anyhow::Result<String> {
     let mut capacity = INITIAL_MODULE_PATH_CAPACITY;
     loop {
@@ -165,7 +207,31 @@ impl DllModule {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_module_path, MAX_MODULE_PATH_CAPACITY};
+    use super::{
+        is_process_shutting_down, read_module_path, with_simulated_process_shutdown,
+        MAX_MODULE_PATH_CAPACITY,
+    };
+
+    #[test]
+    fn process_shutdown_flag_is_false_during_normal_execution_and_restores_after_simulation() {
+        assert!(!is_process_shutting_down());
+        with_simulated_process_shutdown(|| {
+            assert!(is_process_shutting_down());
+        });
+        assert!(!is_process_shutting_down());
+    }
+
+    #[test]
+    fn process_shutdown_simulation_restores_flag_on_panic() {
+        let result = std::panic::catch_unwind(|| {
+            with_simulated_process_shutdown(|| {
+                assert!(is_process_shutting_down());
+                panic!("simulated panic");
+            });
+        });
+        assert!(result.is_err());
+        assert!(!is_process_shutting_down());
+    }
 
     #[test]
     fn win32_wide_boundary_module_path_grows_past_max_path_without_truncation() {
